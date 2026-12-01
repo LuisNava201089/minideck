@@ -2,24 +2,24 @@
 
 App para iPad mini 2 (iOS 12.5.7) que funcionará como botonera y espejo de pantalla de un PC/Mac por red local.
 
-Estado actual: esqueleto del repo y app "hello world" con dos pestañas (Botonera y Pantalla). Todavía no se conecta a nada.
+Estado actual: app "hello world" con dos pestañas (Botonera y Pantalla) y servidor que autentica clientes y ejecuta botones. La app todavía no se conecta al servidor.
 
 ## Estructura
 
 | Carpeta | Contenido |
 |---|---|
 | `ios/` | App iOS (Swift 5, UIKit programático, iOS 12.0+). El proyecto de Xcode se genera con [XcodeGen](https://github.com/yonaskolb/XcodeGen) desde `ios/project.yml`; el `.xcodeproj` no se commitea. |
-| `server/` | Servidor Node (pendiente). |
-| `.github/workflows/ios.yml` | Compila la app en GitHub Actions y publica un `.ipa` sin firmar. |
+| `server/` | Servidor Node + TypeScript: autentica a la app por TCP en la LAN y ejecuta los botones. Ver [server/README.md](server/README.md). |
+| `.github/workflows/ios.yml` | Compila la app en GitHub Actions y publica un `.ipa` sin firmar. Solo corre si cambia `ios/` o el propio workflow. |
+| `.github/workflows/gitleaks.yml` | Escanea el repo con gitleaks en todos los push y pull requests. |
 
 ## Compilación
 
-La app se compila solo en GitHub Actions (runner macOS con Xcode 16.4 fijado), en cada push a `main` o a mano desde **Actions → iOS build → Run workflow**.
+La app se compila solo en GitHub Actions (runner macOS con Xcode 16.4 fijado), en cada push a `main` que toque `ios/` o el workflow, o a mano desde **Actions → iOS build → Run workflow**.
 
-El workflow además:
+El workflow además verifica que el binario sea solo `arm64`, que el mínimo sea iOS 12.0 y que el `Info.plist` no declare escenas (iOS 13+).
 
-- escanea el repo con [gitleaks](https://github.com/gitleaks/gitleaks) y falla si detecta secretos;
-- verifica que el binario sea solo `arm64`, que el mínimo sea iOS 12.0 y que el `Info.plist` no declare escenas (iOS 13+).
+Aparte, el workflow **gitleaks** escanea todo el historial con [gitleaks](https://github.com/gitleaks/gitleaks) en cada push y pull request, y falla si detecta secretos.
 
 Un run verde solo prueba que compila y pasa esas verificaciones. Que abra bien en iOS 12 se confirma instalándola en el iPad.
 

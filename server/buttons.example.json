@@ -1,0 +1,46 @@
+{
+  "buttons": [
+    {
+      "id": "copiar",
+      "label": "Copiar",
+      "color": "#3B82F6",
+      "action": { "type": "hotkey", "keys": ["ctrl", "c"] }
+    },
+    {
+      "id": "subir-volumen",
+      "label": "Vol +",
+      "color": "#10B981",
+      "action": { "type": "media", "key": "volup" }
+    },
+    {
+      "id": "bajar-volumen",
+      "label": "Vol -",
+      "color": "#10B981",
+      "action": { "type": "media", "key": "voldown" }
+    },
+    {
+      "id": "pausa",
+      "label": "Play / Pausa",
+      "color": "#F59E0B",
+      "action": { "type": "media", "key": "playpause" }
+    },
+    {
+      "id": "notas",
+      "label": "Bloc de notas",
+      "color": "#8B5CF6",
+      "action": { "type": "open", "target": "notepad" }
+    },
+    {
+      "id": "web-ejemplo",
+      "label": "Abrir web",
+      "color": "#EF4444",
+      "action": { "type": "url", "url": "https://example.com/" }
+    },
+    {
+      "id": "shell-ejemplo",
+      "label": "Shell (deshabilitado)",
+      "color": "#6B7280",
+      "action": { "type": "shell", "cmd": "echo hola" }
+    }
+  ]
+}

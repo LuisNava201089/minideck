@@ -1,5 +1,133 @@
 # server
 
-Servidor Node de MiniDeck (pendiente). Correrá en el PC/Mac y atenderá a la app del iPad por red local.
+Servidor de MiniDeck. Corre en el PC o Mac, autentica a la app del iPad por TCP en la red local y ejecuta los botones que ella presiona. Todavía no captura pantalla.
 
-Todavía no hay código aquí.
+Probado en Windows 11 con Node 26. El código contempla macOS, pero ahí aún no se ha probado.
+
+## Arrancar
+
+Necesitas Node 24 o superior (ejecuta TypeScript directo, no hay paso de build).
+
+```
+cd server
+npm install
+npm start
+```
+
+En el **primer arranque** el servidor:
+
+- crea `config.local.json` con un token aleatorio de 32 bytes y lo **muestra una sola vez** en la consola. Cópialo en ese momento; después no se vuelve a mostrar ni se escribe en ningún log. Si lo pierdes, está en `config.local.json`; si quieres uno nuevo, borra ese archivo y arranca otra vez.
+- crea `buttons.local.json` copiando `buttons.example.json`.
+
+Los dos archivos están ignorados por git. No los subas ni pegues su contenido en ningún lado.
+
+### config.local.json
+
+| Campo | Default | Qué hace |
+|---|---|---|
+| `port` | `47800` | Puerto TCP donde escucha. |
+| `token` | (generado) | Secreto que debe mandar el cliente. |
+| `allowShell` | `false` | Solo con `true` (booleano) se permiten botones de tipo `shell`. |
+
+Si el puerto está ocupado, el servidor lo dice y termina; cambia `port` o cierra el otro programa.
+
+## Firewall de Windows (solo red privada)
+
+Windows bloquea las conexiones entrantes por defecto. Para que el iPad llegue al servidor hay que abrir el puerto **solo en redes privadas**. En una PowerShell **como administrador**:
+
+```powershell
+New-NetFirewallRule -DisplayName "MiniDeck" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 47800 -Profile Private
+```
+
+- Si cambiaste `port`, usa ese número.
+- La regla solo aplica si tu red está marcada como privada. Compruébalo con `Get-NetConnectionProfile` (columna `NetworkCategory`). En una red pública (café, aeropuerto) el puerto sigue cerrado, que es lo que se quiere.
+- Si Windows muestra el aviso "¿Permitir que Node.js se comunique en estas redes?", marca solo **Redes privadas**.
+- Para quitar la regla: `Remove-NetFirewallRule -DisplayName "MiniDeck"`.
+
+Además, el propio servidor corta cualquier conexión cuya IP de origen no sea privada (10.x, 172.16–31.x, 192.168.x o 127.x).
+
+## Editar los botones
+
+Edita `buttons.local.json` y reinicia el servidor. Si el archivo tiene un error, el servidor no arranca y dice qué botón está mal.
+
+```json
+{
+  "buttons": [
+    {
+      "id": "copiar",
+      "label": "Copiar",
+      "color": "#3B82F6",
+      "action": { "type": "hotkey", "keys": ["ctrl", "c"] }
+    }
+  ]
+}
+```
+
+| Campo | Regla |
+|---|---|
+| `id` | Único. Solo minúsculas, números, `_` y `-` (1 a 64 caracteres). |
+| `label` | Texto del botón, 1 a 64 caracteres. |
+| `color` | `#RRGGBB`. |
+| `action` | Uno de los tipos de abajo. |
+
+Tipos de `action`:
+
+| `type` | Campos | Ejemplo |
+|---|---|---|
+| `hotkey` | `keys`: de 1 a 5 teclas. Todas menos la última deben ser modificadores. | `{ "type": "hotkey", "keys": ["ctrl", "shift", "s"] }` |
+| `open` | `target`: app, archivo o carpeta. | `{ "type": "open", "target": "notepad" }` |
+| `url` | `url`: solo `http://` o `https://`. | `{ "type": "url", "url": "https://example.com/" }` |
+| `media` | `key`: `playpause`, `next`, `prev`, `volup`, `voldown` o `mute`. | `{ "type": "media", "key": "volup" }` |
+| `shell` | `cmd`: comando a ejecutar. Requiere `allowShell: true`. | `{ "type": "shell", "cmd": "echo hola" }` |
+
+Teclas de `hotkey`:
+
+- Modificadores: `ctrl`, `alt`, `shift`, `win` (en Mac: `cmd`; `option` equivale a `alt`).
+- Teclas: letras `a`–`z`, números `0`–`9`, `f1`–`f24`, `enter`, `tab`, `esc`, `space`, `backspace`, `delete`, `insert`, `home`, `end`, `pageup`, `pagedown`, `up`, `down`, `left`, `right`, `printscreen`, `capslock`.
+
+Cosas a tener en cuenta:
+
+- **Las teclas van a la ventana que tenga el foco**, igual que si las pulsaras tú.
+- **Los atajos dependen del idioma de cada programa.** En el Bloc de notas en español, `ctrl`+`a` es *Abrir* y seleccionar todo es `ctrl`+`e`. Prueba cada atajo a mano antes de ponerlo en un botón.
+- **Apps que corren como administrador no reciben las teclas.** Windows las descarta en silencio (protección UIPI), así que el botón responde "ok" aunque no haya pasado nada. No corras el servidor como administrador para saltarte esto.
+- `open` en Windows acepta lo mismo que el cuadro *Ejecutar* (Win+R): un nombre de app, una ruta a un archivo o una carpeta. En macOS, un texto sin `/` se trata como nombre de app.
+- **`shell` es peligroso**: cualquiera que tenga el token puede disparar ese comando. Por eso viene deshabilitado; con `allowShell` en `false` el botón responde con error y no ejecuta nada.
+
+## Cliente de prueba
+
+Con el servidor arrancado, en otra terminal:
+
+```
+cd server
+node tools/test-client.ts                  # lista los botones
+node tools/test-client.ts press copiar     # presiona el botón "copiar"
+```
+
+Opciones: `--host <ip>` (default `127.0.0.1`) y `--port <n>` (default: el de `config.local.json`). El token se lee de `config.local.json` o de la variable de entorno `MINIDECK_TOKEN`; a propósito no se acepta como argumento, para que no quede en el historial de la terminal.
+
+## Protocolo
+
+TCP. Cada mensaje es un frame: `[1 byte tipo][4 bytes largo, big-endian][payload]`. El único tipo es `0x01` (JSON en UTF-8). Un frame de más de 1 MB, o de tipo desconocido, corta la conexión.
+
+| Cliente envía | Servidor responde |
+|---|---|
+| `{"type":"hello","token":"…","client":"…","version":1}` | `{"type":"welcome","host":"…","buttons":[{"id","label","color"}]}`, o `{"type":"error","error":"auth_failed"}` y cierre |
+| `{"type":"press","id":"copiar"}` | `{"type":"result","id":"copiar","ok":true}` o `{"type":"result","id":"…","ok":false,"error":"…"}` |
+| `{"type":"ping"}` | `{"type":"pong"}` |
+
+- El primer mensaje debe ser `hello`. Si no llega uno válido en 3 segundos, se corta.
+- Tras 5 fallos de autenticación desde una misma IP, esa IP queda bloqueada 60 segundos.
+- El cliente solo recibe `id`, `label` y `color` de cada botón; nunca la acción.
+- Errores de `press`: `unknown_button`, `bad_request`, `shell_disabled`, `bad_action`, `action_failed`.
+
+## Pruebas
+
+```
+npm test            # vitest: framing, autenticación, acciones
+npm run typecheck   # tsc --noEmit
+npm run mutants     # Stryker sobre src/framing.ts y src/auth.ts
+```
+
+## Dependencias
+
+- [`@jitsi/robotjs`](https://github.com/jitsi/robotjs) (MIT): teclado y teclas de media. Trae binarios precompilados para Windows y macOS, no hace falta compilar nada.

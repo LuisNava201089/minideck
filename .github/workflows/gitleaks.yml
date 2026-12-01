@@ -1,0 +1,46 @@
+name: gitleaks
+
+# Corre en TODOS los push y pull requests, sin filtro de rutas.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Versión FIJADA y verificada por checksum (SHA-256 del tar oficial).
+  GITLEAKS_VERSION: "8.30.1"
+  GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+
+jobs:
+  scan:
+    name: Buscar secretos
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # historial completo
+
+      - name: Instalar gitleaks
+        run: |
+          TAR="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o "$TAR" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${TAR}"
+          echo "${GITLEAKS_SHA256}  ${TAR}" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/gitleaks"
+          tar -xzf "$TAR" -C "$RUNNER_TEMP/gitleaks" gitleaks
+          rm "$TAR"
+          echo "$RUNNER_TEMP/gitleaks" >> "$GITHUB_PATH"
+
+      - name: Buscar secretos con gitleaks
+        run: |
+          gitleaks version
+          # Escanea todo el historial de git; sale con código 1 si detecta algo.
+          if ! gitleaks git --redact --no-banner --verbose .; then
+            echo "::error::gitleaks detectó posibles secretos en el repo. Revisa el log (valores ocultos con --redact)."
+            exit 1
+          fi

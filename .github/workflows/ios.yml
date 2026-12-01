@@ -3,6 +3,11 @@ name: iOS build
 on:
   push:
     branches: [main]
+    # Solo compila cuando cambia la app o este workflow.
+    # El escaneo de secretos vive en gitleaks.yml y corre en todos los push.
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
   workflow_dispatch:
 
 # Un push nuevo cancela el run anterior de la misma rama.
@@ -26,23 +31,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-        with:
-          fetch-depth: 0 # historial completo para gitleaks
 
-      - name: Instalar herramientas (gitleaks, xcodegen)
+      - name: Instalar herramientas (xcodegen)
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
-        run: brew install gitleaks xcodegen
-
-      - name: Buscar secretos con gitleaks
-        run: |
-          gitleaks version
-          # Escanea todo el historial de git; sale con código 1 si detecta algo.
-          if ! gitleaks git --redact --no-banner --verbose .; then
-            echo "::error::gitleaks detectó posibles secretos en el repo. Revisa el log (valores ocultos con --redact)."
-            exit 1
-          fi
+        run: brew install xcodegen
 
       - name: Seleccionar Xcode ${{ env.XCODE_VERSION }}
         run: |

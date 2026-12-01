@@ -1,0 +1,28 @@
+{
+  "name": "minideck-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Servidor de MiniDeck: autentica clientes por TCP en la LAN y ejecuta botones.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/index.ts",
+    "client": "node tools/test-client.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "mutants": "stryker run"
+  },
+  "dependencies": {
+    "@jitsi/robotjs": "0.6.24"
+  },
+  "devDependencies": {
+    "@stryker-mutator/core": "^10.1.1",
+    "@stryker-mutator/vitest-runner": "^10.1.1",
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
