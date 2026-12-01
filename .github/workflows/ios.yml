@@ -1,0 +1,143 @@
+name: iOS build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Un push nuevo cancela el run anterior de la misma rama.
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Versión de Xcode FIJADA. Si el runner no la trae, el job falla (no se usa otra).
+  XCODE_VERSION: "16.4"
+
+jobs:
+  build:
+    name: Build IPA sin firmar
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # historial completo para gitleaks
+
+      - name: Instalar herramientas (gitleaks, xcodegen)
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: brew install gitleaks xcodegen
+
+      - name: Buscar secretos con gitleaks
+        run: |
+          gitleaks version
+          # Escanea todo el historial de git; sale con código 1 si detecta algo.
+          if ! gitleaks git --redact --no-banner --verbose .; then
+            echo "::error::gitleaks detectó posibles secretos en el repo. Revisa el log (valores ocultos con --redact)."
+            exit 1
+          fi
+
+      - name: Seleccionar Xcode ${{ env.XCODE_VERSION }}
+        run: |
+          XCODE_APP="/Applications/Xcode_${XCODE_VERSION}.app"
+          if [ ! -d "$XCODE_APP" ]; then
+            echo "Versiones de Xcode instaladas en este runner:"
+            ls -d /Applications/Xcode*.app || true
+            echo "::error::Xcode ${XCODE_VERSION} no existe en este runner ($XCODE_APP). Actualiza XCODE_VERSION en .github/workflows/ios.yml a una 16.x disponible."
+            exit 1
+          fi
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+          {
+            echo "### Xcode usado"
+            echo '```'
+            xcodebuild -version
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Generar proyecto con XcodeGen
+        working-directory: ios
+        run: |
+          xcodegen --version
+          xcodegen generate
+
+      - name: Compilar (Release, sin firma)
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -quiet \
+            -project MiniDeck.xcodeproj \
+            -scheme MiniDeck \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Verificar el .app
+        working-directory: ios
+        run: |
+          APP="build/Build/Products/Release-iphoneos/MiniDeck.app"
+          BIN="$APP/MiniDeck"
+          test -d "$APP" || { echo "::error::No se generó $APP"; exit 1; }
+          test -f "$BIN" || { echo "::error::No existe el binario $BIN"; exit 1; }
+
+          ARCHS="$(lipo -archs "$BIN")"
+          echo "Arquitecturas: $ARCHS"
+          if [ "$ARCHS" != "arm64" ]; then
+            echo "::error::El binario debe ser solo arm64 (encontrado: $ARCHS)"
+            exit 1
+          fi
+
+          MINOS="$(vtool -show-build "$BIN" | awk '/minos/ {print $2; exit}')"
+          echo "minos: $MINOS"
+          if [ "$MINOS" != "12.0" ]; then
+            echo "::error::Se esperaba minos 12.0 (encontrado: '$MINOS')"
+            exit 1
+          fi
+
+          if /usr/libexec/PlistBuddy -c "Print :UIApplicationSceneManifest" "$APP/Info.plist" >/dev/null 2>&1; then
+            echo "::error::El Info.plist final contiene UIApplicationSceneManifest (rompe el arranque clásico en iOS 12)"
+            exit 1
+          fi
+          echo "Info.plist sin UIApplicationSceneManifest: OK"
+
+          # Solo aviso: iOS 12.2+ (incluido 12.5.7) trae el runtime de Swift en el sistema.
+          if [ -f "$APP/Frameworks/libswiftCore.dylib" ]; then
+            echo "Frameworks/libswiftCore.dylib embebido: OK"
+          else
+            echo "::warning::Frameworks/libswiftCore.dylib no está embebido en el .app. iOS 12.5.7 usa el runtime de Swift del sistema, así que no se considera un fallo."
+          fi
+
+          {
+            echo "### Verificación del .app"
+            echo "- Arquitecturas: \`$ARCHS\`"
+            echo "- minos: \`$MINOS\`"
+            echo "- Contenido de Frameworks/: \`$(ls "$APP/Frameworks" 2>/dev/null | tr '\n' ' ')\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Empaquetar MiniDeck.ipa
+        working-directory: ios
+        run: |
+          rm -rf Payload MiniDeck.ipa
+          mkdir Payload
+          cp -R "build/Build/Products/Release-iphoneos/MiniDeck.app" Payload/
+          zip -qry MiniDeck.ipa Payload
+          ls -lh MiniDeck.ipa
+
+      - name: Subir artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: MiniDeck-ipa
+          path: ios/MiniDeck.ipa
+          if-no-files-found: error
+          retention-days: 30

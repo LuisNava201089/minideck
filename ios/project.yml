@@ -1,0 +1,35 @@
+name: MiniDeck
+
+options:
+  bundleIdPrefix: cl.cognito
+  deploymentTarget:
+    iOS: "12.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "12.0"
+
+targets:
+  MiniDeck:
+    type: application
+    platform: iOS
+    deploymentTarget: "12.0"
+    sources:
+      - path: MiniDeck
+    settings:
+      base:
+        PRODUCT_NAME: MiniDeck
+        PRODUCT_BUNDLE_IDENTIFIER: cl.cognito.minideck
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        # Info.plist escrito a mano: Xcode no debe inyectar claves (p. ej. scenes).
+        INFOPLIST_FILE: MiniDeck/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
+        # Solo iPad.
+        TARGETED_DEVICE_FAMILY: "2"
+        # El A7 del iPad mini 2 es arm64 (no arm64e).
+        ARCHS: arm64
+        ENABLE_BITCODE: "NO"
+        CODE_SIGN_STYLE: Manual

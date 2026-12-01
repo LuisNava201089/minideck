@@ -1,0 +1,31 @@
+# --- Secretos y configuración local (NUNCA se commitean; el repo es público) ---
+.env
+.env.*
+!.env.example
+*.local.json
+config.local.*
+secrets/
+*.pem
+*.p12
+*.mobileprovision
+
+# --- Xcode / iOS ---
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+DerivedData/
+build/
+Payload/
+*.ipa
+*.dSYM
+*.dSYM.zip
+
+# --- Node (server) ---
+node_modules/
+npm-debug.log*
+
+# --- Sistema / editores ---
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
