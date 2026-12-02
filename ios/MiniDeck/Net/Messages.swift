@@ -1,5 +1,15 @@
 import Foundation
 
+/// Qué parte del estado de OBS refleja un botón.
+enum ObsBinding: Equatable {
+    case stream
+    case record
+    case pause
+    case scene(String)
+    /// Clave del input en `ObsState.muted`.
+    case mute(String)
+}
+
 struct DeckButton: Equatable {
     enum Kind: Equatable {
         case action
@@ -7,24 +17,60 @@ struct DeckButton: Equatable {
         case folder([DeckButton])
         /// Ejecuta `steps` acciones y avisa el avance.
         case multi(steps: Int)
+        /// Carpeta que se llena con las escenas de OBS (obsState.scenes).
+        case obsScenes
     }
 
     let id: String
     let label: String
     let color: String
     let kind: Kind
+    let obs: ObsBinding?
 
-    init(id: String, label: String, color: String, kind: Kind = .action) {
+    init(id: String, label: String, color: String, kind: Kind = .action, obs: ObsBinding? = nil) {
         self.id = id
         self.label = label
         self.color = color
         self.kind = kind
+        self.obs = obs
     }
 
     var isMulti: Bool {
         if case .multi = kind { return true }
         return false
     }
+
+    /// Carpeta normal o de escenas: tocarla abre un grupo, no manda nada.
+    var opensGroup: Bool {
+        switch kind {
+        case .folder, .obsScenes: return true
+        default: return false
+        }
+    }
+
+    /// true si el botón (o algo dentro de su carpeta) tiene que ver con OBS.
+    var usesObs: Bool {
+        if obs != nil { return true }
+        switch kind {
+        case .obsScenes: return true
+        case .folder(let children): return children.contains { $0.usesObs }
+        default: return false
+        }
+    }
+}
+
+/// Estado de OBS que manda el servidor (mensaje obsState).
+struct ObsState: Equatable {
+    var connected: Bool
+    var streaming: Bool
+    var recording: Bool
+    var paused: Bool
+    var scene: String?
+    var scenes: [String]
+    var muted: [String: Bool]
+
+    static let offline = ObsState(connected: false, streaming: false, recording: false, paused: false,
+                                  scene: nil, scenes: [], muted: [:])
 }
 
 struct DeckProfile: Equatable {
@@ -37,7 +83,9 @@ enum ServerMessage: Equatable {
     case welcome(host: String, profiles: [DeckProfile])
     /// Avance de una multi. `waitMs` es la espera que empieza ahora en el servidor.
     case progress(id: String, step: Int, total: Int, waitMs: Int)
+    /// En una escena de una carpeta obs-scenes, `id` es `Messages.sceneKey`.
     case result(id: String?, ok: Bool, error: String?)
+    case obsState(ObsState)
     case pong
     /// `detail` aclara algunos errores (p. ej. `pairing_off`).
     case error(String, detail: String?)
@@ -57,13 +105,34 @@ enum Messages {
     /// Mismos límites que valida el servidor; aquí evitan recursiones y plazos absurdos.
     static let maxFolderDepth = 3
     static let maxWaitMs = 10_000
+    /// Mismos topes que el servidor para obsState.
+    static let maxObsScenes = 100
+    static let maxObsName = 256
+    /// Separa carpeta y escena en la clave de una escena. Los ids del servidor
+    /// son [a-z0-9_-], así que nunca lo contienen.
+    static let sceneSeparator: Character = "\u{1F}"
+
+    /// Id local de la escena `scene` dentro de la carpeta `folder`.
+    static func sceneKey(folder: String, scene: String) -> String {
+        return folder + String(sceneSeparator) + scene
+    }
+
+    /// (carpeta, escena) si `id` es una clave de escena.
+    static func splitSceneKey(_ id: String) -> (folder: String, scene: String)? {
+        guard let index = id.firstIndex(of: sceneSeparator) else { return nil }
+        return (String(id[..<index]), String(id[id.index(after: index)...]))
+    }
 
     /// Contiene el token: nunca se loguea ni se guarda fuera de la conexión.
     static func hello(token: String, version: String) -> [String: Any] {
         return ["type": "hello", "token": token, "client": clientName, "version": version]
     }
 
+    /// Una clave de escena se manda como { press, id: carpeta, scene }.
     static func press(id: String) -> [String: Any] {
+        if let key = splitSceneKey(id) {
+            return ["type": "press", "id": key.folder, "scene": key.scene]
+        }
         return ["type": "press", "id": id]
     }
 
@@ -90,9 +159,15 @@ enum Messages {
             let wait = dict["waitMs"] as? Int ?? 0
             return .progress(id: id, step: step, total: total, waitMs: min(max(wait, 0), maxWaitMs))
         case "result":
-            return .result(id: dict["id"] as? String,
+            var id = dict["id"] as? String
+            if let folder = id, let scene = dict["scene"] as? String {
+                id = sceneKey(folder: folder, scene: scene)
+            }
+            return .result(id: id,
                            ok: dict["ok"] as? Bool ?? false,
                            error: dict["error"] as? String)
+        case "obsState":
+            return .obsState(obsState(in: dict))
         case "pong":
             return .pong
         case "error":
@@ -116,6 +191,33 @@ enum Messages {
         return [DeckProfile(id: "general", name: "General", buttons: buttons(dict["buttons"], depth: 0))]
     }
 
+    /// Campos que faltan o vienen mal se toman como "apagado"; nunca falla.
+    private static func obsState(in dict: [String: Any]) -> ObsState {
+        let flag = { (key: String) -> Bool in dict[key] as? Bool ?? false }
+        let scenes = (dict["scenes"] as? [Any] ?? [])
+            .compactMap { $0 as? String }
+            .filter { !$0.isEmpty && $0.count <= maxObsName }
+        var muted: [String: Bool] = [:]
+        for (key, value) in dict["muted"] as? [String: Any] ?? [:] where key.count <= maxObsName {
+            if let on = value as? Bool, muted.count < maxObsScenes { muted[key] = on }
+        }
+        let scene = (dict["scene"] as? String).flatMap { $0.count <= maxObsName ? $0 : nil }
+        return ObsState(connected: flag("connected"), streaming: flag("streaming"), recording: flag("recording"),
+                        paused: flag("paused"), scene: scene, scenes: Array(scenes.prefix(maxObsScenes)),
+                        muted: muted)
+    }
+
+    private static func obsBinding(_ b: [String: Any]) -> ObsBinding? {
+        switch b["obs"] as? String {
+        case "stream": return .stream
+        case "record": return .record
+        case "pause": return .pause
+        case "scene": return (b["scene"] as? String).map { .scene($0) }
+        case "mute": return (b["input"] as? String).map { .mute($0) }
+        default: return nil
+        }
+    }
+
     private static func buttons(_ raw: Any?, depth: Int) -> [DeckButton] {
         return (raw as? [Any] ?? []).compactMap { item -> DeckButton? in
             guard let b = item as? [String: Any],
@@ -123,6 +225,9 @@ enum Messages {
                   let label = b["label"] as? String else { return nil }
             let kind: DeckButton.Kind
             switch b["type"] as? String {
+            case "folder" where b["source"] as? String == "obs-scenes":
+                guard depth < maxFolderDepth else { return nil }
+                kind = .obsScenes
             case "folder":
                 guard depth < maxFolderDepth else { return nil }
                 kind = .folder(buttons(b["buttons"], depth: depth + 1))
@@ -131,7 +236,7 @@ enum Messages {
             default:
                 kind = .action
             }
-            return DeckButton(id: id, label: label, color: b["color"] as? String ?? "", kind: kind)
+            return DeckButton(id: id, label: label, color: b["color"] as? String ?? "", kind: kind, obs: obsBinding(b))
         }
     }
 
@@ -145,7 +250,14 @@ enum Messages {
         case "bad_request": return "Petición inválida"
         case "not_found": return "No se encontró el programa en el equipo"
         case "admin_unsupported": return "Ese equipo no permite abrir como administrador"
-        case "busy": return "Ocupado: ya hay una multi-acción en curso"
+        case "busy": return "Ocupado: espera a que termine lo anterior"
+        case "obs_off": return "OBS no está configurado en el equipo"
+        case "obs_disconnected": return "OBS desconectado"
+        case "obs_timeout": return "OBS no respondió"
+        case "obs_failed": return "OBS rechazó la acción"
+        case "scene_not_found": return "Esa escena ya no existe en OBS"
+        case "input_not_found": return "No se encontró el micrófono en OBS"
+        case "not_recording": return "No se está grabando"
         case "cancelled": return "Cancelada"
         default: return "Error"
         }

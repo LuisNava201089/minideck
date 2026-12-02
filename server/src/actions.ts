@@ -2,7 +2,7 @@ import { spawn as nodeSpawn } from "node:child_process";
 import type { SpawnOptions } from "node:child_process";
 import { existsSync } from "node:fs";
 import { MODIFIERS, countActions, normalizeUrl, resolveKey } from "./buttons.ts";
-import type { Action, MediaKey, MultiStep, SimpleAction } from "./buttons.ts";
+import type { Action, MediaKey, MultiStep, ObsAction, SimpleAction } from "./buttons.ts";
 import type { Keyboard, OpenCommand, Platform } from "./platform/index.ts";
 
 /** Error cuyo `code` es seguro para mandar al cliente (sin rutas ni detalles). */
@@ -27,8 +27,15 @@ export interface SpawnedProcess {
 
 export type SpawnFn = (command: string, args: string[], options: SpawnOptions) => SpawnedProcess;
 
+/** Quien ejecuta las acciones de OBS (ObsBridge). Lanza ActionError. */
+export interface ObsRunner {
+  run(action: ObsAction): Promise<void>;
+}
+
 export interface ActionDeps {
   keyboard: Keyboard;
+  /** Ausente si no hay obs.local.json: las acciones obs responden obs_off. */
+  obs?: ObsRunner;
   allowShell: boolean;
   platform: Platform;
   spawn?: SpawnFn;
@@ -206,6 +213,11 @@ async function runSimple(action: SimpleAction, deps: ActionDeps, context: RunCon
         throw new ActionError("admin_unsupported", "abrir como administrador solo existe en Windows");
       }
       await open(deps.platform.elevatedCommand(action.target));
+      return;
+    }
+    case "obs": {
+      if (!deps.obs) throw new ActionError("obs_off", "el módulo OBS está apagado (falta obs.local.json)");
+      await deps.obs.run(action);
       return;
     }
     case "shell": {

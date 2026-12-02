@@ -36,10 +36,14 @@ protocol DeckConnectionDelegate: AnyObject {
     func connection(_ connection: DeckConnection, press id: String, finished outcome: PressOutcome)
     /// Avance de una multi en curso.
     func connection(_ connection: DeckConnection, press id: String, step: Int, of total: Int)
+    /// Estado de OBS (tras el welcome y en cada cambio). Al perder la conexión
+    /// no llega nada: la UI lo da por desconectado mientras no esté .connected.
+    func connection(_ connection: DeckConnection, didReceive obs: ObsState)
 }
 
 extension DeckConnectionDelegate {
     func connection(_ connection: DeckConnection, press id: String, step: Int, of total: Int) {}
+    func connection(_ connection: DeckConnection, didReceive obs: ObsState) {}
 }
 
 /// Conexión con el servidor y máquina de estados de reconexión.
@@ -349,6 +353,13 @@ final class DeckConnection {
             resolvePress(id: id, ok: ok, error: error)
         case .progress(let id, let step, let total, let waitMs):
             advancePress(id: id, step: step, total: total, waitMs: waitMs)
+        case .obsState(let obs):
+            // Solo con la sesión ya autenticada (el servidor lo manda tras el welcome).
+            guard case .connected = state else { return }
+            deliver { [weak self] in
+                guard let self = self else { return }
+                self.delegate?.connection(self, didReceive: obs)
+            }
         case .pong:
             pongTimer?.cancel(); pongTimer = nil
         case .error(let code, _):

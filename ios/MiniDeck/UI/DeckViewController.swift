@@ -12,6 +12,9 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
     /// Multi en curso: id → texto de avance. Vive aquí porque las celdas se reciclan.
     private(set) var runningMultis: [String: String] = [:]
     private var buttons: [DeckButton] { return navigator.visible }
+    /// Último obsState del servidor; nil sin conexión o si el servidor no manda.
+    private(set) var obsState: ObsState?
+    private var serverConnected = false
     private var observers: [NSObjectProtocol] = []
 
     private let deviceButton = UIButton(type: .system)
@@ -21,6 +24,8 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
     private let dimButton = UIButton(type: .system)
     private let messageLabel = UILabel()
     private let emptyLabel = UILabel()
+    /// Aviso chico en los perfiles con botones de OBS.
+    let obsLabel = UILabel()
     let collectionView = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
     let profileControl = UISegmentedControl()
     let profileScroll = UIScrollView()
@@ -143,8 +148,13 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         folderBar.spacing = 16
         folderBar.isHidden = true
 
+        obsLabel.text = "● OBS desconectado"
+        obsLabel.textColor = Theme.warning
+        obsLabel.font = UIFont.systemFont(ofSize: 14, weight: .medium)
+        obsLabel.isHidden = true
+
         // En un stack: lo que está oculto no deja hueco.
-        let header = UIStackView(arrangedSubviews: [profileScroll, folderBar, messageLabel])
+        let header = UIStackView(arrangedSubviews: [profileScroll, folderBar, obsLabel, messageLabel])
         header.translatesAutoresizingMaskIntoConstraints = false
         header.axis = .vertical
         header.spacing = 8
@@ -271,6 +281,27 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         folderLabel.text = navigator.folderTitle
         collectionView.reloadData()
         updateEmptyLabel()
+        updateObsLabel()
+    }
+
+    // MARK: - OBS
+
+    /// Solo con el servidor conectado y OBS conectado del otro lado.
+    private var liveObs: ObsState? {
+        guard serverConnected, let obs = obsState, obs.connected else { return nil }
+        return obs
+    }
+
+    private func updateObsLabel() {
+        obsLabel.isHidden = !(serverConnected && navigator.profileUsesObs && liveObs == nil)
+    }
+
+    /// Repinta los botones sin recargar la grilla (no corta destellos ni avances).
+    private func applyObs() {
+        updateObsLabel()
+        for case let cell as ButtonCell in collectionView.visibleCells {
+            cell.updateObs(liveObs)
+        }
     }
 
     /// Muestra otro grupo de botones desde arriba.
@@ -339,6 +370,23 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
 
     func connection(_ connection: DeckConnection, didChange state: ConnectionState) {
         render(state)
+        if case .connected = state {
+            serverConnected = true
+        } else {
+            // Sin conexión no se sabe nada de OBS: ningún botón muestra estado viejo.
+            serverConnected = false
+            obsState = nil
+        }
+        applyObs()
+    }
+
+    func connection(_ connection: DeckConnection, didReceive obs: ObsState) {
+        obsState = obs
+        // Si cambia la lista estando dentro de la carpeta de escenas, se rehace entera.
+        if navigator.updateScenes(obs.scenes) {
+            refreshDeck()
+        }
+        applyObs()
     }
 
     func connection(_ connection: DeckConnection, didReceive profiles: [DeckProfile]) {
@@ -381,7 +429,7 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: ButtonCell.reuseID, for: indexPath)
         if let buttonCell = cell as? ButtonCell {
             let button = buttons[indexPath.item]
-            buttonCell.configure(with: button, progress: runningMultis[button.id])
+            buttonCell.configure(with: button, progress: runningMultis[button.id], obs: liveObs)
         }
         return cell
     }
@@ -390,7 +438,7 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         collectionView.deselectItem(at: indexPath, animated: false)
         guard indexPath.item < buttons.count else { return }
         let button = buttons[indexPath.item]
-        if case .folder = button.kind {
+        if button.opensGroup {
             if navigator.enter(folder: button.id) { showNewGroup() }
             return
         }

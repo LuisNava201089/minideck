@@ -48,6 +48,17 @@
           ]
         }
       ]
+    },
+    {
+      "id": "stream",
+      "name": "Stream",
+      "buttons": [
+        { "id": "obs-transmitir", "label": "Transmitir", "color": "#DC2626", "action": { "type": "obs", "op": "stream-toggle" } },
+        { "id": "obs-grabar", "label": "Grabar", "color": "#B91C1C", "action": { "type": "obs", "op": "record-toggle" } },
+        { "id": "obs-pausar", "label": "Pausar grabación", "color": "#F59E0B", "action": { "type": "obs", "op": "record-pause-toggle" } },
+        { "id": "obs-mic", "label": "Mutear micro", "color": "#475569", "action": { "type": "obs", "op": "mute-toggle", "input": "@mic1" } },
+        { "id": "obs-escenas", "label": "Escenas", "color": "#7C3AED", "type": "obs-scenes" }
+      ]
     }
   ]
 }

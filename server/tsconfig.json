@@ -16,5 +16,5 @@
     "isolatedModules": true,
     "skipLibCheck": true
   },
-  "include": ["src", "tools", "test", "vitest.config.ts"]
+  "include": ["src", "tools", "test", "vitest.config.ts", "vitest.ataque.config.ts"]
 }

@@ -29,6 +29,10 @@ final class ButtonCell: UICollectionViewCell {
     private var textColor: UIColor = .white
     /// Lo que dice la segunda línea sin una multi en curso.
     private var idleDetail: String?
+    private var button: DeckButton?
+    private var look = ObsLook.plain
+    /// Hay un avance de multi en pantalla: el estado de OBS no pisa ese texto.
+    private var showingProgress = false
 
     var detailText: String? {
         return detailLabel.isHidden ? nil : detailLabel.text
@@ -82,28 +86,71 @@ final class ButtonCell: UICollectionViewCell {
         super.prepareForReuse()
         overlay.layer.removeAllAnimations()
         overlay.alpha = 0
+        showingProgress = false
+        look = .plain
+        contentView.layer.borderWidth = 0
     }
 
-    /// `progress` no nil: hay una multi corriendo en este botón.
-    func configure(with button: DeckButton, progress: String? = nil) {
-        let background = HexColor.parse(button.color) ?? Theme.bar
-        contentView.backgroundColor = background
-        textColor = HexColor.textColor(on: background)
-        titleLabel.text = button.label
-        if case .folder = button.kind {
-            idleDetail = "Carpeta ›"
-        } else {
-            idleDetail = nil
-        }
-        showIdle()
+    /// `progress` no nil: hay una multi corriendo en este botón. `obs`: estado
+    /// de OBS para los botones que lo reflejan (nil = desconocido).
+    func configure(with button: DeckButton, progress: String? = nil, obs: ObsState? = nil) {
+        self.button = button
         accessibilityLabel = button.label
+        look = ObsLook.make(button.obs, state: obs)
+        applyLook()
+        showingProgress = false
+        showIdle()
         if let progress = progress {
             showProgress(progress)
         }
     }
 
+    /// Estado de OBS nuevo. No toca el oscurecido ni el destello de una pulsación.
+    func updateObs(_ obs: ObsState?) {
+        guard let button = button, button.obs != nil else { return }
+        let next = ObsLook.make(button.obs, state: obs)
+        guard next != look else { return }
+        look = next
+        applyLook()
+        if !showingProgress { showIdle() }
+    }
+
+    /// Fondo, borde y segunda línea según el botón y su estado de OBS.
+    private func applyLook() {
+        guard let button = button else { return }
+        let base = HexColor.parse(button.color) ?? Theme.bar
+        let background = look.live ? Theme.live : base
+        contentView.backgroundColor = background
+        textColor = HexColor.textColor(on: background)
+        contentView.layer.borderWidth = look.marked ? 4 : 0
+        contentView.layer.borderColor = UIColor.white.cgColor
+        switch button.kind {
+        case .folder:
+            idleDetail = "Carpeta ›"
+        case .obsScenes:
+            idleDetail = "Escenas ›"
+        default:
+            idleDetail = look.badge
+        }
+        accessibilityValue = look.badge
+    }
+
+    /// Título con el color vigente; tachado si el micro está muteado.
+    private func setTitle(color: UIColor) {
+        let text = button?.label ?? ""
+        var attributes: [NSAttributedString.Key: Any] = [.foregroundColor: color]
+        if look.struck {
+            attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+            attributes[.strikethroughColor] = color
+            // Sin esto, algunas versiones de UILabel no dibujan el tachado.
+            attributes[.baselineOffset] = 0
+        }
+        titleLabel.attributedText = NSAttributedString(string: text, attributes: attributes)
+    }
+
     private func showIdle() {
-        titleLabel.textColor = textColor
+        showingProgress = false
+        setTitle(color: textColor)
         detailLabel.textColor = textColor
         setDetail(idleDetail)
     }
@@ -115,8 +162,9 @@ final class ButtonCell: UICollectionViewCell {
 
     func showProgress(_ text: String) {
         showPending()
+        showingProgress = true
         // Sobre el oscurecido, blanco se lee con cualquier color de botón.
-        titleLabel.textColor = .white
+        setTitle(color: .white)
         detailLabel.textColor = .white
         setDetail(text)
     }

@@ -14,17 +14,21 @@
     "serve:direct": "node src/index.ts --pair",
     "client": "node tools/test-client.ts",
     "test": "vitest run",
+    "test:ataque": "vitest run --config vitest.ataque.config.ts",
     "typecheck": "tsc --noEmit",
     "mutants": "stryker run"
   },
   "dependencies": {
-    "@jitsi/robotjs": "0.6.24"
+    "@jitsi/robotjs": "0.6.24",
+    "obs-websocket-js": "5.0.8"
   },
   "devDependencies": {
     "@stryker-mutator/core": "^10.1.1",
     "@stryker-mutator/vitest-runner": "^10.1.1",
     "@types/node": "^26.6.11",
+    "@types/ws": "8.18.2",
     "typescript": "^7.0.2",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "ws": "8.23.1"
   }
 }

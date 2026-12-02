@@ -89,6 +89,7 @@ Tipos de `action`:
 | `media` | `key`: `playpause`, `next`, `prev`, `volup`, `voldown` o `mute`. | `{ "type": "media", "key": "volup" }` |
 | `shell` | `cmd`: comando a ejecutar. Requiere `allowShell: true`. | `{ "type": "shell", "cmd": "echo hola" }` |
 | `multi` | `steps`: de 1 a 20 pasos; cada uno es una acción de arriba o `{ "wait": ms }` (1 a 10000). Sin `multi` dentro. | `{ "type": "multi", "steps": [{ "type": "open", "target": "notepad" }, { "wait": 1000 }] }` |
+| `obs` | `op` (ver [OBS](#obs)). `scene` lleva `name`; `mute-toggle` lleva `input`. | `{ "type": "obs", "op": "stream-toggle" }` |
 
 Teclas de `hotkey`:
 
@@ -117,6 +118,41 @@ Cosas a tener en cuenta:
 - Si `target` es una ruta con letra de unidad (o que empieza con `/` en macOS) y no existe, el botón responde `not_found`. Un `.exe` con ruta se abre desde su propia carpeta.
 - `open` en Windows acepta lo mismo que el cuadro *Ejecutar* (Win+R): un nombre de app, una ruta a un archivo o una carpeta. En macOS, un texto sin `/` se trata como nombre de app.
 - **`shell` es peligroso**: cualquiera que tenga el token puede disparar ese comando. Por eso viene deshabilitado; con `allowShell` en `false` el botón responde con error y no ejecuta nada.
+
+## OBS
+
+MiniDeck puede manejar OBS Studio por **obs-websocket v5** (viene con OBS 28 o superior). Es opcional: sin `obs.local.json` el módulo queda apagado y los botones de OBS responden `obs_off`.
+
+1. En OBS: **Herramientas → Ajustes del servidor WebSocket**. Activa el servidor, deja el puerto 4455 y activa la autenticación.
+2. Copia `obs.example.json` a `obs.local.json` (ignorado por git) y pon la contraseña de OBS:
+
+```json
+{ "host": "127.0.0.1", "port": 4455, "password": "la-de-obs" }
+```
+
+`host` y `port` son opcionales (por defecto `127.0.0.1` y `4455`). Sin `password` se conecta sin autenticación.
+
+- **La contraseña nunca sale del servidor**: no va a la consola, ni a los errores, ni al iPad. Si el archivo está mal escrito, el aviso dice qué campo falla pero no muestra su contenido.
+- OBS puede abrirse **después** que el servidor, o cerrarse y volver: el servidor reintenta solo con espera creciente (1 s, 2 s, 4 s… hasta 30 s). Avisa una vez por consola, no en cada intento.
+- Con la contraseña equivocada avisa una vez ("OBS rechazó la contraseña…") y reintenta cada 30 s. Si la corriges en OBS, entra solo; si la corriges en `obs.local.json`, reinicia el servidor.
+
+### Botones de OBS
+
+| `op` | Qué hace |
+|---|---|
+| `stream-start`, `stream-stop`, `stream-toggle` | Transmisión. |
+| `record-start`, `record-stop`, `record-toggle` | Grabación. |
+| `record-pause`, `record-resume`, `record-pause-toggle` | Pausa de la grabación. |
+| `scene` + `name` | Pone esa escena. |
+| `mute-toggle` + `input` | Mutea o desmutea un input de audio. |
+
+- `input` puede ser el nombre del input tal como aparece en OBS, o un alias del audio por defecto de OBS (**Ajustes → Audio**): `@mic1` (Mic/Aux), `@mic2`…`@mic4`, `@desktop1`, `@desktop2`. Con el alias el botón sigue funcionando aunque renombres el input.
+- `name` e `input`: de 1 a 256 caracteres.
+- **Carpeta de escenas**: un botón `{ "id": "escenas", "label": "Escenas", "color": "#7C3AED", "type": "obs-scenes" }` (sin `buttons`) se llena sola con las escenas de OBS, hasta 100.
+- **Toggle doble**: mientras una salida está arrancando o deteniéndose, otro start/stop/toggle de esa salida responde `busy`. Así dos toques rápidos no la prenden y apagan.
+- Iniciar algo que ya está iniciado, o detener algo detenido, responde ok sin hacer nada.
+- Las acciones de OBS no hacen esperar a los demás botones: un OBS colgado no frena los atajos. Cada pedido tiene un plazo de 5 s (`obs_timeout`).
+- Errores: `obs_off` (sin `obs.local.json`), `obs_disconnected` (OBS cerrado o se cayó durante la acción), `obs_timeout`, `busy`, `scene_not_found` (escena renombrada o borrada), `input_not_found`, `not_recording`, `obs_failed` (OBS rechazó el pedido).
 
 ## Emparejar el iPad (`npm run pair`)
 
@@ -168,6 +204,7 @@ TCP. Cada mensaje es un frame: `[1 byte tipo][4 bytes largo, big-endian][payload
 | `{"type":"hello","token":"…","client":"…","version":"0.2.0"}` | `{"type":"welcome","host":"…","buttons":[…],"profiles":[{"id","name","buttons":[…]}]}`, o `{"type":"error","error":"auth_failed"}` y cierre |
 | `{"type":"press","id":"copiar"}` | `{"type":"result","id":"copiar","ok":true}` o `{"type":"result","id":"…","ok":false,"error":"…"}` |
 | `{"type":"press","id":"<multi>"}` | varios `{"type":"progress","id":"…","step":2,"total":3,"waitMs":0}` y al final el `result`; si falla, con `step` y `total` |
+| `{"type":"press","id":"<carpeta obs-scenes>","scene":"Juego"}` | `{"type":"result","id":"…","scene":"Juego","ok":true}` (o con `error`) |
 | `{"type":"ping"}` | `{"type":"pong"}` |
 | `{"type":"pair","code":"123456","client":"…","version":"0.3.0"}` (antes de autenticar) | `{"type":"paired","token":"…","host":"…"}`, o `{"type":"error","error":"auth_failed"}` y cierre; fuera del modo emparejamiento (o código vencido/usado/anulado), `{"type":"error","error":"auth_failed","detail":"pairing_off"}` y cierre |
 
@@ -183,23 +220,31 @@ TCP. Cada mensaje es un frame: `[1 byte tipo][4 bytes largo, big-endian][payload
   - Autenticadas: sale la que lleva más tiempo sin mandar un frame. Solo un login correcto puede provocarlo: sin el token no se puede echar a nadie.
   - Una conexión cuyo FIN ya leyó el servidor (o ya destruida) deja de ocupar cupo en ese momento, sin esperar su `close`; lo que tenga pendiente de mandar sale igual (hasta 1 segundo).
   - Limitación conocida: si el cliente cierra con `socket.end()` y reconecta en el mismo tick, su FIN sale después del SYN de la conexión nueva y el servidor todavía no puede saber que la vieja murió. Por eso esa reconexión puede rechazarse por el cupo de la IP, o desalojar a otra conexión viva.
-  - El cliente lo absorbe reconectando con backoff. Las pruebas de `test/ataque-fin.test.ts` que lo reproducen están marcadas con `it.fails`.
+  - El cliente lo absorbe reconectando con backoff. Las pruebas de `test/ataque/ataque-fin.test.ts` que lo reproducen están marcadas con `it.fails`.
 - Tras 5 fallos de autenticación en 10 minutos desde una misma IP, esa IP queda bloqueada 60 segundos. Cuentan como fallo: token equivocado, `hello` mal formado (o que queda a medias hasta el timeout) y frame inválido antes de autenticar. Una conexión que no manda nada se corta a los 3 segundos pero no cuenta.
 - Un `hello` que queda a medias porque **el cliente se desconectó** tampoco cuenta como fallo, a propósito. Con medio `hello` no se llegó a comparar ningún token, así que no hubo intento de adivinarlo; y es justo lo que le pasa a un teléfono legítimo que pierde el Wi-Fi mientras conecta: contarlo lo bloquearía 60 segundos por un problema de red. El abuso de abrir y cortar conexiones ya está acotado por los cupos (2 sin autenticar por IP, 6 en total).
 - Mientras dura el bloqueo se corta todo lo que venga de esa IP sin responder, **también con el token correcto** y también en conexiones abiertas antes del bloqueo. Ojo: si otro equipo comparte la IP del iPad (por ejemplo detrás del mismo router NAT), sus fallos también lo bloquean.
 - El cliente recibe `id`, `label` y `color` de cada botón; las carpetas suman `type: "folder"` y `buttons`, y las multi `type: "multi"` y `steps` (cuántas acciones). Nunca la acción.
+- Botones de OBS: además llevan `obs` (`stream`, `record`, `pause`, `scene` o `mute`), y `scene` o `input` cuando corresponde, para que el cliente pinte su estado. Las carpetas `obs-scenes` llegan como `type: "folder"` con `source: "obs-scenes"` y `buttons` vacío.
+- **`obsState`** (solo si existe `obs.local.json`): `{"type":"obsState","connected":…,"streaming":…,"recording":…,"paused":…,"scene":"…"|null,"scenes":[…],"muted":{"@mic1":true}}`. Se manda justo después del `welcome` y en cada cambio. `scenes` va en el orden de OBS (la de arriba primero), con un máximo de 100. Las claves de `muted` son los `input` de los botones. Un cliente que reconecta recibe el estado al día tras su `welcome`. Los clientes deben ignorar tipos de mensaje y campos que no conocen.
+- `press` con `scene`: el `id` debe ser una carpeta `obs-scenes` y `scene`, un string de 1 a 256 caracteres. Si no, responde `bad_request`. El nombre se compara con la lista vigente de OBS.
 - `buttons` en el `welcome` es para builds antiguos: los del primer perfil, sin carpetas.
 - `progress` se manda antes de cada acción y de cada espera; `waitMs` dice cuánto va a durar la espera para que el cliente extienda su plazo.
-- Errores de `press`: `unknown_button`, `bad_request`, `shell_disabled`, `bad_action`, `action_failed`, `not_found`, `admin_unsupported`, `busy`, `cancelled`.
+- Errores de `press`: `unknown_button`, `bad_request`, `shell_disabled`, `bad_action`, `action_failed`, `not_found`, `admin_unsupported`, `busy`, `cancelled` y los de [OBS](#botones-de-obs).
 
 ## Pruebas
 
 ```
-npm test            # vitest: framing, autenticación, acciones, plataforma, arranque
+npm test            # vitest: framing, autenticación, acciones, plataforma, arranque, OBS (con un OBS falso)
+npm run test:ataque # ataques y carga con sockets reales (test/ataque/): tardan minutos
 npm run typecheck   # tsc --noEmit
 npm run mutants     # Stryker sobre src/framing.ts, src/auth.ts, src/server.ts y src/pairing.ts
 ```
 
+- `npm test` deja afuera `test/ataque/` y debe pasar entero en una corrida. Los ataques de `ataque-fin` y la carga mixta sobre los cupos van en `npm run test:ataque`: córrelo cuando toques `server.ts` o los cupos.
+- Ninguna prueba toca el OBS real. Usan un OBS falso (`test/fake-obs.ts`) en un puerto efímero, y `test/setup/puerto-real.ts` hace fallar cualquier prueba que intente conectar al puerto 4455.
+
 ## Dependencias
 
 - [`@jitsi/robotjs`](https://github.com/jitsi/robotjs) (MIT): teclado y teclas de media. Trae binarios precompilados para Windows y macOS, no hace falta compilar nada.
+- [`obs-websocket-js`](https://github.com/obs-websocket-community-projects/obs-websocket-js) (MIT), versión fija 5.0.8: cliente de obs-websocket v5 (se usa su build JSON).

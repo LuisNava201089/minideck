@@ -10,4 +10,6 @@ enum Theme {
     static let ok = UIColor(red: 0.20, green: 0.78, blue: 0.35, alpha: 1.0)
     static let error = UIColor(red: 0.92, green: 0.26, blue: 0.24, alpha: 1.0)
     static let warning = UIColor(red: 0.98, green: 0.75, blue: 0.18, alpha: 1.0)
+    /// Fondo de un botón de OBS "al aire" (transmitiendo o grabando).
+    static let live = UIColor(red: 0.86, green: 0.11, blue: 0.11, alpha: 1.0)
 }

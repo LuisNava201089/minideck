@@ -2,10 +2,12 @@ import type { AddressInfo, Server } from "node:net";
 import { hostname, networkInterfaces } from "node:os";
 import { resolve } from "node:path";
 import { runAction } from "./actions.ts";
-import { BUTTONS_FILE, loadButtons, pressableButtons } from "./buttons.ts";
+import { BUTTONS_FILE, loadButtons, obsInputs, pressableButtons, usesObs } from "./buttons.ts";
 import { CONFIG_FILE, loadOrCreateConfig } from "./config.ts";
 import { createInterface } from "node:readline";
 import { isPrivateIPv4 } from "./net.ts";
+import { OBS_FILE, ObsBridge, loadObsConfig } from "./obs.ts";
+import type { ObsBridgeOptions, ObsConfig } from "./obs.ts";
 import { PAIR_CODE_TTL_MS, PAIR_MAX_FAILURES, PairingSession } from "./pairing.ts";
 import type { PairEnd } from "./pairing.ts";
 import { currentPlatform } from "./platform/index.ts";
@@ -43,6 +45,8 @@ export interface StartOptions {
   stdin?: NodeJS.ReadableStream & { isTTY?: boolean };
   /** Opciones del emparejamiento (las pruebas cambian el reloj y el generador). */
   pairing?: ConstructorParameters<typeof PairingSession>[0];
+  /** Ajustes del puente con OBS (las pruebas acortan los plazos). */
+  obs?: Partial<Omit<ObsBridgeOptions, "config" | "inputs" | "log">>;
 }
 
 /** Lo que se muestra cuando el código deja de valer. */
@@ -137,16 +141,42 @@ export function start(options: StartOptions): Server {
     print("----------------------------------------------------------------");
   };
 
+  // OBS: opcional. Sin obs.local.json queda apagado; con uno inválido, también,
+  // con un aviso que nunca incluye valores del archivo.
+  const allItems = loaded.profiles.flatMap((profile) => profile.buttons);
+  let obsConfig: ObsConfig | null = null;
+  try {
+    obsConfig = loadObsConfig(options.dir);
+  } catch (err) {
+    printError(`OBS apagado: ${(err as Error).message}`);
+  }
+  const obs = obsConfig
+    ? new ObsBridge({
+        ...options.obs,
+        config: obsConfig,
+        inputs: obsInputs(allItems),
+        log: (line) => print(`[${new Date().toISOString()}] ${line}`),
+      })
+    : undefined;
+  if (!obs && usesObs(allItems)) {
+    print(`Hay botones de OBS pero el módulo está apagado: crea ${OBS_FILE} (ver obs.example.json).`);
+  }
+
   const keyboard = options.platform.createKeyboard();
   const server = createDeckServer({
     token: config.token,
     host: options.hostName ?? hostname(),
     profiles: loaded.profiles,
     runAction: (action, context) =>
-      runAction(action, { keyboard, allowShell: config.allowShell, platform: options.platform }, context),
+      runAction(action, { keyboard, allowShell: config.allowShell, platform: options.platform, obs }, context),
     log: (line) => print(`[${new Date().toISOString()}] ${line}`),
     pairing,
+    obs,
   });
+  if (obs) {
+    server.on("close", () => void obs.stop());
+    obs.start();
+  }
 
   if (canRenew && stdin) {
     // terminal: false para no tocar el modo de la consola (Ctrl+C sigue igual).

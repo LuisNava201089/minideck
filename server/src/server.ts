@@ -3,8 +3,9 @@ import type { Server, Socket } from "node:net";
 import { FailureTracker, monotonicNow, tokensEqual } from "./auth.ts";
 import { ActionError } from "./actions.ts";
 import type { RunContext } from "./actions.ts";
-import { legacyButtons, pressableButtons, toPublicProfile } from "./buttons.ts";
+import { isObsName, legacyButtons, pressableButtons, sceneFolders, toPublicProfile } from "./buttons.ts";
 import type { Action, Button, Profile } from "./buttons.ts";
+import type { ObsState } from "./obs.ts";
 import { FRAME_JSON, FrameParser, MAX_PAYLOAD, encodeJson } from "./framing.ts";
 import { isPrivateIPv4, toIPv4 } from "./net.ts";
 import type { PairingSession } from "./pairing.ts";
@@ -31,6 +32,13 @@ export const IDLE_TIMEOUT_MS = 30_000;
 /** Keepalive de TCP: detecta al cliente que desapareció sin cerrar. */
 export const KEEPALIVE_MS = 10_000;
 
+/** De dónde sale el estado de OBS (ObsBridge). Sin esto no se manda obsState. */
+export interface ObsFeed {
+  current(): ObsState;
+  /** Devuelve cómo desuscribirse. */
+  subscribe(listener: (state: ObsState) => void): () => void;
+}
+
 export interface DeckServerOptions {
   token: string;
   host: string;
@@ -47,6 +55,8 @@ export interface DeckServerOptions {
   pairing?: PairingSession;
   /** De dónde sale la dirección remota. Solo las pruebas lo cambian. */
   remoteAddressOf?: (socket: Socket) => string | undefined;
+  /** Estado de OBS: se manda tras el welcome y en cada cambio. */
+  obs?: ObsFeed;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -92,6 +102,8 @@ interface Conn {
    * deja salir y lo destruye a más tardar en REAP_FLUSH_MS.
    */
   reap(): void;
+  /** Manda un mensaje si la conexión sigue viva (para avisos como obsState). */
+  notify(message: unknown): void;
 }
 
 /** Cuánto se espera, como mucho, a que salga lo pendiente de una conexión cosechada. */
@@ -156,6 +168,10 @@ export function createDeckServer(options: DeckServerOptions): Server {
   );
   const publicButtons = legacyButtons(profiles);
   const publicProfiles = profiles.map(toPublicProfile);
+  /** Carpetas obs-scenes: se presionan con { press, id, scene }. */
+  const sceneFolderIds = new Set(profiles.flatMap((profile) => sceneFolders(profile.buttons)).map((f) => f.id));
+  /** Acciones de OBS fuera de la cola de la conexión: un OBS lento no frena los atajos. */
+  const isObsAction = (action: Action): boolean => action.type === "obs";
   /** Solo una multi a la vez en todo el servidor: dos mezclarían sus teclas. */
   let multiRunning = false;
   /** Cuántas conexiones sin autenticar tiene abiertas cada IP. */
@@ -172,6 +188,15 @@ export function createDeckServer(options: DeckServerOptions): Server {
   // devolver el control; si Node cortara en 16, descartaría a la nueva en
   // silencio y el desalojo nunca llegaría a correr.
   server.maxConnections = MAX_CONNECTIONS + 1;
+  if (options.obs) {
+    // Cada cambio va a todas las autenticadas. Una que se esté reconectando
+    // recibe el estado completo tras su welcome: nunca se pierde un cambio.
+    const unsubscribe = options.obs.subscribe((state) => {
+      const message = { type: "obsState", ...state };
+      for (const conn of authedConns) if (!conn.closing && !conn.gone()) conn.notify(message);
+    });
+    server.on("close", unsubscribe);
+  }
   const alive = (conns: Set<Conn>): number => {
     let count = 0;
     for (const conn of conns) if (!conn.gone()) count++;
@@ -342,6 +367,7 @@ export function createDeckServer(options: DeckServerOptions): Server {
       kill: drop,
       gone: () => socket.destroyed || socket.readableEnded,
       reap,
+      notify: (message) => send(message),
     };
     pending.add(conn);
 
@@ -435,6 +461,7 @@ export function createDeckServer(options: DeckServerOptions): Server {
         parser.setMaxPayload(MAX_PAYLOAD);
         log(`${ip}: cliente autenticado`);
         send({ type: "welcome", host: options.host, buttons: publicButtons, profiles: publicProfiles });
+        if (options.obs) send({ type: "obsState", ...options.obs.current() });
         return;
       }
 
@@ -452,7 +479,7 @@ export function createDeckServer(options: DeckServerOptions): Server {
           send({ type: "pong" });
           return;
         case "press":
-          handlePress(msg.id);
+          handlePress(msg.id, msg.scene);
           return;
         default:
           send({ type: "error", error: "unknown_type" });
@@ -488,20 +515,28 @@ export function createDeckServer(options: DeckServerOptions): Server {
       send({ type: "paired", token: options.token, host: options.host });
     }
 
-    function handlePress(rawId: unknown): void {
+    function handlePress(rawId: unknown, rawScene: unknown): void {
       // El id solo se usa como clave del mapa: nunca llega a un comando.
       if (typeof rawId !== "string" || rawId.length > 64) {
         send({ type: "result", id: null, ok: false, error: "bad_request" });
         return;
       }
       const id = rawId;
+      if (rawScene !== undefined) {
+        pressScene(id, rawScene);
+        return;
+      }
       const button = buttons.get(id);
       if (!button) {
         send({ type: "result", id, ok: false, error: "unknown_button" });
         return;
       }
+      if (isObsAction(button.action)) {
+        void execute(button.id, button.action, {});
+        return;
+      }
       if (button.action.type !== "multi") {
-        queue = queue.then(() => execute(button, {}));
+        queue = queue.then(() => execute(button.id, button.action, {}));
         return;
       }
       // La multi corre fuera de la cola: los demás botones no esperan por ella.
@@ -510,7 +545,7 @@ export function createDeckServer(options: DeckServerOptions): Server {
         return;
       }
       multiRunning = true;
-      void execute(button, {
+      void execute(button.id, button.action, {
         signal: gone.signal,
         onProgress: (progress) => send({ type: "progress", id, ...progress }),
       }).finally(() => {
@@ -518,22 +553,40 @@ export function createDeckServer(options: DeckServerOptions): Server {
       });
     }
 
+    /** Una escena de una carpeta obs-scenes. El nombre se valida antes de compararlo. */
+    function pressScene(id: string, rawScene: unknown): void {
+      if (!sceneFolderIds.has(id)) {
+        send({ type: "result", id, ok: false, error: buttons.has(id) ? "bad_request" : "unknown_button" });
+        return;
+      }
+      if (!isObsName(rawScene)) {
+        send({ type: "result", id, ok: false, error: "bad_request" });
+        return;
+      }
+      void execute(id, { type: "obs", op: "scene", name: rawScene }, {}, { scene: rawScene });
+    }
+
     /** Ejecuta un botón y responde. Nunca rechaza. */
-    async function execute(button: Button, context: RunContext): Promise<void> {
-      const id = button.id;
+    async function execute(
+      id: string,
+      action: Action,
+      context: RunContext,
+      echo: Record<string, unknown> = {},
+    ): Promise<void> {
       try {
-        await options.runAction(button.action, {
+        await options.runAction(action, {
           ...context,
           // Solo id e IP: la ruta que se abre puede llevar el nombre de usuario.
           onElevate: () => log(`botón "${id}": pide elevación (admin), cliente ${ip}`),
         });
-        send({ type: "result", id, ok: true });
+        send({ type: "result", id, ...echo, ok: true });
       } catch (err) {
         const failure = err instanceof ActionError ? err : null;
         const code = failure?.code ?? "action_failed";
+        // Sin el nombre de la escena ni del input: solo id y código.
         log(`botón "${id}" falló: ${code}`);
         const at = failure?.step === undefined ? {} : { step: failure.step, total: failure.total };
-        send({ type: "result", id, ok: false, error: code, ...at });
+        send({ type: "result", id, ...echo, ok: false, error: code, ...at });
       }
     }
   }

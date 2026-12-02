@@ -141,6 +141,12 @@ final class Recorder: DeckConnectionDelegate {
     func connection(_ connection: DeckConnection, press id: String, finished outcome: PressOutcome) {
         presses.append((id, outcome))
     }
+
+    var obsStates: [ObsState] = []
+
+    func connection(_ connection: DeckConnection, didReceive obs: ObsState) {
+        obsStates.append(obs)
+    }
 }
 
 final class TokenBox {

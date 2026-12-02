@@ -6,9 +6,9 @@ import { join } from "node:path";
 import { connect } from "node:net";
 import type { Socket } from "node:net";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { FailureTracker } from "../src/auth.ts";
-import type { Button } from "../src/buttons.ts";
-import { FrameParser, encodeJson } from "../src/framing.ts";
+import { FailureTracker } from "../../src/auth.ts";
+import type { Button } from "../../src/buttons.ts";
+import { FrameParser, encodeJson } from "../../src/framing.ts";
 import {
   MAX_AUTHED,
   MAX_UNAUTH_PER_IP,
@@ -16,10 +16,10 @@ import {
   REAP_FLUSH_MS,
   deckCounters,
   deckStats,
-} from "../src/server.ts";
-import type { DeckServerOptions } from "../src/server.ts";
-import { hello, startServer, until } from "./helpers.ts";
-import type { Harness } from "./helpers.ts";
+} from "../../src/server.ts";
+import type { DeckServerOptions } from "../../src/server.ts";
+import { hello, startServer, until } from "../helpers.ts";
+import type { Harness } from "../helpers.ts";
 
 const EVICT_UNAUTH = "cupo de conexiones sin autenticar lleno: se desaloja la más vieja";
 const EVICT_AUTHED = "cupo de conexiones autenticadas lleno: se desaloja la más inactiva";

@@ -272,7 +272,7 @@ final class MultiPressTests: XCTestCase {
         h.conn.press(id: "rutina")
         h.drain()
         h.emit(t, .data(serverFrame(["type": "result", "id": "rutina", "ok": false, "error": "busy"])))
-        XCTAssertEqual(h.presses.last?.outcome, .failed("Ocupado: ya hay una multi-acción en curso"))
+        XCTAssertEqual(h.presses.last?.outcome, .failed("Ocupado: espera a que termine lo anterior"))
         h.emit(t, .data(serverFrame(["type": "result", "id": "rutina", "ok": true])))
         XCTAssertEqual(h.presses.count, 2)
         XCTAssertEqual(h.presses.last?.outcome, .ok)

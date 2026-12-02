@@ -265,15 +265,15 @@ describe("hotkey y media", () => {
 });
 
 describe("validación de buttons.local.json", () => {
-  it("el archivo de ejemplo es válido, trae 3 perfiles, una carpeta y todos los tipos", () => {
+  it("el archivo de ejemplo es válido, trae 4 perfiles, una carpeta y todos los tipos", () => {
     const raw: unknown = JSON.parse(
       readFileSync(join(import.meta.dirname, "..", "buttons.example.json"), "utf8"),
     );
     const profiles = parseDeck(raw);
-    expect(profiles).toHaveLength(3);
+    expect(profiles).toHaveLength(4);
     expect(profiles.some((p) => p.buttons.some(isFolder))).toBe(true);
     const types = new Set(profiles.flatMap((p) => pressableButtons(p.buttons)).map((b) => b.action.type));
-    expect([...types].sort()).toEqual(["hotkey", "media", "multi", "open", "shell", "url"]);
+    expect([...types].sort()).toEqual(["hotkey", "media", "multi", "obs", "open", "shell", "url"]);
   });
 
   it("si falta buttons.local.json se crea desde el ejemplo", () => {

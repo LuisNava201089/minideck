@@ -11,13 +11,39 @@ const BUTTONS_TMP_FILE = "buttons.tmp.local.json";
 export const MEDIA_KEYS = ["playpause", "next", "prev", "volup", "voldown", "mute"] as const;
 export type MediaKey = (typeof MEDIA_KEYS)[number];
 
+/** Operaciones de OBS. scene lleva "name"; mute-toggle lleva "input". */
+export const OBS_OPS = [
+  "stream-start",
+  "stream-stop",
+  "stream-toggle",
+  "record-start",
+  "record-stop",
+  "record-toggle",
+  "record-pause",
+  "record-resume",
+  "record-pause-toggle",
+  "scene",
+  "mute-toggle",
+] as const;
+export type ObsOp = (typeof OBS_OPS)[number];
+export type ObsOutputOp = Exclude<ObsOp, "scene" | "mute-toggle">;
+
+export type ObsAction =
+  | { type: "obs"; op: ObsOutputOp }
+  | { type: "obs"; op: "scene"; name: string }
+  | { type: "obs"; op: "mute-toggle"; input: string };
+
+/** Largo máximo de un nombre de escena o de input de OBS. */
+export const MAX_OBS_NAME = 256;
+
 /** Acciones sueltas: todo menos multi. */
 export type SimpleAction =
   | { type: "hotkey"; keys: string[] }
   | { type: "open"; target: string; admin?: boolean }
   | { type: "url"; url: string }
   | { type: "media"; key: MediaKey }
-  | { type: "shell"; cmd: string };
+  | { type: "shell"; cmd: string }
+  | ObsAction;
 
 export type MultiStep = SimpleAction | { wait: number };
 
@@ -37,6 +63,11 @@ export interface Folder {
   color: string;
   type: "folder";
   buttons: DeckItem[];
+  /**
+   * "obs-scenes": carpeta sin botones propios que el cliente llena con las
+   * escenas que manda obsState. Se presiona con { press, id, scene }.
+   */
+  source?: "obs-scenes";
 }
 
 export type DeckItem = Button | Folder;
@@ -52,11 +83,22 @@ export function isFolder(item: DeckItem): item is Folder {
 }
 
 /** Lo único que ve el cliente: nunca se le manda la acción. */
+/** Qué parte del estado de OBS refleja un botón (para pintarlo en el cliente). */
+export type ObsKind = "stream" | "record" | "pause" | "scene" | "mute";
+
 export interface PublicButton {
   id: string;
   label: string;
   color: string;
   type?: "folder" | "multi";
+  /** Solo en carpetas especiales. */
+  source?: "obs-scenes";
+  /** Solo en botones de OBS. Nunca lleva la configuración de conexión. */
+  obs?: ObsKind;
+  /** Con obs "scene": la escena que pone. */
+  scene?: string;
+  /** Con obs "mute": la clave del input en obsState.muted. */
+  input?: string;
   /** Solo en carpetas. */
   buttons?: PublicButton[];
   /** Solo en multi: cuántas acciones ejecuta (las esperas no cuentan). */
@@ -214,11 +256,36 @@ function parseAction(raw: unknown, where: string): Action {
       }
       return { type: "shell", cmd };
     }
+    case "obs":
+      return parseObs(raw, where);
     case "multi":
       return parseMulti(raw.steps, where);
     default:
       throw new Error(`${where}: tipo de action desconocido`);
   }
+}
+
+/** Nombre de escena o input de OBS: 1 a MAX_OBS_NAME caracteres, sin caracteres de control. */
+export function isObsName(value: unknown): value is string {
+  return typeof value === "string" && value.length >= 1 && value.length <= MAX_OBS_NAME && !hasControlChars(value);
+}
+
+function parseObs(raw: Record<string, unknown>, where: string): ObsAction {
+  const op = raw.op;
+  if (typeof op !== "string" || !(OBS_OPS as readonly string[]).includes(op)) {
+    throw new Error(`${where}: obs "op" debe ser uno de ${OBS_OPS.join("|")}`);
+  }
+  if (op === "scene") {
+    if (!isObsName(raw.name)) throw new Error(`${where}: obs scene necesita "name" (1 a ${MAX_OBS_NAME} caracteres)`);
+    return { type: "obs", op, name: raw.name };
+  }
+  if (op === "mute-toggle") {
+    if (!isObsName(raw.input)) {
+      throw new Error(`${where}: obs mute-toggle necesita "input" (1 a ${MAX_OBS_NAME} caracteres)`);
+    }
+    return { type: "obs", op, input: raw.input };
+  }
+  return { type: "obs", op: op as ObsOutputOp };
 }
 
 function parseMulti(raw: unknown, where: string): Action {
@@ -281,6 +348,15 @@ function parseItems(raw: unknown[], prefix: string, depth: number, seen: Set<str
     if (seen.size > MAX_BUTTONS) throw new Error(`máximo ${MAX_BUTTONS} botones`);
 
     if (item.type === undefined) return { ...header, action: parseAction(item.action, where) };
+    if (item.type === "obs-scenes") {
+      if (item.action !== undefined || item.buttons !== undefined) {
+        throw new Error(`${where}: una carpeta obs-scenes se llena sola: sin "action" ni "buttons"`);
+      }
+      if (depth >= MAX_FOLDER_DEPTH) {
+        throw new Error(`${where}: máximo ${MAX_FOLDER_DEPTH} niveles de carpetas`);
+      }
+      return { ...header, type: "folder", source: "obs-scenes", buttons: [] };
+    }
     if (item.type !== "folder") throw new Error(`${where}: tipo de botón desconocido`);
     if (item.action !== undefined) throw new Error(`${where}: una carpeta no lleva "action"`);
     if (!Array.isArray(item.buttons)) throw new Error(`${where}: folder necesita la lista "buttons"`);
@@ -397,13 +473,68 @@ export function countActions(steps: MultiStep[]): number {
   return steps.filter((step) => !("wait" in step)).length;
 }
 
+/** Lo que el cliente necesita para pintar el estado de un botón de OBS. */
+function obsHint(action: ObsAction): Pick<PublicButton, "obs" | "scene" | "input"> {
+  switch (action.op) {
+    case "scene":
+      return { obs: "scene", scene: action.name };
+    case "mute-toggle":
+      return { obs: "mute", input: action.input };
+    case "record-pause":
+    case "record-resume":
+    case "record-pause-toggle":
+      return { obs: "pause" };
+    case "stream-start":
+    case "stream-stop":
+    case "stream-toggle":
+      return { obs: "stream" };
+    default:
+      return { obs: "record" };
+  }
+}
+
 export function toPublic(item: DeckItem): PublicButton {
   const header = { id: item.id, label: item.label, color: item.color };
-  if (isFolder(item)) return { ...header, type: "folder", buttons: item.buttons.map(toPublic) };
+  if (isFolder(item)) {
+    if (item.source === "obs-scenes") return { ...header, type: "folder", source: "obs-scenes", buttons: [] };
+    return { ...header, type: "folder", buttons: item.buttons.map(toPublic) };
+  }
   if (item.action.type === "multi") {
     return { ...header, type: "multi", steps: countActions(item.action.steps) };
   }
+  if (item.action.type === "obs") return { ...header, ...obsHint(item.action) };
   return header;
+}
+
+/** Todas las carpetas obs-scenes, a cualquier profundidad. */
+export function sceneFolders(items: DeckItem[]): Folder[] {
+  return items.flatMap((item) => {
+    if (!isFolder(item)) return [];
+    return item.source === "obs-scenes" ? [item] : sceneFolders(item.buttons);
+  });
+}
+
+/** Acciones sueltas de un botón (una multi aporta sus pasos). */
+function simpleActions(button: Button): SimpleAction[] {
+  if (button.action.type !== "multi") return [button.action];
+  return button.action.steps.filter((step): step is SimpleAction => !("wait" in step));
+}
+
+/** Los inputs que algún botón (o paso de multi) mutea: los que obsState sigue. */
+export function obsInputs(items: DeckItem[]): string[] {
+  const found = new Set<string>();
+  for (const button of pressableButtons(items)) {
+    for (const action of simpleActions(button)) {
+      if (action.type === "obs" && action.op === "mute-toggle") found.add(action.input);
+    }
+  }
+  return [...found];
+}
+
+/** true si algún botón usa OBS: sin ninguno no hace falta conectarse. */
+export function usesObs(items: DeckItem[]): boolean {
+  if (sceneFolders(items).length > 0) return true;
+  return pressableButtons(items).some((button) => simpleActions(button).some((action) => action.type === "obs"));
 }
 
 export function toPublicProfile(profile: Profile): PublicProfile {
