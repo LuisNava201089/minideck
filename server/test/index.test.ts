@@ -114,6 +114,14 @@ describe("index.ts: arranque", () => {
     }
   });
 
+  it("con puerto 0 el log muestra el puerto real que eligió el sistema", async () => {
+    const booted = await boot(newDir());
+    await booted.stop();
+    expect(booted.port).toBeGreaterThan(0);
+    expect(booted.out).toContain(`MiniDeck escuchando en el puerto ${booted.port} (TCP).`);
+    expect(booted.out.join("\n")).not.toContain("puerto 0 ");
+  });
+
   it("cada carpeta nueva genera su propio token", async () => {
     const a = newDir();
     const b = newDir();

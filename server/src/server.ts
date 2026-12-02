@@ -1,6 +1,6 @@
 import { createServer } from "node:net";
 import type { Server, Socket } from "node:net";
-import { FailureTracker, tokensEqual } from "./auth.ts";
+import { FailureTracker, monotonicNow, tokensEqual } from "./auth.ts";
 import { ActionError } from "./actions.ts";
 import { toPublic } from "./buttons.ts";
 import type { Action, Button } from "./buttons.ts";
@@ -13,6 +13,21 @@ export const PRE_AUTH_MAX_PAYLOAD = 4096;
 export const MAX_CONNECTIONS = 16;
 /** Conexiones que todavía no autenticaron, por IP. */
 export const MAX_UNAUTH_PER_IP = 2;
+/**
+ * Conexiones que todavía no autenticaron, en total. Cuenta cada socket hasta
+ * que autentica o se cierra de verdad (también los que ya recibieron un error
+ * y están terminando de cerrarse).
+ */
+export const MAX_UNAUTH_TOTAL = 6;
+/**
+ * Lo que queda para clientes autenticados. Así autenticadas + sin autenticar
+ * nunca pasa de MAX_CONNECTIONS y Node nunca descarta una conexión en silencio.
+ */
+export const MAX_AUTHED = MAX_CONNECTIONS - MAX_UNAUTH_TOTAL;
+/** Una conexión autenticada que no manda ningún frame en este tiempo se cierra. */
+export const IDLE_TIMEOUT_MS = 30_000;
+/** Keepalive de TCP: detecta al cliente que desapareció sin cerrar. */
+export const KEEPALIVE_MS = 10_000;
 
 export interface DeckServerOptions {
   token: string;
@@ -20,6 +35,7 @@ export interface DeckServerOptions {
   buttons: Button[];
   runAction: (action: Action) => Promise<void>;
   helloTimeoutMs?: number;
+  idleTimeoutMs?: number;
   tracker?: FailureTracker;
   /** Nunca recibe el token ni el contenido de los mensajes. */
   log?: (line: string) => void;
@@ -38,23 +54,80 @@ function isValidHello(msg: Record<string, unknown>): msg is { token: string } {
     typeof token === "string" &&
     typeof client === "string" &&
     client.length <= 64 &&
-    (typeof version === "string" || typeof version === "number")
+    typeof version === "string"
   );
+}
+
+/** Una conexión viva, vista desde los cupos globales. */
+interface Conn {
+  /** Ya se le mandó un error y está terminando de cerrarse. */
+  closing: boolean;
+  /** Momento del último frame completo (solo importa en las autenticadas). */
+  lastFrameAt: number;
+  /** Corta ya, sin responder, y devuelve todos sus cupos. */
+  kill(): void;
+}
+
+export interface DeckStats {
+  /** Conexiones vivas que no autenticaron. */
+  unauth: number;
+  /** Conexiones vivas autenticadas. */
+  authed: number;
+}
+
+const statsByServer = new WeakMap<Server, () => DeckStats>();
+
+/** Cuántas conexiones tiene el servidor de cada clase. Para diagnóstico y pruebas. */
+export function deckStats(server: Server): DeckStats {
+  const read = statsByServer.get(server);
+  if (!read) throw new Error("deckStats: no es un servidor de MiniDeck");
+  return read();
 }
 
 export function createDeckServer(options: DeckServerOptions): Server {
   const tracker = options.tracker ?? new FailureTracker();
   const helloTimeoutMs = options.helloTimeoutMs ?? HELLO_TIMEOUT_MS;
+  const idleTimeoutMs = options.idleTimeoutMs ?? IDLE_TIMEOUT_MS;
   const log = options.log ?? (() => {});
   const remoteAddressOf = options.remoteAddressOf ?? ((socket: Socket) => socket.remoteAddress);
   const buttons = new Map(options.buttons.map((button) => [button.id, button]));
   const publicButtons = options.buttons.map(toPublic);
   /** Cuántas conexiones sin autenticar tiene abiertas cada IP. */
   const unauthByIp = new Map<string, number>();
+  /** Sin autenticar, de la más vieja a la más nueva. */
+  const pending = new Set<Conn>();
+  /** Autenticadas, de la más vieja a la más nueva. */
+  const authedConns = new Set<Conn>();
 
   const server = createServer((socket) => handleConnection(socket));
-  server.maxConnections = MAX_CONNECTIONS;
+  // Uno más que el tope real: con los 16 lugares ocupados, Node tiene que
+  // entregar igual la conexión nueva para que aquí se desaloje a otra. Ese
+  // lugar extra solo se usa dentro de handleConnection, que desaloja antes de
+  // devolver el control; si Node cortara en 16, descartaría a la nueva en
+  // silencio y el desalojo nunca llegaría a correr.
+  server.maxConnections = MAX_CONNECTIONS + 1;
+  statsByServer.set(server, () => ({ unauth: pending.size, authed: authedConns.size }));
   return server;
+
+  /**
+   * A quién se desaloja cuando el cupo está lleno: primero una que ya se
+   * estaba cerrando; si no, la que da `fallback`.
+   */
+  function pickVictim(conns: Set<Conn>, fallback: (conns: Set<Conn>) => Conn): Conn {
+    for (const conn of conns) if (conn.closing) return conn;
+    return fallback(conns);
+  }
+
+  function oldest(conns: Set<Conn>): Conn {
+    return conns.values().next().value as Conn;
+  }
+
+  /** La que lleva más tiempo sin mandar un frame; si empatan, la más vieja. */
+  function mostIdle(conns: Set<Conn>): Conn {
+    let found = oldest(conns);
+    for (const conn of conns) if (conn.lastFrameAt < found.lastFrameAt) found = conn;
+    return found;
+  }
 
   function handleConnection(socket: Socket): void {
     // Sin esto, un reset del cliente tumbaría el proceso.
@@ -79,14 +152,22 @@ export function createDeckServer(options: DeckServerOptions): Server {
       socket.destroy();
       return;
     }
+    // Cupo global lleno: sale la más vieja, no la nueva. Si se rechazara a la
+    // nueva, 3 IPs con conexiones mudas dejarían afuera a todos gratis.
+    while (pending.size >= MAX_UNAUTH_TOTAL) {
+      log("cupo de conexiones sin autenticar lleno: se desaloja la más vieja");
+      pickVictim(pending, oldest).kill();
+    }
     unauthByIp.set(ip, unauth + 1);
 
     socket.setNoDelay(true);
+    socket.setKeepAlive(true, KEEPALIVE_MS);
     const parser = new FrameParser(PRE_AUTH_MAX_PAYLOAD);
     let authed = false;
     let closed = false;
     let holdsSlot = true;
     let gotBytes = false;
+    let idleTimer: NodeJS.Timeout | undefined;
     // Las pulsaciones se atienden en orden, una a la vez por conexión.
     let queue: Promise<void> = Promise.resolve();
 
@@ -103,6 +184,17 @@ export function createDeckServer(options: DeckServerOptions): Server {
       else unauthByIp.delete(ip);
     };
 
+    const stopTimers = (): void => {
+      clearTimeout(helloTimer);
+      clearTimeout(idleTimer);
+    };
+
+    /** Saca la conexión de los cupos globales. */
+    const forget = (): void => {
+      pending.delete(conn);
+      authedConns.delete(conn);
+    };
+
     const send = (message: unknown): void => {
       if (!closed && !socket.destroyed) socket.write(encodeJson(message));
     };
@@ -111,9 +203,11 @@ export function createDeckServer(options: DeckServerOptions): Server {
     const reject = (error: string, countsAsFailure: boolean): void => {
       if (closed) return;
       if (countsAsFailure) tracker.recordFailure(ip);
-      clearTimeout(helloTimer);
+      stopTimers();
       socket.end(encodeJson({ type: "error", error }));
       closed = true;
+      // Sigue ocupando su cupo global hasta que el socket se cierre de verdad.
+      conn.closing = true;
       // El cupo se devuelve ya, sin esperar el evento "close": el cliente
       // puede reconectar antes de que el cierre termine de este lado.
       releaseSlot();
@@ -121,13 +215,17 @@ export function createDeckServer(options: DeckServerOptions): Server {
       setTimeout(() => socket.destroy(), 1000).unref();
     };
 
-    /** Corta sin responder nada (IP bloqueada). */
+    /** Corta sin responder nada (IP bloqueada o desalojo). */
     const drop = (): void => {
       closed = true;
-      clearTimeout(helloTimer);
+      stopTimers();
       releaseSlot();
+      forget();
       socket.destroy();
     };
+
+    const conn: Conn = { closing: false, lastFrameAt: 0, kill: drop };
+    pending.add(conn);
 
     const helloTimer = setTimeout(() => {
       if (authed) return;
@@ -137,10 +235,17 @@ export function createDeckServer(options: DeckServerOptions): Server {
       reject("hello_timeout", gotBytes);
     }, helloTimeoutMs);
 
+    const onIdle = (): void => {
+      if (closed) return;
+      log(`${ip}: conexión inactiva, se corta`);
+      reject("idle_timeout", false);
+    };
+
     socket.on("close", () => {
       closed = true;
-      clearTimeout(helloTimer);
+      stopTimers();
       releaseSlot();
+      forget();
     });
 
     socket.on("data", (chunk: Buffer) => {
@@ -191,12 +296,25 @@ export function createDeckServer(options: DeckServerOptions): Server {
         authed = true;
         clearTimeout(helloTimer);
         releaseSlot();
+        pending.delete(conn);
+        // Solo un login correcto puede desalojar a una autenticada.
+        while (authedConns.size >= MAX_AUTHED) {
+          log("cupo de conexiones autenticadas lleno: se desaloja la más inactiva");
+          pickVictim(authedConns, mostIdle).kill();
+        }
+        conn.lastFrameAt = monotonicNow();
+        authedConns.add(conn);
+        idleTimer = setTimeout(onIdle, idleTimeoutMs);
         tracker.recordSuccess(ip);
         parser.setMaxPayload(MAX_PAYLOAD);
         log(`${ip}: cliente autenticado`);
         send({ type: "welcome", host: options.host, buttons: publicButtons });
         return;
       }
+
+      // Cualquier frame completo cuenta como actividad.
+      conn.lastFrameAt = monotonicNow();
+      idleTimer?.refresh();
 
       if (!isRecord(msg) || typeof msg.type !== "string") {
         send({ type: "error", error: "bad_message" });

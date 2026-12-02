@@ -112,7 +112,25 @@ export function openClient(port: number): Promise<Client> {
 }
 
 export function hello(token: string): Record<string, unknown> {
-  return { type: "hello", token, client: "vitest", version: 1 };
+  return { type: "hello", token, client: "vitest", version: "0.2.0" };
+}
+
+/**
+ * Comprueba que el contador de fallos de la IP sigue funcionando después de
+ * un escenario: no quedó bloqueada, no arrastra fallos y `failures` tokens
+ * malos seguidos sí la bloquean.
+ */
+export async function expectTrackerAlive(h: Harness, failures = 5, ip = "127.0.0.1"): Promise<void> {
+  await drained(h.server);
+  for (let i = 0; i < failures; i++) {
+    if (h.tracker.isBlocked(ip)) throw new Error(`la IP quedó bloqueada con solo ${i} fallos nuevos`);
+    const client = await openClient(h.port);
+    client.sendJson(hello(newToken()));
+    const answer = await client.next();
+    await client.closed;
+    if (answer?.error !== "auth_failed") throw new Error(`se esperaba auth_failed y llegó ${JSON.stringify(answer)}`);
+  }
+  if (!h.tracker.isBlocked(ip)) throw new Error(`${failures} tokens malos no bloquearon la IP`);
 }
 
 /** Espera (sondeando) a que se cumpla la condición. */

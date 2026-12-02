@@ -113,14 +113,20 @@ TCP. Cada mensaje es un frame: `[1 byte tipo][4 bytes largo, big-endian][payload
 
 | Cliente envía | Servidor responde |
 |---|---|
-| `{"type":"hello","token":"…","client":"…","version":1}` | `{"type":"welcome","host":"…","buttons":[{"id","label","color"}]}`, o `{"type":"error","error":"auth_failed"}` y cierre |
+| `{"type":"hello","token":"…","client":"…","version":"0.2.0"}` | `{"type":"welcome","host":"…","buttons":[{"id","label","color"}]}`, o `{"type":"error","error":"auth_failed"}` y cierre |
 | `{"type":"press","id":"copiar"}` | `{"type":"result","id":"copiar","ok":true}` o `{"type":"result","id":"…","ok":false,"error":"…"}` |
 | `{"type":"ping"}` | `{"type":"pong"}` |
 
-- El primer mensaje debe ser `hello`. Si no llega uno válido en 3 segundos, se corta.
+- El primer mensaje debe ser `hello`, con `type` igual a `"hello"`, `token` y `client` string (`client` de hasta 64 caracteres) y `version` **string** (por ejemplo `"0.2.0"`; un número no vale). Si no llega uno válido en 3 segundos, se corta.
+- Antes de autenticar, cualquier otra cosa (JSON que no es un objeto, `null`, un array, un `hello` incompleto) cuenta como `hello` mal formado: `auth_failed` y cierre. Después de autenticar, un mensaje que no es un objeto o que no trae `type` string responde `{"type":"error","error":"bad_message"}` y la conexión sigue; un `type` desconocido responde `unknown_type`.
+- Una conexión autenticada que no manda ningún frame completo en 30 segundos se cierra con `{"type":"error","error":"idle_timeout"}`. El cliente debe mandar `ping` cada 10 segundos. Además el servidor activa el keepalive de TCP a 10 segundos, para notar al cliente que desapareció sin cerrar (teléfono dormido, cambio de Wi-Fi).
 - Antes de autenticar, un frame de más de 4 KB corta la conexión. El tope de 1 MB vale desde el frame siguiente al `hello` válido, aunque lleguen juntos.
 - Cada IP puede tener como mucho 2 conexiones sin autenticar a la vez; la tercera se corta sin respuesta. Las ya autenticadas no cuentan.
+- Topes globales: 16 conexiones, repartidas en 6 sin autenticar y 10 autenticadas, de modo que las que no autenticaron nunca le quitan lugar a un cliente legítimo. Cuando un cupo está lleno no se rechaza a la que llega, se desaloja a otra:
+  - Sin autenticar: sale la más vieja (primero una que ya se estaba cerrando), sin respuesta y sin contar como fallo. Si se rechazara a la nueva, tres equipos con conexiones mudas dejarían afuera a todos sin costo.
+  - Autenticadas: sale la que lleva más tiempo sin mandar un frame. Solo un login correcto puede provocarlo: sin el token no se puede echar a nadie.
 - Tras 5 fallos de autenticación en 10 minutos desde una misma IP, esa IP queda bloqueada 60 segundos. Cuentan como fallo: token equivocado, `hello` mal formado (o que queda a medias hasta el timeout) y frame inválido antes de autenticar. Una conexión que no manda nada se corta a los 3 segundos pero no cuenta.
+- Un `hello` que queda a medias porque **el cliente se desconectó** tampoco cuenta como fallo, a propósito. Con medio `hello` no se llegó a comparar ningún token, así que no hubo intento de adivinarlo; y es justo lo que le pasa a un teléfono legítimo que pierde el Wi-Fi mientras conecta: contarlo lo bloquearía 60 segundos por un problema de red. El abuso de abrir y cortar conexiones ya está acotado por los cupos (2 sin autenticar por IP, 6 en total).
 - Mientras dura el bloqueo se corta todo lo que venga de esa IP sin responder, **también con el token correcto** y también en conexiones abiertas antes del bloqueo. Ojo: si otro equipo comparte la IP del iPad (por ejemplo detrás del mismo router NAT), sus fallos también lo bloquean.
 - El cliente solo recibe `id`, `label` y `color` de cada botón; nunca la acción.
 - Errores de `press`: `unknown_button`, `bad_request`, `shell_disabled`, `bad_action`, `action_failed`.
@@ -130,7 +136,7 @@ TCP. Cada mensaje es un frame: `[1 byte tipo][4 bytes largo, big-endian][payload
 ```
 npm test            # vitest: framing, autenticación, acciones, plataforma, arranque
 npm run typecheck   # tsc --noEmit
-npm run mutants     # Stryker sobre src/framing.ts y src/auth.ts
+npm run mutants     # Stryker sobre src/framing.ts, src/auth.ts y src/server.ts
 ```
 
 ## Dependencias

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { FailureTracker } from "../src/auth.ts";
 import { encodeJson } from "../src/framing.ts";
 import { isPrivateIPv4 } from "../src/net.ts";
-import { hello, newToken, openClient, startServer } from "./helpers.ts";
+import { expectTrackerAlive, hello, newToken, openClient, startServer } from "./helpers.ts";
 import type { Harness } from "./helpers.ts";
 
 describe("ruptura: bloqueo por IP", () => {
@@ -71,6 +71,8 @@ describe("ruptura: hello y tope de 4 KB", () => {
     client.destroy();
     await client.closed;
     expect(first?.type).toBe("welcome");
+    // Y el contador de fallos sigue vivo: no quedó ni bloqueado ni anulado.
+    await expectTrackerAlive(h);
   });
 
   it("E) un cliente legítimo que hace eso 5 veces no debe quedar bloqueado", async () => {
@@ -84,6 +86,8 @@ describe("ruptura: hello y tope de 4 KB", () => {
       await client.closed;
     }
     expect(h.tracker.isBlocked("127.0.0.1")).toBe(false);
+    // "No bloqueado" no alcanza: 5 tokens malos de verdad sí deben bloquear.
+    await expectTrackerAlive(h);
   });
 });
 

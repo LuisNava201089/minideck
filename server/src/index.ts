@@ -1,4 +1,4 @@
-import type { Server } from "node:net";
+import type { AddressInfo, Server } from "node:net";
 import { hostname, networkInterfaces } from "node:os";
 import { resolve } from "node:path";
 import { runAction } from "./actions.ts";
@@ -86,7 +86,9 @@ export function start(options: StartOptions): Server {
   // Solo IPv4: las direcciones IPv6 no pasan el filtro de red privada.
   server.listen(port, options.listenHost ?? "0.0.0.0", () => {
     const addresses = lanAddresses();
-    print(`MiniDeck escuchando en el puerto ${port} (TCP).`);
+    // Con puerto 0 el sistema elige uno: se muestra el real, no el pedido.
+    const realPort = (server.address() as AddressInfo).port;
+    print(`MiniDeck escuchando en el puerto ${realPort} (TCP).`);
     print(`Direcciones en la LAN: ${addresses.length > 0 ? addresses.join(", ") : "ninguna"}`);
     print(
       `Botones: ${loaded.buttons.length}. Acciones shell: ${config.allowShell ? "HABILITADAS" : "deshabilitadas"}.`,

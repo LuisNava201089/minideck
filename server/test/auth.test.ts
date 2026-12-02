@@ -286,10 +286,13 @@ describe("servidor: autenticación", () => {
     h = await startServer({ tracker: new FailureTracker(100) });
     const bad: Buffer[] = [
       encodeJson({ type: "hello", token: h.token }), // faltan client y version
-      encodeJson({ type: "hello", token: h.token, client: 5, version: 1 }),
-      encodeJson({ type: "hello", token: h.token, client: "x".repeat(65), version: 1 }),
+      encodeJson({ type: "hello", token: h.token, client: 5, version: "0.2.0" }),
+      encodeJson({ type: "hello", token: h.token, client: "x".repeat(65), version: "0.2.0" }),
       encodeJson({ type: "hello", token: h.token, client: "x", version: null }),
-      encodeJson({ type: "hello", token: 12345, client: "x", version: 1 }),
+      encodeJson({ type: "hello", token: h.token, client: "x", version: 1 }), // version debe ser string
+      encodeJson({ type: "hola", token: h.token, client: "x", version: "0.2.0" }),
+      encodeJson({ token: h.token, client: "x", version: "0.2.0" }), // sin type
+      encodeJson({ type: "hello", token: 12345, client: "x", version: "0.2.0" }),
       encodeJson([hello(h.token)]),
       encodeJson("hello"),
       Buffer.concat([Buffer.from([0x01, 0, 0, 0, 3]), Buffer.from("{{{")]),
@@ -593,7 +596,7 @@ describe("servidor: mensajes", () => {
 
     // 3) Falla con el token CORRECTO dentro de un hello mal formado.
     const malformed = await openClient(h.port);
-    malformed.sendJson({ type: "hello", token: h.token, client: h.token.repeat(2), version: 1 });
+    malformed.sendJson({ type: "hello", token: h.token, client: h.token.repeat(2), version: "0.2.0" });
     expect(await malformed.next()).toEqual({ type: "error", error: "auth_failed" });
     await malformed.closed;
     check("autenticación fallida");

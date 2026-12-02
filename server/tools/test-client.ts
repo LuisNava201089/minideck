@@ -67,7 +67,7 @@ const timer = setTimeout(() => {
 }, 10_000);
 
 socket.on("connect", () => {
-  socket.write(encodeJson({ type: "hello", token, client: "test-client", version: 1 }));
+  socket.write(encodeJson({ type: "hello", token, client: "test-client", version: "0.2.0" }));
 });
 
 socket.on("data", (chunk: Buffer) => {

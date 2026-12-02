@@ -8,7 +8,7 @@ import { FailureTracker } from "../src/auth.ts";
 import { encodeJson } from "../src/framing.ts";
 import { MAX_UNAUTH_PER_IP } from "../src/server.ts";
 import type { DeckServerOptions } from "../src/server.ts";
-import { drained, hello, newToken, openClient, startServer, until } from "./helpers.ts";
+import { drained, expectTrackerAlive, hello, newToken, openClient, startServer, until } from "./helpers.ts";
 import type { Client, Harness } from "./helpers.ts";
 
 const LOCAL = "127.0.0.1";
@@ -227,6 +227,8 @@ describe("adversarial: conexiones simultáneas desde la misma IP", () => {
     expect(h.tracker.isBlocked(LOCAL)).toBe(false);
     for (const client of clients) client.destroy();
     await Promise.all(clients.map((client) => client.closed));
+    // El contador de fallos sigue vivo después de la ráfaga.
+    await expectTrackerAlive(h);
   });
 });
 
@@ -277,6 +279,19 @@ describe("adversarial: hello duplicado en la misma conexión", () => {
     expect(h.tracker.isBlocked(LOCAL)).toBe(false);
     client.destroy();
     await client.closed;
+    // El tracker sigue vivo: con límite 1, un token malo de verdad sí bloquea.
+    await expectTrackerAlive(h, 1);
+  });
+
+  it("bueno + malo con el límite normal: después, 5 tokens malos sí bloquean", async () => {
+    h = await startServer();
+    const client = await openClient(h.port);
+    client.sendRaw(Buffer.concat([encodeJson(hello(h.token)), encodeJson(hello(newToken()))]));
+    expect((await client.next())?.type).toBe("welcome");
+    expect(await client.next()).toEqual({ type: "error", error: "unknown_type" });
+    client.destroy();
+    await client.closed;
+    await expectTrackerAlive(h);
   });
 });
 
