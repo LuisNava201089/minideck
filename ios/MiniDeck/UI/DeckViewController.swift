@@ -43,7 +43,7 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         self.brightness = brightness
         self.connection = connection ?? DeckConnection.forApp(tokens: tokens)
         super.init(nibName: nil, bundle: nil)
-        connection.delegate = self
+        self.connection.delegate = self
     }
 
     required init?(coder: NSCoder) {
