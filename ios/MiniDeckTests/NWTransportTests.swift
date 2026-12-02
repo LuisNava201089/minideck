@@ -154,7 +154,7 @@ final class NWTransportTests: XCTestCase {
         let queue = DispatchQueue(label: "test.nw.leak")
         weak var weakTransport: NWTransport?
         let ready = expectation(description: "ready")
-        do {
+        autoreleasepool {
             let transport = NWTransport(host: "127.0.0.1", port: port, queue: queue)
             weakTransport = transport
             transport.onEvent = { event in
@@ -164,7 +164,13 @@ final class NWTransportTests: XCTestCase {
             wait(for: [ready], timeout: 10)
             queue.sync { transport.cancel() }
         }
-        queue.sync {}
+        // Network.framework entrega el cierre de forma asíncrona: se espera un
+        // poco. Un ciclo de retención real nunca liberaría el objeto.
+        let deadline = Date().addingTimeInterval(3)
+        while weakTransport != nil && Date() < deadline {
+            queue.sync {}
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
         XCTAssertNil(weakTransport)
     }
 }
