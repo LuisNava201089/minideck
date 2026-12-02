@@ -76,11 +76,23 @@ interface Conn {
   /** Corta ya, sin responder, y devuelve todos sus cupos. */
   kill(): void;
   /**
-   * El socket ya está destruido aunque su "close" todavía no llegó (Node lo
-   * emite una o más vueltas del bucle después del destroy).
+   * La conexión está muerta aunque su "close" todavía no llegó: el socket ya
+   * está destruido (Node emite "close" una o más vueltas del bucle después) o
+   * el servidor ya leyó el FIN del cliente (readableEnded). Con readableEnded
+   * ya se entregaron todos los "data" previos al FIN: lo que el cliente mandó
+   * antes de cerrar (por ejemplo un hello) ya se procesó.
    */
   gone(): boolean;
+  /**
+   * Saca una conexión muerta (gone) de los cupos, en silencio. Si el socket
+   * todavía tiene bytes por mandar (un welcome, un error), no los corta: los
+   * deja salir y lo destruye a más tardar en REAP_FLUSH_MS.
+   */
+  reap(): void;
 }
+
+/** Cuánto se espera, como mucho, a que salga lo pendiente de una conexión cosechada. */
+export const REAP_FLUSH_MS = 1000;
 
 export interface DeckStats {
   /** Conexiones vivas que no autenticaron. */
@@ -89,7 +101,10 @@ export interface DeckStats {
   authed: number;
 }
 
-/** Los contadores internos tal cual, sin filtrar los sockets ya destruidos. */
+/**
+ * Los contadores internos tal cual, sin filtrar las conexiones muertas.
+ * Expone IPs de clientes: nunca loguearlo ni mandarlo por la red.
+ */
 export interface DeckCounters {
   pending: number;
   authed: number;
@@ -111,13 +126,17 @@ function introspect(server: Server, caller: string): Introspection {
 
 /**
  * Cuántas conexiones tiene el servidor de cada clase. Para diagnóstico y
- * pruebas. No cuenta los sockets destruidos, igual que server.getConnections.
+ * pruebas. No cuenta las conexiones muertas (mismo criterio que reapDead:
+ * Conn.gone).
  */
 export function deckStats(server: Server): DeckStats {
   return introspect(server, "deckStats").stats();
 }
 
-/** Los contadores internos crudos. Solo para pruebas. */
+/**
+ * Los contadores internos crudos, como copias: modificarlos no toca el
+ * servidor. Solo para pruebas. Expone IPs de clientes: nunca loguearlo.
+ */
 export function deckCounters(server: Server): DeckCounters {
   return introspect(server, "deckCounters").counters();
 }
@@ -160,13 +179,14 @@ export function createDeckServer(options: DeckServerOptions): Server {
   return server;
 
   /**
-   * Devuelve los cupos de los sockets ya destruidos cuyo "close" todavía no
-   * llegó. Sin esto, en esa ventana ocuparían lugar y un desalojo podría
-   * llevarse a una conexión viva en vez de a la muerta. Silencioso: no es un
-   * desalojo. El "close" tardío después no descuenta nada (todo es idempotente).
+   * Devuelve los cupos de las conexiones muertas (Conn.gone: destruidas o con
+   * el FIN del cliente ya leído) cuyo "close" todavía no llegó. Sin esto, en
+   * esa ventana ocuparían lugar y un desalojo podría llevarse a una conexión
+   * viva en vez de a la muerta. Silencioso: no es un desalojo. El "close"
+   * tardío después no descuenta nada (todo es idempotente).
    */
   function reapDead(): void {
-    for (const conn of [...pending, ...authedConns]) if (conn.gone()) conn.kill();
+    for (const conn of [...pending, ...authedConns]) if (conn.gone()) conn.reap();
   }
 
   /**
@@ -288,7 +308,28 @@ export function createDeckServer(options: DeckServerOptions): Server {
       socket.destroy();
     };
 
-    const conn: Conn = { closing: false, lastFrameAt: 0, kill: drop, gone: () => socket.destroyed };
+    /** Devuelve los cupos ya; el socket se destruye sin cortar lo que falta mandar. */
+    const reap = (): void => {
+      closed = true;
+      stopTimers();
+      releaseSlot();
+      forget();
+      if (socket.destroyed) return;
+      if (socket.writableLength === 0) {
+        socket.destroy();
+        return;
+      }
+      socket.end();
+      setTimeout(() => socket.destroy(), REAP_FLUSH_MS).unref();
+    };
+
+    const conn: Conn = {
+      closing: false,
+      lastFrameAt: 0,
+      kill: drop,
+      gone: () => socket.destroyed || socket.readableEnded,
+      reap,
+    };
     pending.add(conn);
 
     const helloTimer = setTimeout(() => {
