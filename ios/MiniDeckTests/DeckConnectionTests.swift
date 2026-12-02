@@ -173,6 +173,7 @@ final class DeckConnectionTests: XCTestCase {
 
         h.conn.retryManually()
         h.drain()
+        h.reopen()
         XCTAssertEqual(h.madeCount, 2)
         h.emit(h.last, .ready)
         h.emit(h.last, .data(serverFrame(["type": "error", "error": "auth_failed"])))
@@ -190,6 +191,7 @@ final class DeckConnectionTests: XCTestCase {
         h.emit(h.last, .data(serverFrame(["type": "error", "error": "auth_failed"])))
         h.conn.retryManually()
         h.drain()
+        h.reopen()
         h.emit(h.last, .closed("Conexión rechazada"))
         XCTAssertEqual(h.state, .disconnected(reason: "Conexión rechazada"))
         h.advance(600)
@@ -204,6 +206,7 @@ final class DeckConnectionTests: XCTestCase {
         h.emit(h.last, .data(serverFrame(["type": "error", "error": "auth_failed"])))
         h.conn.retryManually()
         h.drain()
+        h.reopen()
         let t = h.last
         h.emit(t, .ready)
         h.emit(t, .data(welcomeFrame()))
@@ -221,6 +224,7 @@ final class DeckConnectionTests: XCTestCase {
         h.conn.setTarget(Harness.deviceA, forceRestart: true)
         h.drain()
         XCTAssertEqual(h.state, .connecting)
+        h.reopen()
         h.emit(h.last, .ready)
         XCTAssertEqual(h.sent(h.last).first?["token"] as? String, "test-token-nuevo")
     }
@@ -340,6 +344,7 @@ final class DeckConnectionTests: XCTestCase {
         h.conn.setTarget(Harness.deviceB)
         h.drain()
         XCTAssertTrue(ta.cancelled)
+        h.reopen()
         let tb = h.last
         XCTAssertEqual(h.madeCount, 2)
         XCTAssertEqual(tb.host, "127.0.0.2")

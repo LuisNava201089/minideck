@@ -217,6 +217,11 @@ final class Harness {
         queue.sync { clock.advance(by: seconds) }
     }
 
+    /// Deja pasar la espera entre cerrar una conexión y abrir la siguiente.
+    func reopen() {
+        advance(0.05)
+    }
+
     func emit(_ transport: FakeTransport, _ event: TransportEvent) {
         queue.sync { transport.emit(event) }
     }

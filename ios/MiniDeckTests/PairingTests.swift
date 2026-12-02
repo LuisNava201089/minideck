@@ -96,6 +96,7 @@ final class PairingClientTests: XCTestCase {
         XCTAssertEqual(h.sent.first?["type"] as? String, "pair")
         XCTAssertEqual(h.sent.first?["code"] as? String, "654321")
         h.emit(.data(serverFrame(["type": "paired", "token": "test-token-paired", "host": "pc"])))
+        h.advance(0.05)
         XCTAssertEqual(h.all, [.success("test-token-paired")])
         XCTAssertTrue(h.transport.cancelled, "corta la conexión de pair")
         XCTAssertEqual(h.queue.sync { h.clock.pendingCount }, 0)
@@ -216,6 +217,7 @@ final class DevicePairingFlowTests: XCTestCase {
         h.emit(.ready)
         XCTAssertEqual(h.sent.first?["type"] as? String, "pair")
         h.emit(.data(serverFrame(["type": "paired", "token": "test-token-flow", "host": "pc"])))
+        h.advance(0.05)
 
         guard case .success(let device)? = outcome else { return XCTFail("se esperaba éxito: \(String(describing: outcome))") }
         XCTAssertEqual(device.port, DeviceStore.defaultPort)
@@ -274,6 +276,7 @@ final class DevicePairingFlowTests: XCTestCase {
         h.queue.sync {}
         h.emit(.ready)
         h.emit(.data(serverFrame(["type": "paired", "token": "t", "host": "pc"])))
+        h.advance(0.05)
         XCTAssertEqual(outcome, .failure(.keychain))
         XCTAssertEqual(store.devices, [])
     }

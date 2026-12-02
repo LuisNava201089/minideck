@@ -1,13 +1,39 @@
 import UIKit
 
-/// Pantalla provisional: un label central y la versión de la app abajo.
+/// Pantalla provisional: un label central y, abajo, la versión de la app y
+/// una línea de diagnóstico que se relee mientras la pestaña está visible.
 final class PlaceholderViewController: UIViewController {
 
     private let text: String
+    private let diagnostics: () -> String
+    private let clock: Clock
+    private var timer: Cancellable?
+    let diagnosticsLabel = UILabel()
 
-    init(text: String) {
+    init(text: String, diagnostics: @escaping () -> String, clock: Clock = DispatchClock(queue: .main)) {
         self.text = text
+        self.diagnostics = diagnostics
+        self.clock = clock
         super.init(nibName: nil, bundle: nil)
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        refreshDiagnostics()
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        timer?.cancel()
+        timer = nil
+    }
+
+    private func refreshDiagnostics() {
+        diagnosticsLabel.text = diagnostics()
+        timer?.cancel()
+        timer = clock.schedule(after: IdleDiagnostics.refreshInterval) { [weak self] in
+            self?.refreshDiagnostics()
+        }
     }
 
     required init?(coder: NSCoder) {
@@ -34,11 +60,19 @@ final class PlaceholderViewController: UIViewController {
         versionLabel.textAlignment = .center
         view.addSubview(versionLabel)
 
+        diagnosticsLabel.translatesAutoresizingMaskIntoConstraints = false
+        diagnosticsLabel.textColor = Theme.secondaryText
+        diagnosticsLabel.font = UIFont.systemFont(ofSize: 12, weight: .regular)
+        diagnosticsLabel.textAlignment = .center
+        view.addSubview(diagnosticsLabel)
+
         NSLayoutConstraint.activate([
+            diagnosticsLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            diagnosticsLabel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -10),
             titleLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             titleLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor),
             versionLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            versionLabel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16)
+            versionLabel.bottomAnchor.constraint(equalTo: diagnosticsLabel.topAnchor, constant: -4)
         ])
     }
 

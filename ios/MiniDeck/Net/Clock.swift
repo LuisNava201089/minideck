@@ -6,6 +6,9 @@ protocol Cancellable: AnyObject {
 
 /// Reloj inyectable: en la app usa DispatchSourceTimer; en las pruebas, uno manual.
 protocol Clock: AnyObject {
+    /// Segundos de un reloj monótono (solo sirve para medir intervalos).
+    var now: TimeInterval { get }
+
     /// Ejecuta `block` una vez tras `seconds`, en la cola de la conexión.
     func schedule(after seconds: TimeInterval, _ block: @escaping () -> Void) -> Cancellable
 }
@@ -15,6 +18,10 @@ final class DispatchClock: Clock {
 
     init(queue: DispatchQueue) {
         self.queue = queue
+    }
+
+    var now: TimeInterval {
+        return TimeInterval(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000
     }
 
     func schedule(after seconds: TimeInterval, _ block: @escaping () -> Void) -> Cancellable {

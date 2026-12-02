@@ -1,13 +1,17 @@
 import UIKit
 
-final class MainTabBarController: UITabBarController {
+final class MainTabBarController: UITabBarController, UITabBarControllerDelegate {
 
     private let store: DeviceStore
     private let tokens: TokenStore
+    private let idleTimer: IdleTimerController
+    private let launchedAt: Date
 
-    init(store: DeviceStore, tokens: TokenStore) {
+    init(store: DeviceStore, tokens: TokenStore, idleTimer: IdleTimerController, launchedAt: Date) {
         self.store = store
         self.tokens = tokens
+        self.idleTimer = idleTimer
+        self.launchedAt = launchedAt
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -29,10 +33,20 @@ final class MainTabBarController: UITabBarController {
         let botonera = DeckViewController(store: store, tokens: tokens)
         botonera.tabBarItem = MainTabBarController.makeItem(title: "Botonera", tag: 0)
 
-        let pantalla = PlaceholderViewController(text: "Pantalla")
+        let idle = idleTimer
+        let launched = launchedAt
+        let pantalla = PlaceholderViewController(text: "Pantalla", diagnostics: {
+            IdleDiagnostics.text(isDisabled: idle.currentValue, launchedAt: launched,
+                                 revertCount: idle.revertCount, lastRevert: idle.lastRevert)
+        })
         pantalla.tabBarItem = MainTabBarController.makeItem(title: "Pantalla", tag: 1)
 
         viewControllers = [botonera, pantalla]
+        delegate = self
+    }
+
+    func tabBarController(_ tabBarController: UITabBarController, didSelect viewController: UIViewController) {
+        idleTimer.activate()
     }
 
     override var preferredStatusBarStyle: UIStatusBarStyle {

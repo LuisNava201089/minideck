@@ -41,6 +41,8 @@ final class PairingClient {
     // Solo en `queue`.
     private var transport: Transport?
     private var timer: Cancellable?
+    /// Retiene el éxito hasta que pase `reopenDelay` desde el cierre.
+    private var successTimer: Cancellable?
     private var parser = FrameParser()
     private var completion: ((Result<String, PairingError>) -> Void)?
     private var started = false
@@ -65,6 +67,7 @@ final class PairingClient {
         transport?.onEvent = nil
         transport?.cancel()
         timer?.cancel()
+        successTimer?.cancel()
     }
 
     /// Devuelve el token si el código es correcto. Una segunda llamada se ignora.
@@ -79,6 +82,7 @@ final class PairingClient {
         queue.async { [weak self] in
             guard let self = self else { return }
             self.completion = nil
+            self.successTimer?.cancel(); self.successTimer = nil
             self.teardown()
         }
     }
@@ -152,7 +156,16 @@ final class PairingClient {
         guard let completion = completion else { return }
         self.completion = nil
         teardown()
-        deliver { completion(result) }
+        guard case .success = result else {
+            deliver { completion(result) }
+            return
+        }
+        // Tras un éxito la Botonera abre otra conexión enseguida.
+        successTimer = clock.schedule(after: DeckConnection.Timing().reopenDelay) { [weak self] in
+            guard let self = self else { return }
+            self.successTimer = nil
+            self.deliver { completion(result) }
+        }
     }
 
     private func teardown() {

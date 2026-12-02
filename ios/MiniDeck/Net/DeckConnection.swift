@@ -54,6 +54,9 @@ final class DeckConnection {
         /// El backoff vuelve a 1 s solo tras este tiempo conectado (evita bucles por desalojo).
         var stableAfter: TimeInterval = 10
         var maxBackoff: Int = 30
+        /// Espera mínima entre cerrar una conexión propia y abrir otra: el servidor
+        /// puede rechazar la reconexión hecha en el mismo instante.
+        var reopenDelay: TimeInterval = 0.05
     }
 
     static func backoffDelay(attempt: Int, maxDelay: Int = 30) -> Int {
@@ -82,7 +85,10 @@ final class DeckConnection {
     private var manualOnce = false
     private var isForeground = true
     private var pendingHello: Data?
+    /// Cuándo se cerró el último transporte (según `clock`).
+    private var closedAt: TimeInterval?
 
+    private var openTimer: Cancellable?
     private var retryTimer: Cancellable?
     private var handshakeTimer: Cancellable?
     private var pingTimer: Cancellable?
@@ -236,6 +242,20 @@ final class DeckConnection {
         }
 
         let gen = generation
+        setState(.connecting)
+        let wait = closedAt.map { $0 + timing.reopenDelay - clock.now } ?? 0
+        guard wait > 0 else {
+            openTransport(target, hello: hello, gen: gen)
+            return
+        }
+        openTimer = clock.schedule(after: wait) { [weak self] in
+            guard let self = self, self.generation == gen else { return }
+            self.openTimer = nil
+            self.openTransport(target, hello: hello, gen: gen)
+        }
+    }
+
+    private func openTransport(_ target: ConnectionTarget, hello: Data, gen: Int) {
         pendingHello = hello
         parser = FrameParser()
         let newTransport = makeTransport(target.host, target.port, queue)
@@ -243,7 +263,6 @@ final class DeckConnection {
         newTransport.onEvent = { [weak self] event in
             self?.handle(event, gen: gen)
         }
-        setState(.connecting)
         handshakeTimer = clock.schedule(after: timing.handshakeTimeout) { [weak self] in
             self?.fail(gen: gen, reason: "Tiempo de conexión agotado")
         }
@@ -256,6 +275,7 @@ final class DeckConnection {
         if let old = transport {
             old.onEvent = nil
             old.cancel()
+            closedAt = clock.now
         }
         transport = nil
         pendingHello = nil
@@ -264,6 +284,7 @@ final class DeckConnection {
     }
 
     private func cancelTimers() {
+        openTimer?.cancel(); openTimer = nil
         retryTimer?.cancel(); retryTimer = nil
         handshakeTimer?.cancel(); handshakeTimer = nil
         pingTimer?.cancel(); pingTimer = nil
