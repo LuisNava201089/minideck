@@ -191,18 +191,42 @@ describe("pair en el servidor", () => {
     expect(h.tracker.isBlocked("127.0.0.1")).toBe(false);
   });
 
-  it("código incorrecto → auth_failed, cierre y cuenta como fallo de la IP", async () => {
+  it("código incorrecto → auth_failed, cierre, cuenta como fallo de la IP y gasta el cupo global de 10", async () => {
     const tracker = new FailureTracker(2);
     const pairing = new PairingSession();
     const code = pairing.newCode();
-    h = await startServer({ pairing, tracker });
-    for (let i = 0; i < 2; i++) {
-      const c = await openClient(h.port);
+    // Las 2 primeras salen de la IP que se bloquea; las siguientes, de una IP
+    // distinta cada una (con 1 fallo ninguna llega al bloqueo).
+    const others = Array.from({ length: 8 }, (_, i) => `192.168.1.${30 + i}`);
+    let n = 0;
+    const blockedIp = "192.168.1.20";
+    h = await startServer({
+      pairing,
+      tracker,
+      remoteAddressOf: () => {
+        const i = n++;
+        return (i < 2 ? blockedIp : others[(i - 2) % others.length]) as string;
+      },
+    });
+    const wrongAttempt = async (): Promise<void> => {
+      const c = await openClient(h!.port);
       c.sendJson(pair(otherCode(code)));
       expect(await c.next()).toEqual({ type: "error", error: "auth_failed" });
       await c.closed;
-    }
-    expect(tracker.isBlocked("127.0.0.1")).toBe(true);
+    };
+    for (let i = 0; i < 2; i++) await wrongAttempt();
+    expect(tracker.isBlocked(blockedIp)).toBe(true);
+
+    // Con los 2 de arriba, 9 fallos en total: el código todavía vale.
+    for (let i = 0; i < PAIR_MAX_FAILURES - 3; i++) await wrongAttempt();
+    expect(pairing.isActive()).toBe(true);
+    // El 10.º lo anula: el código real ya no empareja.
+    await wrongAttempt();
+    expect(pairing.isActive()).toBe(false);
+    for (const ip of others) expect(tracker.isBlocked(ip)).toBe(false);
+    const late = await openClient(h.port);
+    late.sendJson(pair(code));
+    expect(await late.next()).toEqual({ type: "error", error: "auth_failed", detail: "pairing_off" });
   });
 
   it("código vencido → pairing_off", async () => {

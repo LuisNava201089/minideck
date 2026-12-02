@@ -75,6 +75,11 @@ interface Conn {
   lastFrameAt: number;
   /** Corta ya, sin responder, y devuelve todos sus cupos. */
   kill(): void;
+  /**
+   * El socket ya está destruido aunque su "close" todavía no llegó (Node lo
+   * emite una o más vueltas del bucle después del destroy).
+   */
+  gone(): boolean;
 }
 
 export interface DeckStats {
@@ -84,13 +89,37 @@ export interface DeckStats {
   authed: number;
 }
 
-const statsByServer = new WeakMap<Server, () => DeckStats>();
+/** Los contadores internos tal cual, sin filtrar los sockets ya destruidos. */
+export interface DeckCounters {
+  pending: number;
+  authed: number;
+  unauthByIp: Record<string, number>;
+}
 
-/** Cuántas conexiones tiene el servidor de cada clase. Para diagnóstico y pruebas. */
+interface Introspection {
+  stats(): DeckStats;
+  counters(): DeckCounters;
+}
+
+const introspectionByServer = new WeakMap<Server, Introspection>();
+
+function introspect(server: Server, caller: string): Introspection {
+  const found = introspectionByServer.get(server);
+  if (!found) throw new Error(`${caller}: no es un servidor de MiniDeck`);
+  return found;
+}
+
+/**
+ * Cuántas conexiones tiene el servidor de cada clase. Para diagnóstico y
+ * pruebas. No cuenta los sockets destruidos, igual que server.getConnections.
+ */
 export function deckStats(server: Server): DeckStats {
-  const read = statsByServer.get(server);
-  if (!read) throw new Error("deckStats: no es un servidor de MiniDeck");
-  return read();
+  return introspect(server, "deckStats").stats();
+}
+
+/** Los contadores internos crudos. Solo para pruebas. */
+export function deckCounters(server: Server): DeckCounters {
+  return introspect(server, "deckCounters").counters();
 }
 
 export function createDeckServer(options: DeckServerOptions): Server {
@@ -115,8 +144,30 @@ export function createDeckServer(options: DeckServerOptions): Server {
   // devolver el control; si Node cortara en 16, descartaría a la nueva en
   // silencio y el desalojo nunca llegaría a correr.
   server.maxConnections = MAX_CONNECTIONS + 1;
-  statsByServer.set(server, () => ({ unauth: pending.size, authed: authedConns.size }));
+  const alive = (conns: Set<Conn>): number => {
+    let count = 0;
+    for (const conn of conns) if (!conn.gone()) count++;
+    return count;
+  };
+  introspectionByServer.set(server, {
+    stats: () => ({ unauth: alive(pending), authed: alive(authedConns) }),
+    counters: () => ({
+      pending: pending.size,
+      authed: authedConns.size,
+      unauthByIp: Object.fromEntries(unauthByIp),
+    }),
+  });
   return server;
+
+  /**
+   * Devuelve los cupos de los sockets ya destruidos cuyo "close" todavía no
+   * llegó. Sin esto, en esa ventana ocuparían lugar y un desalojo podría
+   * llevarse a una conexión viva en vez de a la muerta. Silencioso: no es un
+   * desalojo. El "close" tardío después no descuenta nada (todo es idempotente).
+   */
+  function reapDead(): void {
+    for (const conn of [...pending, ...authedConns]) if (conn.gone()) conn.kill();
+  }
 
   /**
    * A quién se desaloja cuando el cupo está lleno: primero una que ya se
@@ -141,6 +192,8 @@ export function createDeckServer(options: DeckServerOptions): Server {
   function handleConnection(socket: Socket): void {
     // Sin esto, un reset del cliente tumbaría el proceso.
     socket.on("error", () => {});
+    // Antes de mirar cualquier cupo (por IP o global).
+    reapDead();
 
     const remote = toIPv4(remoteAddressOf(socket));
     if (remote === null || !isPrivateIPv4(remote)) {
@@ -235,7 +288,7 @@ export function createDeckServer(options: DeckServerOptions): Server {
       socket.destroy();
     };
 
-    const conn: Conn = { closing: false, lastFrameAt: 0, kill: drop };
+    const conn: Conn = { closing: false, lastFrameAt: 0, kill: drop, gone: () => socket.destroyed };
     pending.add(conn);
 
     const helloTimer = setTimeout(() => {
@@ -313,6 +366,7 @@ export function createDeckServer(options: DeckServerOptions): Server {
         releaseSlot();
         pending.delete(conn);
         // Solo un login correcto puede desalojar a una autenticada.
+        reapDead();
         while (authedConns.size >= MAX_AUTHED) {
           log("cupo de conexiones autenticadas lleno: se desaloja la más inactiva");
           pickVictim(authedConns, mostIdle).kill();

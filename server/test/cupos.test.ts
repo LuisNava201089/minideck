@@ -14,6 +14,7 @@ import {
   MAX_CONNECTIONS,
   MAX_UNAUTH_PER_IP,
   MAX_UNAUTH_TOTAL,
+  deckCounters,
   deckStats,
 } from "../src/server.ts";
 import type { DeckServerOptions } from "../src/server.ts";
@@ -662,6 +663,128 @@ describe("adversarial: timers y cupos", () => {
     await drained(h.server);
     expect(deckStats(h.server)).toEqual({ unauth: 0, authed: 0 });
     expect(dropped).toBe(0);
+  });
+});
+
+// Node descuenta la conexión al destruir el socket, pero emite "close" una o
+// más vueltas del bucle después. En esa ventana el socket muerto no puede
+// ocupar cupo. Para que la ventana sea determinista, cada prueba destruye el
+// socket del lado del servidor y, en el mismo bloque síncrono, le entrega una
+// conexión nueva al servidor con emit("connection").
+describe("socket destruido antes de su close", () => {
+  const PER_IP_FULL = `conexión rechazada: ${ip(0)} ya tiene ${MAX_UNAUTH_PER_IP} conexiones sin autenticar`;
+  let serverSide: Socket[] = [];
+  let addresses: string[] = [];
+
+  async function boot(): Promise<void> {
+    serverSide = [];
+    addresses = [];
+    lines = [];
+    h = await startServer({
+      remoteAddressOf: () => addresses.shift(),
+      log: (line) => lines.push(line),
+      tracker: new FailureTracker(1000),
+    });
+    h.server.on("connection", (socket: Socket) => serverSide.push(socket));
+  }
+
+  async function openFrom(address: string): Promise<Client> {
+    const expected = serverSide.length + 1;
+    addresses.push(address);
+    const client = await openClient(h.port);
+    await until(() => serverSide.length === expected);
+    return client;
+  }
+
+  /** Conexión nueva entregada a mano, en el mismo tick que la llamada. */
+  function injectFrom(address: string): Socket {
+    const fake = new Socket();
+    rawSockets.push(fake);
+    addresses.push(address);
+    h.server.emit("connection", fake);
+    return fake;
+  }
+
+  it("(a) cupo sin autenticar lleno con una muerta: sale la muerta, no la más vieja viva", async () => {
+    await boot();
+    const clients: Client[] = [];
+    for (let i = 0; i < MAX_UNAUTH_TOTAL; i++) clients.push(await openFrom(ip(i)));
+    expect(deckStats(h.server)).toEqual({ unauth: MAX_UNAUTH_TOTAL, authed: 0 });
+
+    serverSide[3]!.destroy();
+    injectFrom(ip(9));
+
+    expect(serverSide[0]!.destroyed).toBe(false);
+    expect(lines).not.toContain(EVICT_UNAUTH);
+    expect(deckCounters(h.server).pending).toBe(MAX_UNAUTH_TOTAL);
+    await closeAll(clients);
+  });
+
+  it("(b) cupo de autenticadas lleno con una muerta: sale la muerta, no la más inactiva viva", async () => {
+    await boot();
+    const clients: Client[] = [];
+    for (let i = 0; i < MAX_AUTHED; i++) clients.push(await authed(() => openFrom(ip(0))));
+    expect(deckStats(h.server)).toEqual({ unauth: 0, authed: MAX_AUTHED });
+
+    // La muerte llega entre la conexión y el hello: cubre el reap del login.
+    const fake = injectFrom(ip(9));
+    serverSide[5]!.destroy();
+    fake.emit("data", encodeJson(hello(h.token)));
+
+    expect(lines).toContain(`${ip(9)}: cliente autenticado`);
+    expect(serverSide[0]!.destroyed).toBe(false);
+    expect(lines).not.toContain(EVICT_AUTHED);
+    expect(deckCounters(h.server).authed).toBe(MAX_AUTHED);
+    await closeAll(clients);
+  });
+
+  it("(c) una muerta de la IP no le quita el cupo por IP a la reconexión", async () => {
+    await boot();
+    const pair = [await openFrom(ip(0)), await openFrom(ip(0))];
+
+    serverSide[1]!.destroy();
+    const fake = injectFrom(ip(0));
+
+    expect(fake.destroyed).toBe(false);
+    expect(lines).not.toContain(PER_IP_FULL);
+    expect(deckCounters(h.server).unauthByIp).toEqual({ [ip(0)]: 2 });
+    await closeAll(pair);
+  });
+
+  it("(d) deckStats deja de contarlo en el mismo instante del destroy", async () => {
+    await boot();
+    const client = await openFrom(ip(0));
+    await until(() => deckStats(h.server).unauth === 1);
+
+    serverSide[0]!.destroy();
+
+    expect(deckStats(h.server)).toEqual({ unauth: 0, authed: 0 });
+    await client.closed;
+  });
+
+  it("(e) el close tardío después del reap no descuenta nada dos veces ni deja negativos", async () => {
+    await boot();
+    const deadUnauth = await openFrom(ip(0));
+    const liveUnauth = await openFrom(ip(0));
+    const deadAuthed = await authed(() => openFrom(ip(1)));
+    expect(deckCounters(h.server)).toEqual({ pending: 2, authed: 1, unauthByIp: { [ip(0)]: 2 } });
+
+    const lateCloses = [once(serverSide[0]!, "close"), once(serverSide[2]!, "close")];
+    serverSide[0]!.destroy();
+    serverSide[2]!.destroy();
+    injectFrom(ip(2));
+    const afterReap = { pending: 2, authed: 0, unauthByIp: { [ip(0)]: 1, [ip(2)]: 1 } };
+    expect(deckCounters(h.server)).toEqual(afterReap);
+
+    // Llegan los close de las dos muertas: los contadores no se mueven.
+    await Promise.all(lateCloses);
+    await Promise.all([deadUnauth.closed, deadAuthed.closed]);
+    const counters = deckCounters(h.server);
+    expect(counters).toEqual(afterReap);
+    for (const value of [counters.pending, counters.authed, ...Object.values(counters.unauthByIp)]) {
+      expect(value).toBeGreaterThanOrEqual(0);
+    }
+    await closeAll([liveUnauth]);
   });
 });
 
