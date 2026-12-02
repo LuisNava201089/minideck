@@ -21,6 +21,8 @@ En el **primer arranque** el servidor:
 
 Los dos archivos están ignorados por git. No los subas ni pegues su contenido en ningún lado.
 
+`config.local.json` se crea legible solo por tu usuario: en Windows con `icacls` (se quita la herencia de permisos y queda solo tu cuenta), en macOS con modo `0600`. Si `icacls` falla, el servidor avisa por consola y arranca igual; revisa entonces los permisos del archivo a mano.
+
 ### config.local.json
 
 | Campo | Default | Qué hace |
@@ -116,14 +118,17 @@ TCP. Cada mensaje es un frame: `[1 byte tipo][4 bytes largo, big-endian][payload
 | `{"type":"ping"}` | `{"type":"pong"}` |
 
 - El primer mensaje debe ser `hello`. Si no llega uno válido en 3 segundos, se corta.
-- Tras 5 fallos de autenticación desde una misma IP, esa IP queda bloqueada 60 segundos.
+- Antes de autenticar, un frame de más de 4 KB corta la conexión. El tope de 1 MB vale desde el frame siguiente al `hello` válido, aunque lleguen juntos.
+- Cada IP puede tener como mucho 2 conexiones sin autenticar a la vez; la tercera se corta sin respuesta. Las ya autenticadas no cuentan.
+- Tras 5 fallos de autenticación en 10 minutos desde una misma IP, esa IP queda bloqueada 60 segundos. Cuentan como fallo: token equivocado, `hello` mal formado (o que queda a medias hasta el timeout) y frame inválido antes de autenticar. Una conexión que no manda nada se corta a los 3 segundos pero no cuenta.
+- Mientras dura el bloqueo se corta todo lo que venga de esa IP sin responder, **también con el token correcto** y también en conexiones abiertas antes del bloqueo. Ojo: si otro equipo comparte la IP del iPad (por ejemplo detrás del mismo router NAT), sus fallos también lo bloquean.
 - El cliente solo recibe `id`, `label` y `color` de cada botón; nunca la acción.
 - Errores de `press`: `unknown_button`, `bad_request`, `shell_disabled`, `bad_action`, `action_failed`.
 
 ## Pruebas
 
 ```
-npm test            # vitest: framing, autenticación, acciones
+npm test            # vitest: framing, autenticación, acciones, plataforma, arranque
 npm run typecheck   # tsc --noEmit
 npm run mutants     # Stryker sobre src/framing.ts y src/auth.ts
 ```

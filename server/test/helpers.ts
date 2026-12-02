@@ -83,7 +83,8 @@ export function openClient(port: number): Promise<Client> {
     });
 
     socket.on("data", (chunk: Buffer) => {
-      for (const frame of parser.push(chunk)) {
+      parser.push(chunk);
+      for (let frame = parser.next(); frame !== null; frame = parser.next()) {
         const msg = JSON.parse(frame.payload.toString("utf8")) as Record<string, unknown>;
         const waiter = waiters.shift();
         if (waiter) waiter(msg);
@@ -112,6 +113,22 @@ export function openClient(port: number): Promise<Client> {
 
 export function hello(token: string): Record<string, unknown> {
   return { type: "hello", token, client: "vitest", version: 1 };
+}
+
+/** Espera (sondeando) a que se cumpla la condición. */
+export async function until(condition: () => boolean | Promise<boolean>, ms = 3000): Promise<void> {
+  const limit = Date.now() + ms;
+  while (!(await condition())) {
+    if (Date.now() > limit) throw new Error("until: la condición no se cumplió a tiempo");
+    await sleep(5);
+  }
+}
+
+/** Resuelve cuando el servidor ya no tiene ninguna conexión abierta. */
+export function drained(server: Server): Promise<void> {
+  return until(
+    () => new Promise<boolean>((resolve) => server.getConnections((_err, count) => resolve(count === 0))),
+  );
 }
 
 export function sleep(ms: number): Promise<void> {

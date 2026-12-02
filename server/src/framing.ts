@@ -39,8 +39,12 @@ export function encodeJson(message: unknown): Buffer {
  * Parser incremental. TCP no respeta los límites de los mensajes: un frame
  * puede llegar partido en varios chunks y un chunk puede traer varios frames.
  *
- * El tipo y el largo se validan apenas llegan, ANTES de acumular el payload,
- * así un cliente no puede hacernos reservar memoria con un largo falso.
+ * push() solo acumula bytes; next() entrega UN frame por llamada. Así quien
+ * lo usa puede cambiar el tope (setMaxPayload) entre un frame y el siguiente
+ * aunque hayan llegado en el mismo chunk.
+ *
+ * El tipo y el largo se validan con la cabecera, ANTES de esperar el payload.
+ * Hay que llamar a next() hasta que devuelva null después de cada push().
  * Después de un error el parser queda inutilizable: hay que cortar la conexión.
  */
 export class FrameParser {
@@ -56,34 +60,38 @@ export class FrameParser {
     this.maxPayload = maxPayload;
   }
 
-  /** Devuelve los frames completos. Lanza FrameError si el stream es inválido. */
-  push(chunk: Buffer): Frame[] {
-    if (this.failure) throw this.failure;
-
+  /** Acumula bytes de la red. No valida ni entrega nada: eso lo hace next(). */
+  push(chunk: Buffer): void {
+    if (this.failure) return;
     this.pending = this.pending.length === 0 ? chunk : Buffer.concat([this.pending, chunk]);
-    const frames: Frame[] = [];
+  }
 
-    while (this.pending.length > 0) {
-      const type = this.pending.readUInt8(0);
-      if (type !== FRAME_JSON) {
-        throw this.fail("bad_type", "tipo de frame desconocido");
-      }
-      if (this.pending.length < HEADER_SIZE) break;
+  /**
+   * Devuelve el siguiente frame completo, o null si todavía faltan bytes.
+   * Lanza FrameError si el stream es inválido.
+   */
+  next(): Frame | null {
+    if (this.failure) throw this.failure;
+    if (this.pending.length === 0) return null;
 
-      const length = this.pending.readUInt32BE(1);
-      if (length > this.maxPayload) {
-        throw this.fail("oversize", "frame demasiado grande");
-      }
+    const type = this.pending.readUInt8(0);
+    if (type !== FRAME_JSON) {
+      throw this.fail("bad_type", "tipo de frame desconocido");
+    }
+    if (this.pending.length < HEADER_SIZE) return null;
 
-      const end = HEADER_SIZE + length;
-      if (this.pending.length < end) break;
-
-      // Copia: el frame no debe compartir memoria con el buffer de red.
-      frames.push({ type, payload: Buffer.from(this.pending.subarray(HEADER_SIZE, end)) });
-      this.pending = this.pending.subarray(end);
+    const length = this.pending.readUInt32BE(1);
+    if (length > this.maxPayload) {
+      throw this.fail("oversize", "frame demasiado grande");
     }
 
-    return frames;
+    const end = HEADER_SIZE + length;
+    if (this.pending.length < end) return null;
+
+    // Copia: el frame no debe compartir memoria con el buffer de red.
+    const payload = Buffer.from(this.pending.subarray(HEADER_SIZE, end));
+    this.pending = this.pending.subarray(end);
+    return { type, payload };
   }
 
   private fail(code: FrameErrorCode, message: string): FrameError {

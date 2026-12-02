@@ -2,7 +2,7 @@ import { spawn as nodeSpawn } from "node:child_process";
 import type { SpawnOptions } from "node:child_process";
 import { MODIFIERS, normalizeHttpUrl, resolveKey } from "./buttons.ts";
 import type { Action, MediaKey } from "./buttons.ts";
-import type { Keyboard } from "./keyboard.ts";
+import type { Keyboard, Platform } from "./platform/index.ts";
 
 /** Error cuyo `code` es seguro para mandar al cliente (sin rutas ni detalles). */
 export class ActionError extends Error {
@@ -26,7 +26,7 @@ export type SpawnFn = (command: string, args: string[], options: SpawnOptions) =
 export interface ActionDeps {
   keyboard: Keyboard;
   allowShell: boolean;
-  platform?: NodeJS.Platform;
+  platform: Platform;
   spawn?: SpawnFn;
 }
 
@@ -64,37 +64,19 @@ function launch(
   });
 }
 
-/**
- * Abre `target` con el programa asociado del sistema. Siempre con array de
- * argumentos y shell:false: el target nunca pasa por un intérprete de comandos.
- */
-function openTarget(
-  spawn: SpawnFn,
-  platform: NodeJS.Platform,
-  target: string,
-  isUrl: boolean,
-): Promise<void> {
-  if (platform === "win32") {
-    // rundll32 entrega TODO lo que sigue a la coma+función como un único
-    // string a ShellExecute. Con windowsVerbatimArguments Node no agrega
-    // comillas, así que no hay nada que escapar ni que partir.
-    return launch(spawn, "rundll32.exe", ["url.dll,FileProtocolHandler", target], {
-      ...DETACHED,
-      windowsVerbatimArguments: true,
-    });
-  }
-  if (platform === "darwin") {
-    // Sin "/" se interpreta como nombre de app ("Safari"); con "/" es una ruta.
-    const args = isUrl || target.includes("/") ? [target] : ["-a", target];
-    return launch(spawn, "open", args, DETACHED);
-  }
-  return launch(spawn, "xdg-open", [target], DETACHED);
-}
-
 /** Ejecuta la acción de un botón. Lanza ActionError si no se puede. */
 export async function runAction(action: Action, deps: ActionDeps): Promise<void> {
-  const platform = deps.platform ?? process.platform;
   const spawn = deps.spawn ?? (nodeSpawn as SpawnFn);
+
+  /**
+   * Abre `target` con el programa asociado del sistema. Siempre con array de
+   * argumentos y shell:false: el target nunca pasa por un intérprete de comandos.
+   */
+  const openTarget = (target: string, isUrl: boolean): Promise<void> => {
+    const open = deps.platform.openCommand(target, isUrl);
+    // DETACHED va al final: la plataforma no puede volver a habilitar el shell.
+    return launch(spawn, open.command, open.args, { ...open.options, ...DETACHED });
+  };
 
   switch (action.type) {
     case "hotkey": {
@@ -121,14 +103,14 @@ export async function runAction(action: Action, deps: ActionDeps): Promise<void>
     case "url": {
       const url = normalizeHttpUrl(action.url);
       if (url === null) throw new ActionError("bad_action", "url no permitida");
-      await openTarget(spawn, platform, url, true);
+      await openTarget(url, true);
       return;
     }
     case "open": {
       if (action.target.length === 0 || action.target.startsWith("-")) {
         throw new ActionError("bad_action", "target no permitido");
       }
-      await openTarget(spawn, platform, action.target, false);
+      await openTarget(action.target, false);
       return;
     }
     case "shell": {

@@ -71,7 +71,8 @@ socket.on("connect", () => {
 });
 
 socket.on("data", (chunk: Buffer) => {
-  for (const frame of parser.push(chunk)) {
+  parser.push(chunk);
+  for (let frame = parser.next(); frame !== null; frame = parser.next()) {
     const msg = JSON.parse(frame.payload.toString("utf8")) as Record<string, unknown>;
     switch (msg.type) {
       case "welcome": {

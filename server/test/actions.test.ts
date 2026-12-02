@@ -8,8 +8,25 @@ import { ActionError, runAction } from "../src/actions.ts";
 import type { ActionDeps, SpawnFn } from "../src/actions.ts";
 import { loadButtons, parseButtons } from "../src/buttons.ts";
 import type { Action } from "../src/buttons.ts";
-import { DEFAULT_PORT, loadOrCreateConfig } from "../src/config.ts";
+import { DEFAULT_PORT, loadOrCreateConfig as loadOrCreateConfigOn } from "../src/config.ts";
+import { createMacosPlatform } from "../src/platform/macos.ts";
+import { createWindowsPlatform } from "../src/platform/windows.ts";
 import { hello, openClient, startServer } from "./helpers.ts";
+
+const windows = createWindowsPlatform({
+  // Nunca se ejecuta icacls de verdad ni se carga el teclado nativo.
+  runSync: () => ({ status: 0 }),
+  loadRobot: () => {
+    throw new Error("las pruebas no usan el teclado real");
+  },
+});
+const macos = createMacosPlatform({
+  loadRobot: () => {
+    throw new Error("las pruebas no usan el teclado real");
+  },
+});
+
+const loadOrCreateConfig = (dir: string) => loadOrCreateConfigOn(dir, windows);
 
 interface SpawnCall {
   command: string;
@@ -30,7 +47,7 @@ function fakeDeps(overrides: Partial<ActionDeps> = {}) {
   const deps: ActionDeps = {
     keyboard: { tap: (key, modifiers) => taps.push({ key, modifiers }) },
     allowShell: false,
-    platform: "win32",
+    platform: windows,
     spawn,
     ...overrides,
   };
@@ -158,7 +175,7 @@ describe("open y url: sin shell, con array de argumentos", () => {
   });
 
   it("url en macOS", async () => {
-    const { deps, spawns } = fakeDeps({ platform: "darwin" });
+    const { deps, spawns } = fakeDeps({ platform: macos });
     await runAction({ type: "url", url: nasty }, deps);
     expect(spawns[0]?.command).toBe("open");
     expect(spawns[0]?.args).toEqual([nasty]);
@@ -181,11 +198,11 @@ describe("open y url: sin shell, con array de argumentos", () => {
     expect(win.spawns[0]?.args).toEqual(["url.dll,FileProtocolHandler", target]);
     expect(win.spawns[0]?.options.shell).toBe(false);
 
-    const macApp = fakeDeps({ platform: "darwin" });
+    const macApp = fakeDeps({ platform: macos });
     await runAction({ type: "open", target: "Safari" }, macApp.deps);
     expect(macApp.spawns[0]?.args).toEqual(["-a", "Safari"]);
 
-    const macFile = fakeDeps({ platform: "darwin" });
+    const macFile = fakeDeps({ platform: macos });
     await runAction({ type: "open", target: "/tmp/un archivo.pdf" }, macFile.deps);
     expect(macFile.spawns[0]?.args).toEqual(["/tmp/un archivo.pdf"]);
     expect(macFile.spawns[0]?.options.shell).toBe(false);

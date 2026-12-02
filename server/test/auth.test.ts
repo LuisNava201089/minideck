@@ -1,26 +1,10 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { FailureTracker, LOCK_MS, MAX_FAILURES, tokensEqual } from "../src/auth.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { FailureTracker, LOCK_MS, MAX_FAILURES, WINDOW_MS, monotonicNow } from "../src/auth.ts";
 import { encodeJson } from "../src/framing.ts";
 import { isPrivateIPv4, toIPv4 } from "../src/net.ts";
 import { HELLO_TIMEOUT_MS, PRE_AUTH_MAX_PAYLOAD } from "../src/server.ts";
 import { hello, newToken, openClient, sleep, startServer } from "./helpers.ts";
 import type { Harness } from "./helpers.ts";
-
-describe("tokensEqual", () => {
-  it("acepta el mismo token", () => {
-    const token = newToken();
-    expect(tokensEqual(token, token)).toBe(true);
-  });
-
-  it("rechaza tokens distintos, prefijos, vacío y otro largo", () => {
-    const token = newToken();
-    expect(tokensEqual(newToken(), token)).toBe(false);
-    expect(tokensEqual(token.slice(0, -1), token)).toBe(false);
-    expect(tokensEqual(token + "0", token)).toBe(false);
-    expect(tokensEqual("", token)).toBe(false);
-    expect(tokensEqual(token.toUpperCase(), token.toLowerCase() + "x")).toBe(false);
-  });
-});
 
 describe("FailureTracker", () => {
   const IP = "192.168.0.10";
@@ -62,12 +46,111 @@ describe("FailureTracker", () => {
   });
 
   it("los fallos durante el bloqueo no lo extienden", () => {
+    vi.useFakeTimers();
+    try {
+      const tracker = new FailureTracker(); // reloj y tiempos por defecto
+      for (let i = 0; i < 5; i++) tracker.recordFailure(IP);
+      expect(tracker.isBlocked(IP)).toBe(true);
+
+      vi.advanceTimersByTime(30_000);
+      for (let i = 0; i < 10; i++) tracker.recordFailure(IP);
+      expect(tracker.isBlocked(IP)).toBe(true); // a los 30 s sigue bloqueada
+
+      vi.advanceTimersByTime(29_999);
+      expect(tracker.isBlocked(IP)).toBe(true); // 59,999 s
+
+      vi.advanceTimersByTime(1_001);
+      expect(tracker.isBlocked(IP)).toBe(false); // a los 61 s ya no
+
+      // Y los fallos hechos durante el bloqueo tampoco quedaron anotados.
+      for (let i = 0; i < 4; i++) tracker.recordFailure(IP);
+      expect(tracker.isBlocked(IP)).toBe(false);
+      tracker.recordFailure(IP);
+      expect(tracker.isBlocked(IP)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("el reloj por defecto es monotónico: cambiar la hora del sistema no mueve el bloqueo", () => {
+    const perf = vi.spyOn(performance, "now").mockReturnValue(1000);
+    const date = vi.spyOn(Date, "now").mockReturnValue(0);
+    try {
+      expect(monotonicNow()).toBe(1000);
+      const tracker = new FailureTracker();
+      for (let i = 0; i < 5; i++) tracker.recordFailure(IP);
+      // La hora del sistema salta un año adelante: el bloqueo sigue.
+      date.mockReturnValue(365 * 24 * 3600 * 1000);
+      expect(tracker.isBlocked(IP)).toBe(true);
+      perf.mockReturnValue(1000 + 59_999);
+      expect(tracker.isBlocked(IP)).toBe(true);
+      // La hora del sistema retrocede: el bloqueo vence igual a los 60 s reales.
+      date.mockReturnValue(-1_000_000);
+      perf.mockReturnValue(1000 + 60_000);
+      expect(tracker.isBlocked(IP)).toBe(false);
+    } finally {
+      perf.mockRestore();
+      date.mockRestore();
+    }
+  });
+
+  it("los fallos vencen a los 10 minutos (ventana deslizante)", () => {
+    expect(WINDOW_MS).toBe(600_000);
+    let now = 5_000;
+    const tracker = new FailureTracker(5, 60_000, () => now);
+    for (let i = 0; i < 4; i++) tracker.recordFailure(IP);
+
+    // 1 ms antes de los 10 minutos los 4 todavía cuentan: el quinto bloquea.
+    now = 5_000 + 599_999;
+    tracker.recordFailure(IP);
+    expect(tracker.isBlocked(IP)).toBe(true);
+
+    // Justo a los 10 minutos ya no cuentan.
+    const other = "192.168.0.12";
+    now = 5_000;
+    for (let i = 0; i < 4; i++) tracker.recordFailure(other);
+    now = 5_000 + 600_000;
+    tracker.recordFailure(other);
+    expect(tracker.isBlocked(other)).toBe(false);
+  });
+
+  it("la ventana se desliza: cada fallo vence por separado", () => {
+    const MIN = 60_000;
+    let now = 0;
+    const tracker = new FailureTracker(5, 60_000, () => now);
+    for (const minute of [0, 3, 6, 9]) {
+      now = minute * MIN;
+      tracker.recordFailure(IP);
+    }
+    now = 11 * MIN; // el del minuto 0 ya venció: quedan 3, 6, 9 y este
+    tracker.recordFailure(IP);
+    expect(tracker.isBlocked(IP)).toBe(false);
+    now = 12 * MIN; // 3, 6, 9, 11 y 12: cinco dentro de 10 minutos
+    tracker.recordFailure(IP);
+    expect(tracker.isBlocked(IP)).toBe(true);
+  });
+
+  it("acepta una ventana propia", () => {
+    let now = 0;
+    const tracker = new FailureTracker(2, 60_000, () => now, 100);
+    tracker.recordFailure(IP);
+    now = 100;
+    tracker.recordFailure(IP);
+    expect(tracker.isBlocked(IP)).toBe(false);
+    now = 199;
+    tracker.recordFailure(IP);
+    expect(tracker.isBlocked(IP)).toBe(true);
+  });
+
+  it("recordSuccess no borra un bloqueo activo", () => {
     let now = 0;
     const tracker = new FailureTracker(5, 60_000, () => now);
     for (let i = 0; i < 5; i++) tracker.recordFailure(IP);
-    now = 30_000;
-    tracker.recordFailure(IP);
-    tracker.recordFailure(IP);
+    tracker.recordSuccess(IP);
+    expect(tracker.isBlocked(IP)).toBe(true);
+    now = 59_999;
+    tracker.recordSuccess(IP);
+    expect(tracker.isBlocked(IP)).toBe(true);
     now = 60_000;
     expect(tracker.isBlocked(IP)).toBe(false);
   });
@@ -301,13 +384,48 @@ describe("servidor: autenticación", () => {
     expect(h.tracker.isBlocked("127.0.0.1")).toBe(false);
   });
 
-  it("los timeouts de hello también cuentan como fallo", async () => {
-    h = await startServer({ helloTimeoutMs: 30, tracker: new FailureTracker(2) });
-    for (let i = 0; i < 2; i++) {
+  it("10 conexiones mudas seguidas no bloquean la IP; 5 tokens malos sí", async () => {
+    h = await startServer({ helloTimeoutMs: 30 });
+    for (let i = 0; i < 10; i++) {
       const client = await openClient(h.port);
+      // Se corta igual, pero sin contar como fallo de login.
+      expect(await client.next()).toEqual({ type: "error", error: "hello_timeout" });
+      await client.closed;
+      expect(h.tracker.isBlocked("127.0.0.1")).toBe(false);
+    }
+    for (let i = 0; i < 5; i++) {
+      expect(h.tracker.isBlocked("127.0.0.1")).toBe(false);
+      const client = await openClient(h.port);
+      client.sendJson(hello(newToken()));
+      expect(await client.next()).toEqual({ type: "error", error: "auth_failed" });
       await client.closed;
     }
     expect(h.tracker.isBlocked("127.0.0.1")).toBe(true);
+  });
+
+  it("un hello que queda a medias hasta el timeout sí cuenta (hello mal formado)", async () => {
+    h = await startServer({ helloTimeoutMs: 30, tracker: new FailureTracker(2) });
+    for (let i = 0; i < 2; i++) {
+      expect(h.tracker.isBlocked("127.0.0.1")).toBe(false);
+      const client = await openClient(h.port);
+      client.sendRaw(Buffer.from([0x01]));
+      expect(await client.next()).toEqual({ type: "error", error: "hello_timeout" });
+      await client.closed;
+    }
+    expect(h.tracker.isBlocked("127.0.0.1")).toBe(true);
+  });
+
+  it("hello mal formado y error de framing antes de autenticar cuentan como fallo", async () => {
+    for (const wire of [encodeJson({ type: "hello", token: 1 }), Buffer.from([0x02])]) {
+      const one = await startServer({ tracker: new FailureTracker(1) });
+      const client = await openClient(one.port);
+      client.sendRaw(wire);
+      await client.next();
+      await client.closed;
+      expect(one.tracker.isBlocked("127.0.0.1")).toBe(true);
+      await one.close();
+    }
+    h = await startServer();
   });
 
   it("antes de autenticar, un frame grande se rechaza por la cabecera", async () => {
@@ -439,27 +557,52 @@ describe("servidor: mensajes", () => {
     await client.closed;
   });
 
-  it("el log nunca contiene el token", async () => {
+  it("el log nunca contiene el token: ni al autenticar bien ni al fallar", async () => {
     const lines: string[] = [];
     h = await startServer({ log: (line) => lines.push(line) });
-    const wrong = newToken();
+    const check = (expected: string, ...secrets: string[]): void => {
+      // Hubo log de ese caso, y no trae ningún token.
+      expect(lines.some((line) => line.includes(expected)), expected).toBe(true);
+      const all = lines.join("\n");
+      for (const secret of [h.token, ...secrets]) expect(all).not.toContain(secret);
+      // Tampoco nada con forma de token (hex largo) ni trozos del real.
+      expect(all).not.toMatch(/[0-9a-f]{32}/i);
+      expect(all).not.toContain(h.token.slice(0, 16));
+      lines.length = 0;
+    };
 
-    const bad = await openClient(h.port);
-    bad.sendJson(hello(wrong));
-    await bad.next();
-    await bad.closed;
-
+    // 1) Autentica con éxito y usa la conexión.
     const good = await openClient(h.port);
     good.sendJson(hello(h.token));
-    await good.next();
+    expect((await good.next())?.type).toBe("welcome");
     good.sendJson({ type: "press", id: "copiar" });
-    await good.next();
+    expect(await good.next()).toEqual({ type: "result", id: "copiar", ok: true });
+    good.sendJson({ type: "press", id: h.token });
+    expect((await good.next())?.error).toBe("unknown_button");
     good.destroy();
     await good.closed;
+    check("cliente autenticado");
 
-    expect(lines.length).toBeGreaterThan(0);
-    const all = lines.join("\n");
-    expect(all).not.toContain(h.token);
-    expect(all).not.toContain(wrong);
+    // 2) Falla con un token equivocado.
+    const wrong = newToken();
+    const bad = await openClient(h.port);
+    bad.sendJson(hello(wrong));
+    expect(await bad.next()).toEqual({ type: "error", error: "auth_failed" });
+    await bad.closed;
+    check("autenticación fallida", wrong);
+
+    // 3) Falla con el token CORRECTO dentro de un hello mal formado.
+    const malformed = await openClient(h.port);
+    malformed.sendJson({ type: "hello", token: h.token, client: h.token.repeat(2), version: 1 });
+    expect(await malformed.next()).toEqual({ type: "error", error: "auth_failed" });
+    await malformed.closed;
+    check("autenticación fallida");
+
+    // 4) Falla por framing con el token en los bytes.
+    const framing = await openClient(h.port);
+    framing.sendRaw(Buffer.from(h.token));
+    expect(await framing.next()).toEqual({ type: "error", error: "bad_frame" });
+    await framing.closed;
+    check("frame inválido");
   });
 });

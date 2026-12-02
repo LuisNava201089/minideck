@@ -1,0 +1,46 @@
+// Todo lo que depende del sistema operativo vive en esta carpeta. El resto
+// del servidor recibe un Platform y no pregunta nunca en qué sistema corre.
+import type { SpawnOptions } from "node:child_process";
+import { createLinuxPlatform } from "./linux.ts";
+import { createMacosPlatform } from "./macos.ts";
+import { createWindowsPlatform } from "./windows.ts";
+
+/** Lo mínimo que el servidor necesita del teclado. Las pruebas usan uno falso. */
+export interface Keyboard {
+  /** Pulsa una tecla con modificadores opcionales (nombres de la librería). */
+  tap(key: string, modifiers: string[]): void;
+}
+
+/** Programa y argumentos para abrir algo. Nunca pasa por un shell. */
+export interface OpenCommand {
+  command: string;
+  args: string[];
+  /** Opciones extra de spawn propias del sistema. */
+  options: SpawnOptions;
+}
+
+export interface Platform {
+  readonly name: "windows" | "macos" | "linux";
+  /** Cómo abrir `target` (URL, app, archivo o carpeta) con el programa asociado. */
+  openCommand(target: string, isUrl: boolean): OpenCommand;
+  /** Teclado real. No carga nada nativo hasta la primera pulsación. */
+  createKeyboard(): Keyboard;
+  /**
+   * Crea `file` (falla si ya existe) legible solo por el usuario actual.
+   * Si no se pueden restringir los permisos avisa por `warn` (sin el
+   * contenido) y el archivo se escribe igual.
+   */
+  writePrivateFile(file: string, data: string, warn: (line: string) => void): void;
+}
+
+/** `id` con los valores de process.platform. Lo desconocido se trata como Linux. */
+export function selectPlatform(id: string): Platform {
+  if (id === "win32") return createWindowsPlatform();
+  if (id === "darwin") return createMacosPlatform();
+  return createLinuxPlatform();
+}
+
+/** Único lugar del servidor que mira en qué sistema corre. */
+export function currentPlatform(): Platform {
+  return selectPlatform(process.platform);
+}

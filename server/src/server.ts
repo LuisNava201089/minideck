@@ -11,6 +11,8 @@ export const HELLO_TIMEOUT_MS = 3000;
 /** Antes de autenticar no hay motivo para aceptar frames grandes. */
 export const PRE_AUTH_MAX_PAYLOAD = 4096;
 export const MAX_CONNECTIONS = 16;
+/** Conexiones que todavía no autenticaron, por IP. */
+export const MAX_UNAUTH_PER_IP = 2;
 
 export interface DeckServerOptions {
   token: string;
@@ -21,6 +23,8 @@ export interface DeckServerOptions {
   tracker?: FailureTracker;
   /** Nunca recibe el token ni el contenido de los mensajes. */
   log?: (line: string) => void;
+  /** De dónde sale la dirección remota. Solo las pruebas lo cambian. */
+  remoteAddressOf?: (socket: Socket) => string | undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -42,8 +46,11 @@ export function createDeckServer(options: DeckServerOptions): Server {
   const tracker = options.tracker ?? new FailureTracker();
   const helloTimeoutMs = options.helloTimeoutMs ?? HELLO_TIMEOUT_MS;
   const log = options.log ?? (() => {});
+  const remoteAddressOf = options.remoteAddressOf ?? ((socket: Socket) => socket.remoteAddress);
   const buttons = new Map(options.buttons.map((button) => [button.id, button]));
   const publicButtons = options.buttons.map(toPublic);
+  /** Cuántas conexiones sin autenticar tiene abiertas cada IP. */
+  const unauthByIp = new Map<string, number>();
 
   const server = createServer((socket) => handleConnection(socket));
   server.maxConnections = MAX_CONNECTIONS;
@@ -53,7 +60,7 @@ export function createDeckServer(options: DeckServerOptions): Server {
     // Sin esto, un reset del cliente tumbaría el proceso.
     socket.on("error", () => {});
 
-    const remote = toIPv4(socket.remoteAddress);
+    const remote = toIPv4(remoteAddressOf(socket));
     if (remote === null || !isPrivateIPv4(remote)) {
       log("conexión rechazada: IP no privada");
       socket.destroy();
@@ -65,13 +72,36 @@ export function createDeckServer(options: DeckServerOptions): Server {
       socket.destroy();
       return;
     }
+    const unauth = unauthByIp.get(ip) ?? 0;
+    if (unauth >= MAX_UNAUTH_PER_IP) {
+      // No es un intento de login: no cuenta como fallo.
+      log(`conexión rechazada: ${ip} ya tiene ${MAX_UNAUTH_PER_IP} conexiones sin autenticar`);
+      socket.destroy();
+      return;
+    }
+    unauthByIp.set(ip, unauth + 1);
 
     socket.setNoDelay(true);
     const parser = new FrameParser(PRE_AUTH_MAX_PAYLOAD);
     let authed = false;
     let closed = false;
+    let holdsSlot = true;
+    let gotBytes = false;
     // Las pulsaciones se atienden en orden, una a la vez por conexión.
     let queue: Promise<void> = Promise.resolve();
+
+    /**
+     * Devuelve el cupo de "sin autenticar". Se llama desde todas las salidas
+     * (autenticó, se rechazó, se cortó, cerró el cliente) y solo la primera
+     * descuenta: el contador no puede fugarse ni bajar dos veces.
+     */
+    const releaseSlot = (): void => {
+      if (!holdsSlot) return;
+      holdsSlot = false;
+      const left = (unauthByIp.get(ip) ?? 1) - 1;
+      if (left > 0) unauthByIp.set(ip, left);
+      else unauthByIp.delete(ip);
+    };
 
     const send = (message: unknown): void => {
       if (!closed && !socket.destroyed) socket.write(encodeJson(message));
@@ -84,34 +114,59 @@ export function createDeckServer(options: DeckServerOptions): Server {
       clearTimeout(helloTimer);
       socket.end(encodeJson({ type: "error", error }));
       closed = true;
+      // El cupo se devuelve ya, sin esperar el evento "close": el cliente
+      // puede reconectar antes de que el cierre termine de este lado.
+      releaseSlot();
       // Por si el cliente no cierra su lado.
       setTimeout(() => socket.destroy(), 1000).unref();
     };
 
+    /** Corta sin responder nada (IP bloqueada). */
+    const drop = (): void => {
+      closed = true;
+      clearTimeout(helloTimer);
+      releaseSlot();
+      socket.destroy();
+    };
+
     const helloTimer = setTimeout(() => {
-      if (!authed) {
-        log(`${ip}: sin hello a tiempo, se corta`);
-        reject("hello_timeout", true);
-      }
+      if (authed) return;
+      log(`${ip}: sin hello a tiempo, se corta`);
+      // Una conexión muda no es un intento de login. Si mandó algo y no
+      // llegó a completar el hello, sí: es un hello mal formado.
+      reject("hello_timeout", gotBytes);
     }, helloTimeoutMs);
 
     socket.on("close", () => {
       closed = true;
       clearTimeout(helloTimer);
+      releaseSlot();
     });
 
     socket.on("data", (chunk: Buffer) => {
       if (closed) return;
-      let frames;
-      try {
-        frames = parser.push(chunk);
-      } catch {
-        log(`${ip}: frame inválido, se corta`);
-        reject("bad_frame", !authed);
-        return;
-      }
-      for (const frame of frames) {
+      gotBytes = true;
+      parser.push(chunk);
+      // De a un frame: cada uno se evalúa con el estado vigente en ese
+      // momento (autenticado o no, tope de tamaño, IP bloqueada o no).
+      for (;;) {
         if (closed) return;
+        if (!authed && tracker.isBlocked(ip)) {
+          // El bloqueo se consulta al evaluar, no solo al conectar: una
+          // conexión abierta antes del bloqueo tampoco puede probar tokens.
+          log(`${ip}: bloqueada temporalmente, se corta`);
+          drop();
+          return;
+        }
+        let frame;
+        try {
+          frame = parser.next();
+        } catch {
+          log(`${ip}: frame inválido, se corta`);
+          reject("bad_frame", !authed);
+          return;
+        }
+        if (frame === null) return;
         handleFrame(frame.type, frame.payload);
       }
     });
@@ -135,6 +190,7 @@ export function createDeckServer(options: DeckServerOptions): Server {
         }
         authed = true;
         clearTimeout(helloTimer);
+        releaseSlot();
         tracker.recordSuccess(ip);
         parser.setMaxPayload(MAX_PAYLOAD);
         log(`${ip}: cliente autenticado`);

@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Platform } from "./platform/index.ts";
 
 export const DEFAULT_PORT = 47800;
 export const CONFIG_FILE = "config.local.json";
@@ -23,9 +24,14 @@ function isValidPort(value: unknown): value is number {
 
 /**
  * Lee config.local.json o lo crea con un token nuevo de 32 bytes aleatorios.
- * El archivo está ignorado por git (*.local.json).
+ * El archivo está ignorado por git (*.local.json) y se crea legible solo por
+ * el usuario actual; `warn` recibe un aviso (sin el token) si eso no se pudo.
  */
-export function loadOrCreateConfig(dir: string): LoadedConfig {
+export function loadOrCreateConfig(
+  dir: string,
+  platform: Platform,
+  warn: (line: string) => void = () => {},
+): LoadedConfig {
   const file = join(dir, CONFIG_FILE);
 
   if (!existsSync(file)) {
@@ -34,7 +40,7 @@ export function loadOrCreateConfig(dir: string): LoadedConfig {
       token: randomBytes(32).toString("hex"),
       allowShell: false,
     };
-    writeFileSync(file, JSON.stringify(config, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+    platform.writePrivateFile(file, JSON.stringify(config, null, 2) + "\n", warn);
     return { config, created: true };
   }
 

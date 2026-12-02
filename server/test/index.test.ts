@@ -1,0 +1,150 @@
+// Arranque completo (src/index.ts) en una carpeta temporal, en 127.0.0.1 y
+// con puerto efímero. La plataforma es de prueba: sin icacls ni teclado real.
+import { once } from "node:events";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import type { AddressInfo, Server } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { CONFIG_FILE } from "../src/config.ts";
+import { start } from "../src/index.ts";
+import { createWindowsPlatform } from "../src/platform/windows.ts";
+import { hello, newToken, openClient } from "./helpers.ts";
+
+const servers: Server[] = [];
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  for (const server of servers.splice(0)) {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function newDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "minideck-test-"));
+  tempDirs.push(dir);
+  copyFileSync(join(import.meta.dirname, "..", "buttons.example.json"), join(dir, "buttons.example.json"));
+  return dir;
+}
+
+function testPlatform(icaclsStatus = 0) {
+  return createWindowsPlatform({
+    account: "EQUIPO-DE-PRUEBA\\usuario-de-prueba",
+    runSync: () => ({ status: icaclsStatus }),
+    loadRobot: () => {
+      throw new Error("las pruebas no usan el teclado real");
+    },
+  });
+}
+
+/** Arranca y espera a que esté escuchando. Devuelve todo lo que imprimió. */
+async function boot(dir: string, icaclsStatus = 0) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const server = start({
+    dir,
+    platform: testPlatform(icaclsStatus),
+    print: (line) => out.push(line),
+    printError: (line) => err.push(line),
+    port: 0,
+    listenHost: "127.0.0.1",
+    hostName: "equipo-de-prueba",
+    exit: () => {},
+  });
+  servers.push(server);
+  if (!server.listening) await once(server, "listening");
+  const stop = async (): Promise<void> => {
+    servers.splice(servers.indexOf(server), 1);
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  };
+  return { out, err, port: (server.address() as AddressInfo).port, stop };
+}
+
+function savedToken(dir: string): string {
+  return (JSON.parse(readFileSync(join(dir, CONFIG_FILE), "utf8")) as { token: string }).token;
+}
+
+function count(lines: string[], needle: string): number {
+  return lines.join("\n").split(needle).length - 1;
+}
+
+/** Un login bueno y uno malo, para que el log del servidor tenga contenido. */
+async function useServer(port: number, token: string): Promise<void> {
+  const good = await openClient(port);
+  good.sendJson(hello(token));
+  expect((await good.next())?.type).toBe("welcome");
+  good.destroy();
+  await good.closed;
+  const bad = await openClient(port);
+  bad.sendJson(hello(newToken()));
+  expect(await bad.next()).toEqual({ type: "error", error: "auth_failed" });
+  await bad.closed;
+}
+
+describe("index.ts: arranque", () => {
+  it("el token se imprime una sola vez, y solo en el primer arranque", async () => {
+    const dir = newDir();
+
+    const first = await boot(dir);
+    const token = savedToken(dir);
+    expect(token).toMatch(/^[0-9a-f]{64}$/);
+    await useServer(first.port, token);
+    await first.stop();
+    expect(count(first.out, token)).toBe(1);
+    expect(first.out.join("\n")).toContain("Primer arranque");
+    expect(first.out.some((line) => line.includes("cliente autenticado"))).toBe(true);
+    expect(first.err).toEqual([]);
+
+    // Segundo y tercer arranque: mismo token, pero ya no sale por ningún lado.
+    for (let i = 0; i < 2; i++) {
+      const again = await boot(dir);
+      expect(savedToken(dir)).toBe(token);
+      await useServer(again.port, token);
+      await again.stop();
+      const all = [...again.out, ...again.err].join("\n");
+      expect(all).not.toContain(token);
+      expect(all).not.toContain(token.slice(0, 16));
+      expect(all).not.toMatch(/[0-9a-f]{32}/);
+      expect(all).not.toContain("Primer arranque");
+      // Sí arrancó y registró actividad.
+      expect(all).toContain("MiniDeck escuchando");
+      expect(all).toContain("cliente autenticado");
+      expect(all).toContain("autenticación fallida");
+    }
+  });
+
+  it("cada carpeta nueva genera su propio token", async () => {
+    const a = newDir();
+    const b = newDir();
+    await (await boot(a)).stop();
+    await (await boot(b)).stop();
+    expect(savedToken(a)).not.toBe(savedToken(b));
+  });
+
+  it("si no se pueden restringir los permisos, avisa una vez sin repetir el token", async () => {
+    const dir = newDir();
+    const first = await boot(dir, 5);
+    const token = savedToken(dir);
+    await first.stop();
+    expect(first.out.filter((line) => line.includes("icacls"))).toHaveLength(1);
+    // El token sigue saliendo una sola vez: la del cartel del primer arranque.
+    expect(count(first.out, token)).toBe(1);
+  });
+
+  it("el servidor arrancado así usa el host y los botones de la carpeta, sin exponer acciones", async () => {
+    const dir = newDir();
+    const { port, stop } = await boot(dir);
+    const client = await openClient(port);
+    client.sendJson(hello(savedToken(dir)));
+    const welcome = await client.next();
+    expect(welcome?.type).toBe("welcome");
+    expect(welcome?.host).toBe("equipo-de-prueba");
+    const buttons = welcome?.buttons as Record<string, unknown>[];
+    expect(buttons.length).toBeGreaterThan(0);
+    for (const button of buttons) expect(Object.keys(button).sort()).toEqual(["color", "id", "label"]);
+    client.destroy();
+    await client.closed;
+    await stop();
+  });
+});
