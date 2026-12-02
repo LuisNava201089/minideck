@@ -105,6 +105,19 @@ jobs:
           fi
           echo "Info.plist sin UIApplicationSceneManifest: OK"
 
+          # Frameworks que no existen en iOS 12: si se enlazan, la app no abre en el iPad.
+          LINKED="$(otool -L "$BIN")"
+          for FW in SwiftUI.framework Combine.framework; do
+            if echo "$LINKED" | grep -q "$FW"; then
+              echo "::error::El binario enlaza $FW (iOS 13+)"
+              exit 1
+            fi
+          done
+          if echo "$LINKED" | grep -q "libswift_Concurrency"; then
+            echo "::warning::El binario enlaza libswift_Concurrency (async/await está prohibido en este proyecto)"
+          fi
+          echo "Sin SwiftUI ni Combine enlazados: OK"
+
           # Solo aviso: iOS 12.2+ (incluido 12.5.7) trae el runtime de Swift en el sistema.
           if [ -f "$APP/Frameworks/libswiftCore.dylib" ]; then
             echo "Frameworks/libswiftCore.dylib embebido: OK"
@@ -135,3 +148,82 @@ jobs:
           path: ios/MiniDeck.ipa
           if-no-files-found: error
           retention-days: 30
+
+  # Pruebas unitarias en paralelo al build: si fallan, el run queda rojo pero el .ipa se publica igual.
+  test:
+    name: Pruebas (simulador iOS más antiguo)
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Instalar herramientas (xcodegen)
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: brew install xcodegen
+
+      - name: Seleccionar Xcode ${{ env.XCODE_VERSION }}
+        run: |
+          XCODE_APP="/Applications/Xcode_${XCODE_VERSION}.app"
+          if [ ! -d "$XCODE_APP" ]; then
+            echo "::error::Xcode ${XCODE_VERSION} no existe en este runner ($XCODE_APP)."
+            exit 1
+          fi
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+
+      - name: Generar proyecto con XcodeGen
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Crear iPad en el runtime iOS más antiguo
+        id: sim
+        run: |
+          # Xcode 16 no trae simuladores de iOS 12: se usa el más antiguo instalado.
+          read -r RUNTIME VERSION DEVTYPE < <(xcrun simctl list runtimes -j | python3 -c '
+          import json, sys
+          rts = [r for r in json.load(sys.stdin)["runtimes"]
+                 if r.get("platform") == "iOS" and r.get("isAvailable")]
+          if not rts:
+              sys.exit("no hay runtimes iOS")
+          rt = min(rts, key=lambda r: tuple(int(x) for x in r["version"].split(".")))
+          ipads = [d["identifier"] for d in rt.get("supportedDeviceTypes", [])
+                   if d.get("productFamily") == "iPad"]
+          if not ipads:
+              sys.exit("el runtime no tiene iPads")
+          print(rt["identifier"], rt["version"], ipads[0])
+          ')
+          test -n "$DEVTYPE" || { echo "::error::No se encontró un runtime iOS con iPad"; exit 1; }
+          UDID="$(xcrun simctl create MiniDeck-Tests "$DEVTYPE" "$RUNTIME")"
+          echo "Runtime: $RUNTIME ($VERSION), dispositivo: $DEVTYPE, UDID: $UDID"
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Simulador de pruebas"
+            echo "- iOS \`$VERSION\` en \`$DEVTYPE\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Pruebas
+        working-directory: ios
+        run: |
+          xcodebuild test \
+            -project MiniDeck.xcodeproj \
+            -scheme MiniDeck \
+            -configuration Debug \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath build \
+            -resultBundlePath TestResults.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Subir resultados si fallan
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: MiniDeck-test-results
+          path: ios/TestResults.xcresult
+          if-no-files-found: ignore
+          retention-days: 7

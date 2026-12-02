@@ -19,6 +19,7 @@ Payload/
 *.ipa
 *.dSYM
 *.dSYM.zip
+*.xcresult
 
 # --- Node (server) ---
 node_modules/

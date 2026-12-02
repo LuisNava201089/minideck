@@ -2,7 +2,17 @@
 
 App para iPad mini 2 (iOS 12.5.7) que funcionará como botonera y espejo de pantalla de un PC/Mac por red local.
 
-Estado actual: app "hello world" con dos pestañas (Botonera y Pantalla) y servidor que autentica clientes y ejecuta botones. La app todavía no se conecta al servidor.
+Estado actual: la pestaña **Botonera** se conecta al servidor y muestra sus botones; la pestaña **Pantalla** sigue siendo un placeholder. El servidor autentica clientes y ejecuta botones.
+
+## Botonera (app iOS)
+
+- **Equipos**: toca el nombre del equipo (arriba a la izquierda) para agregar, elegir (tocar), editar (ⓘ) o borrar (deslizar). Se pide nombre, IP, puerto (default `47800`) y el token que mostró el servidor. La lista se guarda en el iPad **sin** el token; el token va al Keychain y nunca se vuelve a mostrar. Al editar, dejar el token vacío conserva el actual.
+- **Estado**: punto de color y texto (conectando, autenticando, conectado, desconectado con el motivo, en pausa, token rechazado).
+- **Reconexión**: ante un corte, `idle_timeout` o falta de `pong` (5 s), reintenta a los 1, 2, 4, 8, 16 y 30 s. El contador vuelve a 1 s solo tras 10 s conectado. Al ir a background corta; al volver, reconecta.
+- **Token rechazado** (`auth_failed`): no reintenta solo, porque 5 fallos bloquean la IP 60 s. Edita el equipo o toca **Reintentar** (un único intento).
+- **Botones**: verde si el servidor respondió `ok`, rojo si no (el motivo aparece arriba). Sin conexión, el toque falla al instante y **no** se encola.
+- **Pantalla y brillo**: con la app activa la pantalla no se apaga sola. El botón **Brillo** alterna normal → bajo → mínimo; al salir de la pestaña o de la app se restaura, salvo que lo hayas cambiado a mano mientras tanto.
+- **Reinstalar**: borrar la app borra la lista de equipos; en el siguiente arranque se borran los tokens huérfanos del Keychain. Re-firmar con Sideloadly con el mismo Apple ID conserva ambos; con otro Apple ID o con otro bundle id se pierden y hay que volver a cargar los equipos.
 
 ## Estructura
 
@@ -17,7 +27,9 @@ Estado actual: app "hello world" con dos pestañas (Botonera y Pantalla) y servi
 
 La app se compila solo en GitHub Actions (runner macOS con Xcode 16.4 fijado), en cada push a `main` que toque `ios/` o el workflow, o a mano desde **Actions → iOS build → Run workflow**.
 
-El workflow además verifica que el binario sea solo `arm64`, que el mínimo sea iOS 12.0 y que el `Info.plist` no declare escenas (iOS 13+).
+El workflow además verifica que el binario sea solo `arm64`, que el mínimo sea iOS 12.0, que el `Info.plist` no declare escenas (iOS 13+) y que no enlace SwiftUI ni Combine.
+
+En paralelo corre las pruebas unitarias (`ios/MiniDeckTests`: framing, máquina de reconexión con reloj falso, casos adversariales, brillo, limpieza del Keychain y una prueba de humo contra un servidor en localhost) en el simulador de iOS más antiguo que traiga el runner. Xcode 16 no tiene simuladores de iOS 12, así que eso no prueba el arranque en el iPad. Si las pruebas fallan el run queda rojo, pero el `.ipa` se publica igual.
 
 Aparte, el workflow **gitleaks** escanea todo el historial con [gitleaks](https://github.com/gitleaks/gitleaks) en cada push y pull request, y falla si detecta secretos.
 

@@ -2,6 +2,19 @@ import UIKit
 
 final class MainTabBarController: UITabBarController {
 
+    private let store: DeviceStore
+    private let tokens: TokenStore
+
+    init(store: DeviceStore, tokens: TokenStore) {
+        self.store = store
+        self.tokens = tokens
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) no se usa: la UI es programática")
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
 
@@ -13,7 +26,7 @@ final class MainTabBarController: UITabBarController {
         tabBar.tintColor = Theme.accent
         tabBar.unselectedItemTintColor = Theme.secondaryText
 
-        let botonera = PlaceholderViewController(text: "Botonera")
+        let botonera = DeckViewController(store: store, tokens: tokens)
         botonera.tabBarItem = MainTabBarController.makeItem(title: "Botonera", tag: 0)
 
         let pantalla = PlaceholderViewController(text: "Pantalla")
