@@ -6,6 +6,7 @@ import type { Platform } from "./index.ts";
 import { createRobotKeyboard } from "./robot.ts";
 import type { RobotLoader } from "./robot.ts";
 import { createWindowsMic } from "./windows-mic.ts";
+import { createWindowsScreen } from "./windows-screen.ts";
 
 export interface RunResult {
   status: number | null;
@@ -98,6 +99,7 @@ export function createWindowsPlatform(deps: WindowsDeps = {}): Platform {
     localPath: drivePath,
     createKeyboard: () => createRobotKeyboard(deps.loadRobot),
     createMic: () => createWindowsMic({ powershell: system32("WindowsPowerShell", "v1.0", "powershell.exe") }),
+    createScreen: (options) => createWindowsScreen(options),
     writePrivateFile(file, data, warn) {
       // En Windows el modo 0600 no hace nada: los permisos son ACL. El archivo
       // se crea vacío, se restringe, y recién entonces se escribe el contenido.

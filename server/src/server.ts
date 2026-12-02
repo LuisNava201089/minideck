@@ -7,9 +7,12 @@ import { isObsName, legacyButtons, pressableButtons, sceneFolders, toPublicProfi
 import type { Action, Button, Profile } from "./buttons.ts";
 import type { MicState } from "./mic.ts";
 import type { ObsState } from "./obs.ts";
-import { FRAME_JSON, FrameParser, MAX_PAYLOAD, encodeJson } from "./framing.ts";
+import { FRAME_JPEG, FRAME_JSON, FrameParser, MAX_PAYLOAD, encodeFrame, encodeJson } from "./framing.ts";
 import { isPrivateIPv4, toIPv4 } from "./net.ts";
 import type { PairingSession } from "./pairing.ts";
+import type { Monitor } from "./platform/screen.ts";
+import { inactiveScreen, parseScreenRequest, screenErrorCode } from "./screen.ts";
+import type { ScreenRequest, ScreenSink } from "./screen.ts";
 
 export const HELLO_TIMEOUT_MS = 3000;
 /** Antes de autenticar no hay motivo para aceptar frames grandes. */
@@ -47,6 +50,20 @@ export interface MicFeed {
   subscribe(listener: (state: MicState) => void): () => void;
 }
 
+/**
+ * El espejo de pantalla (ScreenHub). Sin esto, todo `screen` responde
+ * `screen_disabled`.
+ */
+export interface ScreenFeed {
+  list(refresh: boolean): Promise<Monitor[]>;
+  /** Siempre responde con un sink.state(). */
+  subscribe(sink: ScreenSink, request: ScreenRequest): void;
+  /** Idempotente. Si era el último de ese monitor, mata la captura. */
+  unsubscribe(sink: ScreenSink): void;
+  /** Mata todas las capturas. Idempotente. */
+  stop(): void;
+}
+
 export interface DeckServerOptions {
   token: string;
   host: string;
@@ -67,6 +84,8 @@ export interface DeckServerOptions {
   obs?: ObsFeed;
   /** Estado del micrófono: se manda tras el welcome y en cada cambio. */
   mic?: MicFeed;
+  /** Espejo de pantalla. El servidor lo detiene al cerrarse. */
+  screen?: ScreenFeed;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -202,6 +221,18 @@ export function createDeckServer(options: DeckServerOptions): Server {
   const broadcast = (message: unknown): void => {
     for (const conn of authedConns) if (!conn.closing && !conn.gone()) conn.notify(message);
   };
+  if (options.screen) {
+    // "close" recién llega cuando se va el último cliente, y con un cliente
+    // colgado puede no llegar nunca. La captura se corta al PEDIR el cierre:
+    // así ningún ffmpeg sobrevive al servidor.
+    const screen = options.screen;
+    const close = server.close.bind(server);
+    server.close = (callback?: (err?: Error) => void) => {
+      screen.stop();
+      return close(callback);
+    };
+    server.on("close", () => screen.stop());
+  }
   if (options.mic) {
     server.on("close", options.mic.subscribe((state) => broadcast({ type: "micState", ...state })));
   }
@@ -320,8 +351,12 @@ export function createDeckServer(options: DeckServerOptions): Server {
       else unauthByIp.delete(ip);
     };
 
-    /** Todas las salidas de la conexión pasan por aquí. */
+    /**
+     * Todas las salidas de la conexión pasan por aquí (rechazo, desalojo,
+     * cosecha, cierre): se cortan los timers y se deja de mirar la pantalla.
+     */
     const stopTimers = (): void => {
+      options.screen?.unsubscribe(screenSink);
       gone.abort();
       clearTimeout(helloTimer);
       clearTimeout(idleTimer);
@@ -377,6 +412,25 @@ export function createDeckServer(options: DeckServerOptions): Server {
       setTimeout(() => socket.destroy(), REAP_FLUSH_MS).unref();
     };
 
+    /** Hay un JPEG de esta conexión que todavía no salió hacia el sistema. */
+    let frameInFlight = false;
+    /**
+     * Lo que recibe esta conexión del espejo. Control de flujo: como mucho un
+     * JPEG en espera por conexión. Mientras ese no salga (o haya cualquier otra
+     * cosa pendiente en el socket), los que llegan se descartan: un cliente
+     * lento ve menos fps, nunca imágenes viejas ni memoria que crece.
+     */
+    const screenSink: ScreenSink = {
+      frame(jpeg) {
+        if (closed || socket.destroyed || frameInFlight || socket.writableLength > 0) return;
+        frameInFlight = true;
+        socket.write(encodeFrame(FRAME_JPEG, jpeg), () => {
+          frameInFlight = false;
+        });
+      },
+      state: (state) => send({ type: "screenState", ...state }),
+    };
+
     const conn: Conn = {
       closing: false,
       lastFrameAt: 0,
@@ -401,8 +455,12 @@ export function createDeckServer(options: DeckServerOptions): Server {
       reject("idle_timeout", false);
     };
 
-    // El FIN llega antes que el "close": la multi se corta ya.
-    socket.on("end", () => gone.abort());
+    // El FIN llega antes que el "close": la multi se corta ya, y la pantalla
+    // también (nadie la está mirando).
+    socket.on("end", () => {
+      gone.abort();
+      options.screen?.unsubscribe(screenSink);
+    });
 
     socket.on("close", () => {
       closed = true;
@@ -498,6 +556,9 @@ export function createDeckServer(options: DeckServerOptions): Server {
         case "press":
           handlePress(msg.id, msg.scene);
           return;
+        case "screen":
+          handleScreen(msg);
+          return;
         default:
           send({ type: "error", error: "unknown_type" });
       }
@@ -530,6 +591,49 @@ export function createDeckServer(options: DeckServerOptions): Server {
       }
       log(`${ip}: emparejamiento correcto`);
       send({ type: "paired", token: options.token, host: options.host });
+    }
+
+    /**
+     * Espejo de pantalla. `list` responde `screenList`; `start` y `stop`
+     * responden `screenState`. Los JPEG solo van a quien mandó `start`.
+     */
+    function handleScreen(msg: Record<string, unknown>): void {
+      const screen = options.screen;
+      if (!screen) {
+        if (msg.action === "list") send({ type: "screenList", monitors: [], error: "screen_disabled" });
+        else send({ type: "screenState", ...inactiveScreen("screen_disabled") });
+        return;
+      }
+      switch (msg.action) {
+        case "list":
+          // Solo `refresh: true` vuelve a sondear; sin él sale la lista recordada.
+          screen.list(msg.refresh === true).then(
+            (monitors) => send({ type: "screenList", monitors }),
+            (err: unknown) => {
+              const error = screenErrorCode(err);
+              log(`${ip}: no se pudo listar los monitores (${error})`);
+              send({ type: "screenList", monitors: [], error });
+            },
+          );
+          return;
+        case "start": {
+          const request = parseScreenRequest(msg);
+          if (!request) {
+            send({ type: "screenState", ...inactiveScreen("bad_request") });
+            return;
+          }
+          // Una conexión que ya se está yendo no arranca nada.
+          if (conn.gone()) return;
+          screen.subscribe(screenSink, request);
+          return;
+        }
+        case "stop":
+          screen.unsubscribe(screenSink);
+          send({ type: "screenState", ...inactiveScreen() });
+          return;
+        default:
+          send({ type: "screenState", ...inactiveScreen("bad_request") });
+      }
     }
 
     function handlePress(rawId: unknown, rawScene: unknown): void {

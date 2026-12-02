@@ -76,6 +76,31 @@ struct ObsState: Equatable {
                                   scene: nil, scenes: [], muted: [:])
 }
 
+/// Un monitor del equipo que se puede espejar (mensaje screenList).
+struct ScreenMonitor: Equatable {
+    /// El índice que se manda en `screen start`.
+    let index: Int
+    let name: String
+    let width: Int
+    let height: Int
+}
+
+/// Estado del espejo de pantalla para esta conexión (mensaje screenState).
+struct ScreenState: Equatable {
+    var active: Bool
+    var monitor: Int?
+    /// Tamaño de la imagen que llega; 0 hasta el primer cuadro.
+    var width: Int
+    var height: Int
+    var fps: Int
+    /// Código de error del servidor (o local, como `offline`).
+    var error: String?
+
+    static func inactive(error: String? = nil) -> ScreenState {
+        return ScreenState(active: false, monitor: nil, width: 0, height: 0, fps: 0, error: error)
+    }
+}
+
 struct DeckProfile: Equatable {
     let id: String
     let name: String
@@ -91,6 +116,9 @@ enum ServerMessage: Equatable {
     case obsState(ObsState)
     /// Mute del micrófono del equipo; nil = no se sabe.
     case micState(muted: Bool?)
+    /// Monitores disponibles; `error` si no se pudieron listar.
+    case screenList(monitors: [ScreenMonitor], error: String?)
+    case screenState(ScreenState)
     case pong
     /// `detail` aclara algunos errores (p. ej. `pairing_off`).
     case error(String, detail: String?)
@@ -113,6 +141,10 @@ enum Messages {
     /// Mismos topes que el servidor para obsState.
     static let maxObsScenes = 100
     static let maxObsName = 256
+    /// Topes para lo que llega en screenList / screenState.
+    static let maxMonitors = 16
+    static let maxMonitorName = 64
+    static let maxScreenSide = 16_384
     /// Separa carpeta y escena en la clave de una escena. Los ids del servidor
     /// son [a-z0-9_-], así que nunca lo contienen.
     static let sceneSeparator: Character = "\u{1F}"
@@ -148,6 +180,18 @@ enum Messages {
 
     static let ping: [String: Any] = ["type": "ping"]
 
+    /// Pide el espejo de un monitor. fps y calidad los decide el servidor.
+    static func screenStart(monitor: Int) -> [String: Any] {
+        return ["type": "screen", "action": "start", "monitor": monitor]
+    }
+
+    static let screenStop: [String: Any] = ["type": "screen", "action": "stop"]
+
+    /// `refresh`: el servidor vuelve a sondear los monitores (tarda ~1 s por monitor).
+    static func screenList(refresh: Bool) -> [String: Any] {
+        return ["type": "screen", "action": "list", "refresh": refresh]
+    }
+
     static func decode(_ payload: Data) throws -> ServerMessage {
         let object = try JSONSerialization.jsonObject(with: payload, options: [])
         guard let dict = object as? [String: Any] else { throw MessageError.notObject }
@@ -175,6 +219,10 @@ enum Messages {
             return .obsState(obsState(in: dict))
         case "micState":
             return .micState(muted: strictBool(dict["muted"]))
+        case "screenList":
+            return .screenList(monitors: monitors(in: dict), error: dict["error"] as? String)
+        case "screenState":
+            return .screenState(screenState(in: dict))
         case "pong":
             return .pong
         case "error":
@@ -196,6 +244,40 @@ enum Messages {
         }
         if !list.isEmpty { return list }
         return [DeckProfile(id: "general", name: "General", buttons: buttons(dict["buttons"], depth: 0))]
+    }
+
+    /// Entero de JSON dentro de un rango; un Bool o un decimal no cuentan.
+    private static func int(_ value: Any?, in range: ClosedRange<Int>) -> Int? {
+        guard let number = value as? NSNumber, strictBool(value) == nil,
+              let exact = Int(exactly: number.doubleValue), range.contains(exact) else { return nil }
+        return exact
+    }
+
+    /// Monitores con índice repetido, fuera de rango o sin nombre se descartan.
+    private static func monitors(in dict: [String: Any]) -> [ScreenMonitor] {
+        var seen = Set<Int>()
+        var list: [ScreenMonitor] = []
+        for item in dict["monitors"] as? [Any] ?? [] {
+            guard list.count < maxMonitors,
+                  let m = item as? [String: Any],
+                  let index = int(m["index"], in: 0...(maxMonitors - 1)),
+                  let name = m["name"] as? String, !name.isEmpty,
+                  seen.insert(index).inserted else { continue }
+            list.append(ScreenMonitor(index: index, name: String(name.prefix(maxMonitorName)),
+                                      width: int(m["width"], in: 0...maxScreenSide) ?? 0,
+                                      height: int(m["height"], in: 0...maxScreenSide) ?? 0))
+        }
+        return list
+    }
+
+    /// Campos que faltan o vienen mal se toman como "apagado"; nunca falla.
+    private static func screenState(in dict: [String: Any]) -> ScreenState {
+        return ScreenState(active: strictBool(dict["active"]) ?? false,
+                           monitor: int(dict["monitor"], in: 0...(maxMonitors - 1)),
+                           width: int(dict["width"], in: 0...maxScreenSide) ?? 0,
+                           height: int(dict["height"], in: 0...maxScreenSide) ?? 0,
+                           fps: int(dict["fps"], in: 0...240) ?? 0,
+                           error: dict["error"] as? String)
     }
 
     /// Campos que faltan o vienen mal se toman como "apagado"; nunca falla.
@@ -253,6 +335,21 @@ enum Messages {
             }
             return DeckButton(id: id, label: label, color: b["color"] as? String ?? "", kind: kind, obs: obsBinding(b),
                               mic: strictBool(b["mic"]) ?? false)
+        }
+    }
+
+    /// Texto legible para los errores del espejo de pantalla.
+    static func screenErrorText(_ code: String?) -> String {
+        switch code {
+        case "screen_disabled": return "El espejo de pantalla está deshabilitado en el equipo"
+        case "screen_unsupported": return "Ese equipo todavía no permite espejar la pantalla"
+        case "ffmpeg_missing": return "Falta ffmpeg en el equipo"
+        case "capture_failed": return "La captura se detuvo en el equipo. Toca Iniciar para reintentar"
+        case "capture_stopped": return "El servidor se está cerrando"
+        case "no_monitor": return "Ese monitor ya no existe. Toca Actualizar monitores"
+        case "bad_request": return "Petición inválida"
+        case "offline": return "Sin conexión"
+        default: return "No se pudo espejar la pantalla"
         }
     }
 

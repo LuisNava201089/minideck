@@ -2,6 +2,8 @@ import UIKit
 
 /// Pantalla provisional: un label central y, abajo, la versión de la app y
 /// una línea de diagnóstico que se relee mientras la pestaña está visible.
+/// La app ya no la muestra (la pestaña Pantalla es ScreenViewController);
+/// queda para una pestaña futura que todavía no tenga contenido.
 final class PlaceholderViewController: UIViewController {
 
     private let text: String

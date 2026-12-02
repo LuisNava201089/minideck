@@ -30,12 +30,15 @@ final class MainTabBarController: UITabBarController, UITabBarControllerDelegate
         tabBar.tintColor = Theme.accent
         tabBar.unselectedItemTintColor = Theme.secondaryText
 
-        let botonera = DeckViewController(store: store, tokens: tokens)
+        // Una sola conexión para las dos pestañas: los botones y el espejo de
+        // pantalla viajan por el mismo socket (y ocupan un solo cupo del servidor).
+        let connection = DeckConnection.forApp(tokens: tokens)
+        let botonera = DeckViewController(store: store, tokens: tokens, connection: connection)
         botonera.tabBarItem = MainTabBarController.makeItem(title: "Botonera", tag: 0)
 
         let idle = idleTimer
         let launched = launchedAt
-        let pantalla = PlaceholderViewController(text: "Pantalla", diagnostics: {
+        let pantalla = ScreenViewController(connection: connection, diagnostics: {
             IdleDiagnostics.text(isDisabled: idle.currentValue, launchedAt: launched,
                                  revertCount: idle.revertCount, lastRevert: idle.lastRevert)
         })

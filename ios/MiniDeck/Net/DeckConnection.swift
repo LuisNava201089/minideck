@@ -49,6 +49,13 @@ extension DeckConnectionDelegate {
     func connection(_ connection: DeckConnection, didReceiveMicMuted muted: Bool?) {}
 }
 
+/// Lo que necesita la pestaña Pantalla. Se llama a través de `deliver` (hilo principal).
+protocol DeckScreenDelegate: AnyObject {
+    func connection(_ connection: DeckConnection, screenDidChange state: ConnectionState)
+    func connection(_ connection: DeckConnection, didReceive monitors: [ScreenMonitor], error: String?)
+    func connection(_ connection: DeckConnection, didReceive screen: ScreenState)
+}
+
 /// Conexión con el servidor y máquina de estados de reconexión.
 ///
 /// Todo el estado vive en `queue` (la misma cola donde corren los callbacks de
@@ -80,6 +87,8 @@ final class DeckConnection {
     let queue: DispatchQueue
     /// Se asigna y se lee en el hilo de `deliver` (main en la app).
     weak var delegate: DeckConnectionDelegate?
+    /// Igual que `delegate`: se asigna y se lee en el hilo de `deliver`.
+    weak var screenDelegate: DeckScreenDelegate?
 
     private let clock: Clock
     private let version: String
@@ -92,8 +101,14 @@ final class DeckConnection {
     private(set) var state: ConnectionState = .idle
     private var target: ConnectionTarget?
     private var transport: Transport?
-    private var parser = FrameParser()
+    private var parser = FrameParser(acceptsImages: true)
     private var generation = 0
+    /// Se pidió el espejo en esta conexión y no se detuvo. Al caerse la
+    /// conexión vuelve a false: tras reconectar no se reanuda solo.
+    private var screenWanted = false
+    /// Recibe cada JPEG en `queue` (no en el hilo principal): decodificar ahí
+    /// trabaría la UI. Solo se toca en `queue`.
+    private var screenFrameHandler: ((Data) -> Void)?
     private var attempt = 0
     private var manualOnce = false
     private var isForeground = true
@@ -133,6 +148,15 @@ final class DeckConnection {
         self.deliver = deliver ?? { DispatchQueue.main.async(execute: $0) }
     }
 
+    /// La conexión de la app: cola propia, versión del bundle y tokens del Keychain.
+    static func forApp(tokens: TokenStore) -> DeckConnection {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
+        return DeckConnection(
+            queue: DispatchQueue(label: "cl.cognito.minideck.connection"),
+            version: version,
+            tokenProvider: { [weak tokens] id in tokens?.token(for: id) })
+    }
+
     deinit {
         // Los bloques encolados capturan self débil: si llegamos acá no hay ninguno corriendo.
         transport?.onEvent = nil
@@ -165,6 +189,25 @@ final class DeckConnection {
 
     func enterBackground() {
         queue.async { [weak self] in self?.doEnterBackground() }
+    }
+
+    /// Quién recibe los JPEG del espejo. Se llama en la cola de la conexión.
+    func setScreenFrameHandler(_ handler: ((Data) -> Void)?) {
+        queue.async { [weak self] in self?.screenFrameHandler = handler }
+    }
+
+    /// Pide el espejo de `monitor` (o cambia de monitor si ya había uno).
+    func startScreen(monitor: Int) {
+        queue.async { [weak self] in self?.doStartScreen(monitor: monitor) }
+    }
+
+    /// Deja de recibir el espejo. Los cuadros que ya venían en camino se descartan.
+    func stopScreen() {
+        queue.async { [weak self] in self?.doStopScreen() }
+    }
+
+    func requestMonitors(refresh: Bool) {
+        queue.async { [weak self] in self?.doRequestMonitors(refresh: refresh) }
     }
 
     func enterForeground() {
@@ -272,7 +315,7 @@ final class DeckConnection {
 
     private func openTransport(_ target: ConnectionTarget, hello: Data, gen: Int) {
         pendingHello = hello
-        parser = FrameParser()
+        parser = FrameParser(acceptsImages: true)
         let newTransport = makeTransport(target.host, target.port, queue)
         transport = newTransport
         newTransport.onEvent = { [weak self] event in
@@ -294,6 +337,7 @@ final class DeckConnection {
         }
         transport = nil
         pendingHello = nil
+        screenWanted = false
         cancelTimers()
         failAllPresses("Conexión perdida")
     }
@@ -319,15 +363,20 @@ final class DeckConnection {
             parser.push(data)
             // Un chunk puede traer varios frames; si uno cierra la conexión, el resto se ignora.
             while gen == generation {
-                let payload: Data?
+                let next: Frame?
                 do {
-                    payload = try parser.next()
+                    next = try parser.nextFrame()
                 } catch {
                     fail(gen: gen, reason: "El servidor mandó datos inválidos")
                     return
                 }
-                guard let frame = payload else { return }
-                guard let message = try? Messages.decode(frame) else { continue }
+                guard let frame = next else { return }
+                if frame.type == FrameCodec.imageType {
+                    // Solo si se pidió y sigue pedido: tras un stop pueden llegar rezagados.
+                    if screenWanted, case .connected = state { screenFrameHandler?(frame.payload) }
+                    continue
+                }
+                guard let message = try? Messages.decode(frame.payload) else { continue }
                 handleMessage(message, gen: gen)
             }
         case .closed(let reason):
@@ -369,6 +418,19 @@ final class DeckConnection {
                 guard let self = self else { return }
                 self.delegate?.connection(self, didReceiveMicMuted: muted)
             }
+        case .screenList(let monitors, let error):
+            guard case .connected = state else { return }
+            deliver { [weak self] in
+                guard let self = self else { return }
+                self.screenDelegate?.connection(self, didReceive: monitors, error: error)
+            }
+        case .screenState(let screen):
+            guard case .connected = state else { return }
+            // Con error, el servidor cortó el espejo (ffmpeg murió, se está
+            // cerrando…). Sin error es la respuesta a un stop propio, que puede
+            // llegar después de un start nuevo: ese no apaga nada.
+            if !screen.active, screen.error != nil { screenWanted = false }
+            deliverScreen(screen)
         case .pong:
             pongTimer?.cancel(); pongTimer = nil
         case .error(let code, _):
@@ -413,6 +475,46 @@ final class DeckConnection {
         retryTimer = clock.schedule(after: TimeInterval(delay)) { [weak self] in
             guard let self = self, self.generation == retryGen else { return }
             self.startAttempt()
+        }
+    }
+
+    // MARK: - Espejo de pantalla
+
+    private func sendIfConnected(_ json: [String: Any]) -> Bool {
+        guard case .connected = state, let transport = transport,
+              let frame = try? FrameCodec.encode(json: json) else { return false }
+        transport.send(frame)
+        return true
+    }
+
+    private func doStartScreen(monitor: Int) {
+        guard sendIfConnected(Messages.screenStart(monitor: monitor)) else {
+            screenWanted = false
+            deliverScreen(.inactive(error: "offline"))
+            return
+        }
+        screenWanted = true
+    }
+
+    private func doStopScreen() {
+        screenWanted = false
+        _ = sendIfConnected(Messages.screenStop)
+    }
+
+    private func doRequestMonitors(refresh: Bool) {
+        guard sendIfConnected(Messages.screenList(refresh: refresh)) else {
+            deliver { [weak self] in
+                guard let self = self else { return }
+                self.screenDelegate?.connection(self, didReceive: [], error: "offline")
+            }
+            return
+        }
+    }
+
+    private func deliverScreen(_ screen: ScreenState) {
+        deliver { [weak self] in
+            guard let self = self else { return }
+            self.screenDelegate?.connection(self, didReceive: screen)
         }
     }
 
@@ -515,6 +617,7 @@ final class DeckConnection {
         deliver { [weak self] in
             guard let self = self else { return }
             self.delegate?.connection(self, didChange: newState)
+            self.screenDelegate?.connection(self, screenDidChange: newState)
         }
     }
 

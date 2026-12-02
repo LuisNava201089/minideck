@@ -1,6 +1,8 @@
 // Framing del protocolo: [1 byte tipo][4 bytes largo big-endian][payload].
 
 export const FRAME_JSON = 0x01;
+/** Una imagen JPEG completa (espejo de pantalla). Solo viaja del servidor al cliente. */
+export const FRAME_JPEG = 0x02;
 export const HEADER_SIZE = 5;
 export const MAX_PAYLOAD = 1024 * 1024; // 1 MB
 
@@ -51,9 +53,15 @@ export class FrameParser {
   private pending: Buffer = Buffer.alloc(0);
   private maxPayload: number;
   private failure: FrameError | null = null;
+  private readonly types: readonly number[];
 
-  constructor(maxPayload: number = MAX_PAYLOAD) {
+  /**
+   * `types`: tipos de frame que se aceptan. Por defecto solo JSON: el servidor
+   * nunca recibe imágenes. Un cliente que pide el espejo suma FRAME_JPEG.
+   */
+  constructor(maxPayload: number = MAX_PAYLOAD, types: readonly number[] = [FRAME_JSON]) {
     this.maxPayload = maxPayload;
+    this.types = types;
   }
 
   setMaxPayload(maxPayload: number): void {
@@ -75,7 +83,7 @@ export class FrameParser {
     if (this.pending.length === 0) return null;
 
     const type = this.pending.readUInt8(0);
-    if (type !== FRAME_JSON) {
+    if (!this.types.includes(type)) {
       throw this.fail("bad_type", "tipo de frame desconocido");
     }
     if (this.pending.length < HEADER_SIZE) return null;

@@ -13,6 +13,7 @@ import { PAIR_CODE_TTL_MS, PAIR_MAX_FAILURES, PairingSession } from "./pairing.t
 import type { PairEnd } from "./pairing.ts";
 import { currentPlatform } from "./platform/index.ts";
 import type { Platform } from "./platform/index.ts";
+import { ScreenHub } from "./screen.ts";
 import { createDeckServer } from "./server.ts";
 
 function lanAddresses(): string[] {
@@ -171,6 +172,16 @@ export function start(options: StartOptions): Server {
       })
     : undefined;
 
+  // Espejo de pantalla: no lanza nada hasta que un cliente lo pide.
+  const screen = config.allowScreen
+    ? new ScreenHub({
+        backend: options.platform.createScreen({ ffmpegPath: config.screen.ffmpegPath }),
+        fps: config.screen.fps,
+        quality: config.screen.quality,
+        log: (line) => print(`[${new Date().toISOString()}] ${line}`),
+      })
+    : undefined;
+
   const keyboard = options.platform.createKeyboard();
   const server = createDeckServer({
     token: config.token,
@@ -182,7 +193,16 @@ export function start(options: StartOptions): Server {
     pairing,
     obs,
     mic,
+    screen,
   });
+  if (screen) {
+    // El servidor ya corta la captura al cerrarse. Esto cubre las salidas que
+    // no pasan por server.close(): process.exit() y un error fatal. "exit" es
+    // síncrono y matar un proceso también, así que ffmpeg nunca queda huérfano.
+    const killCaptures = (): void => screen.stop();
+    process.on("exit", killCaptures);
+    server.on("close", () => process.off("exit", killCaptures));
+  }
   if (mic) server.on("close", () => mic.stop());
   if (obs) {
     server.on("close", () => void obs.stop());
@@ -229,7 +249,8 @@ export function start(options: StartOptions): Server {
     print(`Direcciones en la LAN: ${addresses.length > 0 ? addresses.join(", ") : "ninguna"}`);
     print(
       `Perfiles: ${loaded.profiles.length}. Botones: ${loaded.profiles.flatMap((p) => pressableButtons(p.buttons)).length}. ` +
-        `Acciones shell: ${config.allowShell ? "HABILITADAS" : "deshabilitadas"}.`,
+        `Acciones shell: ${config.allowShell ? "HABILITADAS" : "deshabilitadas"}. ` +
+        `Espejo de pantalla: ${config.allowScreen ? "habilitado" : "deshabilitado"}.`,
     );
     showNewCode();
     // Recién con el puerto abierto: si el arranque falla no queda un auxiliar.
@@ -239,21 +260,32 @@ export function start(options: StartOptions): Server {
   return server;
 }
 
+/**
+ * Arranca y engancha las señales del proceso: doble Ctrl+C, SIGTERM y el
+ * cierre de la consola (SIGHUP). Todas cierran el servidor antes de salir.
+ */
+export function run(options: StartOptions): Server {
+  const server = start(options);
+  const print = options.print ?? ((line: string) => console.log(line));
+  const stop = (): void => {
+    server.close();
+    process.exit(0);
+  };
+  process.on("SIGINT", createInterruptHandler({ print, stop }));
+  process.on("SIGTERM", stop);
+  process.on("SIGHUP", stop);
+  return server;
+}
+
 // Solo cuando se ejecuta directo (npm start / npm run pair); al importarlo no arranca nada.
 if (import.meta.main) {
   try {
-    const server = start({
+    run({
       dir: resolve(import.meta.dirname, ".."),
       platform: currentPlatform(),
       pair: process.argv.includes("--pair"),
       stdin: process.stdin,
     });
-    const stop = (): void => {
-      server.close();
-      process.exit(0);
-    };
-    process.on("SIGINT", createInterruptHandler({ print: (line) => console.log(line), stop }));
-    process.on("SIGTERM", stop);
   } catch (err) {
     console.error(`No se pudo arrancar: ${(err as Error).message}`);
     process.exit(1);

@@ -2,7 +2,7 @@
 
 App para iPad mini 2 (iOS 12.5.7) que funcionará como botonera y espejo de pantalla de un PC/Mac por red local.
 
-Estado actual: la pestaña **Botonera** se conecta al servidor y muestra sus botones; la pestaña **Pantalla** sigue siendo un placeholder. El servidor autentica clientes y ejecuta botones.
+Estado actual: la pestaña **Botonera** se conecta al servidor y muestra sus botones; la pestaña **Pantalla** muestra un espejo (solo ver) de un monitor del PC. El servidor autentica clientes, ejecuta botones y captura la pantalla con ffmpeg.
 
 ## Botonera (app iOS)
 
@@ -14,6 +14,17 @@ Estado actual: la pestaña **Botonera** se conecta al servidor y muestra sus bot
 - **Botones**: verde si el servidor respondió `ok`, rojo si no (el motivo aparece arriba). Sin conexión, el toque falla al instante y **no** se encola.
 - **Pantalla y brillo**: con la app activa la pantalla no se apaga sola. El botón **Brillo** alterna normal → bajo → mínimo; al salir de la pestaña o de la app se restaura, salvo que lo hayas cambiado a mano mientras tanto.
 - **Reinstalar**: borrar la app borra la lista de equipos; en el siguiente arranque se borran los tokens huérfanos del Keychain. Re-firmar con Sideloadly con el mismo Apple ID conserva ambos; con otro Apple ID o con otro bundle id se pierden y hay que volver a cargar los equipos.
+
+## Pantalla (app iOS)
+
+Espejo de un monitor del PC, solo para ver. Usa la misma conexión que la Botonera, así que primero tiene que estar conectada. El PC necesita ffmpeg (ver [server/README.md](server/README.md#espejo-de-pantalla)); por ahora solo Windows.
+
+- **Iniciar** pide la imagen; **Pausar** deja de recibir y conserva la última; **Detener** además la borra.
+- **Selector de monitor**: aparece si el PC tiene más de uno. Cambiarlo con el espejo andando cambia de monitor sin detener.
+- **Actualizar monitores**: el PC vuelve a buscar sus monitores (después de conectar uno o instalar uno virtual).
+- Arriba a la derecha, los **cuadros por segundo** que el iPad está mostrando de verdad.
+- Al salir de la pestaña o de la app el espejo se detiene; al volver hay que tocar **Iniciar**. Tras una reconexión tampoco se reanuda solo.
+- Abajo, en chico, la versión de la app y el diagnóstico de "pantalla siempre activa".
 
 ## Estructura
 

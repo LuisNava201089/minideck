@@ -1,6 +1,6 @@
 # server
 
-Servidor de MiniDeck. Corre en el PC o Mac, autentica a la app del iPad por TCP en la red local y ejecuta los botones que ella presiona. Todavía no captura pantalla.
+Servidor de MiniDeck. Corre en el PC o Mac, autentica a la app del iPad por TCP en la red local y ejecuta los botones que ella presiona. También le manda un espejo de la pantalla (solo ver), ver [Espejo de pantalla](#espejo-de-pantalla).
 
 Probado en Windows 11 con Node 26. El código contempla macOS, pero ahí aún no se ha probado.
 
@@ -30,6 +30,8 @@ Los dos archivos están ignorados por git. No los subas ni pegues su contenido e
 | `port` | `47800` | Puerto TCP donde escucha. |
 | `token` | (generado) | Secreto que debe mandar el cliente. |
 | `allowShell` | `false` | Solo con `true` (booleano) se permiten botones de tipo `shell`. |
+| `allowScreen` | `true` | Con `false` nadie puede pedir el espejo de pantalla. Debe ser `true` o `false`; otro valor es un error al arrancar. |
+| `screen` | `{ "fps": 15, "quality": 80, "ffmpegPath": "ffmpeg" }` | Ajustes del espejo: `fps` (1 a 30), `quality` del JPEG (1 a 100) y el ejecutable de ffmpeg (un nombre del PATH o una ruta). Todos opcionales. |
 
 Si el puerto está ocupado, el servidor lo dice y termina; cambia `port` o cierra el otro programa.
 
@@ -167,6 +169,33 @@ Acción `mic` con `op` `toggle`, `mute` o `unmute`, también como paso de una mu
 - Una app que use otro micrófono elegido a mano no queda silenciada. Al cerrar el servidor el micrófono queda como esté.
 - Errores del botón: `no_mic`, `mic_failed`, `mic_timeout`, `mic_unsupported`.
 
+## Espejo de pantalla
+
+La pestaña **Pantalla** del iPad muestra un monitor del PC. Es solo para ver: no manda toques ni teclas.
+
+**Requisito: [ffmpeg](https://ffmpeg.org/) en el PATH** (o su ruta en `screen.ffmpegPath`), con el filtro `ddagrab` (ffmpeg 6 o superior). El servidor no lo instala. Sin ffmpeg el iPad muestra "Falta ffmpeg en el equipo" y todo lo demás sigue funcionando.
+
+- **Solo Windows por ahora.** En macOS el servidor responde `screen_unsupported`.
+- La imagen se achica hasta caber en 1024x768 sin deformarse (un monitor 16:9 llega como 1024x576) y viaja como JPEG, a 15 cuadros por segundo salvo que cambies `screen.fps`.
+- **Un solo ffmpeg por monitor**, aunque lo miren varios iPads. Arranca con el primero que lo pide y se cierra cuando el último deja de mirar o se desconecta. Al cerrar el servidor (doble Ctrl+C, error fatal, cerrar la consola) se matan todas las capturas.
+- **Monitores:** ffmpeg no sabe listarlos, así que el servidor prueba las salidas 0, 1, 2… hasta la primera que falla (unos 0,3 s por monitor) y recuerda el resultado. Se llaman "Pantalla 1", "Pantalla 2"… El botón **Actualizar monitores** del iPad vuelve a probar; úsalo después de conectar un monitor o instalar uno virtual.
+- **Cliente lento:** el servidor nunca junta imágenes para un cliente. Si la anterior todavía no salió, la nueva se descarta para ese cliente: ve menos cuadros por segundo, nunca imágenes atrasadas.
+- `fps` y `quality` los fija quien arranca la captura de un monitor; el que se suma después recibe los mismos.
+
+Límites conocidos:
+
+- `ddagrab` solo ve los monitores de la **primera tarjeta gráfica**. En un equipo con dos, los conectados a la otra no aparecen.
+- La captura **se corta sola** con el aviso de UAC, la pantalla de bloqueo, un cambio de resolución o un juego en pantalla completa exclusiva. El iPad avisa y hay que tocar **Iniciar** otra vez; el servidor no la relanza.
+- El contenido protegido (DRM) sale en negro.
+- **La imagen viaja sin cifrar por la LAN**, igual que el token: cualquiera que tenga el token puede ver la pantalla. Si no lo quieres, pon `"allowScreen": false`.
+
+Para medir en tu equipo cuántos cuadros entrega la captura (sin servidor ni iPad, y sin guardar ninguna imagen):
+
+```
+node tools/screen-fps.ts                          # monitor 0, 5 segundos
+node tools/screen-fps.ts --monitor 1 --seconds 10
+```
+
 ## Emparejar el iPad (`npm run pair`)
 
 ```
@@ -210,7 +239,7 @@ Opciones: `--host <ip>` (default `127.0.0.1`) y `--port <n>` (default: el de `co
 
 ## Protocolo
 
-TCP. Cada mensaje es un frame: `[1 byte tipo][4 bytes largo, big-endian][payload]`. El único tipo es `0x01` (JSON en UTF-8). Un frame de más de 1 MB, o de tipo desconocido, corta la conexión.
+TCP. Cada mensaje es un frame: `[1 byte tipo][4 bytes largo, big-endian][payload]`. Hay dos tipos: `0x01` (JSON en UTF-8) y `0x02` (una imagen JPEG completa del espejo de pantalla, solo del servidor al cliente). Un frame de más de 1 MB, de tipo desconocido, o un `0x02` mandado por el cliente, corta la conexión.
 
 | Cliente envía | Servidor responde |
 |---|---|
@@ -219,6 +248,9 @@ TCP. Cada mensaje es un frame: `[1 byte tipo][4 bytes largo, big-endian][payload
 | `{"type":"press","id":"<multi>"}` | varios `{"type":"progress","id":"…","step":2,"total":3,"waitMs":0}` y al final el `result`; si falla, con `step` y `total` |
 | `{"type":"press","id":"<carpeta obs-scenes>","scene":"Juego"}` | `{"type":"result","id":"…","scene":"Juego","ok":true}` (o con `error`) |
 | `{"type":"ping"}` | `{"type":"pong"}` |
+| `{"type":"screen","action":"list","refresh":false}` | `{"type":"screenList","monitors":[{"index":0,"name":"Pantalla 1","width":2560,"height":1440}]}`; si falla, `monitors` vacío y `error` |
+| `{"type":"screen","action":"start","monitor":0,"fps":15,"quality":80}` | `{"type":"screenState","active":true,"monitor":0,"width":1024,"height":576,"fps":15,"quality":80}` y después frames `0x02`; si falla, `active:false` y `error` |
+| `{"type":"screen","action":"stop"}` | `{"type":"screenState","active":false,"monitor":null,"width":0,"height":0,"fps":0,"quality":0}` |
 | `{"type":"pair","code":"123456","client":"…","version":"0.3.0"}` (antes de autenticar) | `{"type":"paired","token":"…","host":"…"}`, o `{"type":"error","error":"auth_failed"}` y cierre; fuera del modo emparejamiento (o código vencido/usado/anulado), `{"type":"error","error":"auth_failed","detail":"pairing_off"}` y cierre |
 
 - **`pair`**: solo antes de autenticar y uno por conexión (un segundo `pair` es `auth_failed`). Tras `paired` la conexión sigue **sin autenticar** (mismo tope de 4 KB, mismo plazo de 3 s desde que se abrió) y el cliente manda `hello` ahí mismo o en una conexión nueva. Todo `auth_failed` de `pair`, incluido `pairing_off`, cuenta como fallo para el bloqueo por IP. El código se evalúa de forma síncrona: con dos clientes y el mismo código gana uno solo, y no puede vencer entre la evaluación y la respuesta.
@@ -244,18 +276,26 @@ TCP. Cada mensaje es un frame: `[1 byte tipo][4 bytes largo, big-endian][payload
 - `press` con `scene`: el `id` debe ser una carpeta `obs-scenes` y `scene`, un string de 1 a 256 caracteres. Si no, responde `bad_request`. El nombre se compara con la lista vigente de OBS.
 - `buttons` en el `welcome` es para builds antiguos: los del primer perfil, sin carpetas.
 - `progress` se manda antes de cada acción y de cada espera; `waitMs` dice cuánto va a durar la espera para que el cliente extienda su plazo.
+- **`screen`** (solo autenticados; los JPEG van únicamente a la conexión que mandó `start`):
+  - `start`: `monitor` (entero de 0 a 15, por defecto 0), `fps` y `quality` son opcionales. `fps` se acota a 1–30 y `quality` a 1–100; con otro tipo de dato responde `bad_request`. Pedir de nuevo el mismo monitor no relanza nada; pedir otro cambia en caliente (baja del anterior y sube al nuevo, sin `stop`).
+  - El primer `screenState` puede traer `width` y `height` en 0; llega otro con el tamaño real junto al primer cuadro.
+  - `list` con `refresh: true` vuelve a sondear los monitores; sin él responde la lista recordada. Nunca hay dos sondeos a la vez.
+  - Si la captura muere, sus clientes reciben `screenState` con `active:false` y `error`. Errores: `screen_disabled` (`allowScreen` en `false`), `screen_unsupported`, `ffmpeg_missing`, `capture_failed`, `no_monitor`, `capture_stopped` (el servidor se está cerrando) y `bad_request`.
+  - Control de flujo: como mucho un JPEG en espera por conexión. Un JPEG de más de 1 MB no se manda.
+  - El cliente sigue mandando `ping` cada 10 s aunque esté recibiendo imágenes.
 - Errores de `press`: `unknown_button`, `bad_request`, `shell_disabled`, `bad_action`, `action_failed`, `not_found`, `admin_unsupported`, `busy`, `cancelled` y los de [OBS](#botones-de-obs).
 
 ## Pruebas
 
 ```
-npm test            # vitest: framing, autenticación, acciones, plataforma, arranque, OBS (con un OBS falso)
+npm test            # vitest: framing, autenticación, acciones, plataforma, arranque, OBS (con un OBS falso), espejo (con un ffmpeg falso)
 npm run test:ataque # ataques y carga con sockets reales (test/ataque/): tardan minutos
 npm run typecheck   # tsc --noEmit
 npm run mutants     # Stryker sobre src/framing.ts, src/auth.ts, src/server.ts y src/pairing.ts
 ```
 
 - `npm test` deja afuera `test/ataque/` y debe pasar entero en una corrida. Los ataques de `ataque-fin` y la carga mixta sobre los cupos van en `npm run test:ataque`: córrelo cuando toques `server.ts` o los cupos.
+- Ninguna prueba usa el ffmpeg real ni captura la pantalla: `test/fixtures/fake-ffmpeg.ts` hace de ffmpeg (cuadros falsos, basura, un cuadro gigante, o se muere). `test/screen-salidas.test.ts` comprueba que ninguna salida (de un cliente o del servidor) deja una captura viva.
 - Ninguna prueba toca el OBS real. Usan un OBS falso (`test/fake-obs.ts`) en un puerto efímero, y `test/setup/puerto-real.ts` hace fallar cualquier prueba que intente conectar al puerto 4455.
 
 ## Dependencias

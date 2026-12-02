@@ -35,15 +35,13 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
     let folderLabel = UILabel()
     let folderBar = UIStackView()
 
-    init(store: DeviceStore, tokens: TokenStore, brightness: BrightnessController = BrightnessController(screen: UIScreen.main)) {
+    /// `connection`: la que comparte con la pestaña Pantalla. Sin ella crea una propia.
+    init(store: DeviceStore, tokens: TokenStore, brightness: BrightnessController = BrightnessController(screen: UIScreen.main),
+         connection: DeckConnection? = nil) {
         self.store = store
         self.tokens = tokens
         self.brightness = brightness
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
-        self.connection = DeckConnection(
-            queue: DispatchQueue(label: "cl.cognito.minideck.connection"),
-            version: version,
-            tokenProvider: { [weak tokens] id in tokens?.token(for: id) })
+        self.connection = connection ?? DeckConnection.forApp(tokens: tokens)
         super.init(nibName: nil, bundle: nil)
         connection.delegate = self
     }
