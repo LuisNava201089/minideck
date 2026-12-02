@@ -5,6 +5,7 @@ import { ActionError } from "./actions.ts";
 import type { RunContext } from "./actions.ts";
 import { isObsName, legacyButtons, pressableButtons, sceneFolders, toPublicProfile } from "./buttons.ts";
 import type { Action, Button, Profile } from "./buttons.ts";
+import type { MicState } from "./mic.ts";
 import type { ObsState } from "./obs.ts";
 import { FRAME_JSON, FrameParser, MAX_PAYLOAD, encodeJson } from "./framing.ts";
 import { isPrivateIPv4, toIPv4 } from "./net.ts";
@@ -39,6 +40,13 @@ export interface ObsFeed {
   subscribe(listener: (state: ObsState) => void): () => void;
 }
 
+/** De dónde sale el estado del micrófono (MicMonitor). Sin esto no se manda micState. */
+export interface MicFeed {
+  current(): MicState;
+  /** Devuelve cómo desuscribirse. */
+  subscribe(listener: (state: MicState) => void): () => void;
+}
+
 export interface DeckServerOptions {
   token: string;
   host: string;
@@ -57,6 +65,8 @@ export interface DeckServerOptions {
   remoteAddressOf?: (socket: Socket) => string | undefined;
   /** Estado de OBS: se manda tras el welcome y en cada cambio. */
   obs?: ObsFeed;
+  /** Estado del micrófono: se manda tras el welcome y en cada cambio. */
+  mic?: MicFeed;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -170,8 +180,8 @@ export function createDeckServer(options: DeckServerOptions): Server {
   const publicProfiles = profiles.map(toPublicProfile);
   /** Carpetas obs-scenes: se presionan con { press, id, scene }. */
   const sceneFolderIds = new Set(profiles.flatMap((profile) => sceneFolders(profile.buttons)).map((f) => f.id));
-  /** Acciones de OBS fuera de la cola de la conexión: un OBS lento no frena los atajos. */
-  const isObsAction = (action: Action): boolean => action.type === "obs";
+  /** OBS y micrófono van fuera de la cola de la conexión: si tardan, no frenan los atajos. */
+  const isOffQueue = (action: Action): boolean => action.type === "obs" || action.type === "mic";
   /** Solo una multi a la vez en todo el servidor: dos mezclarían sus teclas. */
   let multiRunning = false;
   /** Cuántas conexiones sin autenticar tiene abiertas cada IP. */
@@ -188,12 +198,18 @@ export function createDeckServer(options: DeckServerOptions): Server {
   // devolver el control; si Node cortara en 16, descartaría a la nueva en
   // silencio y el desalojo nunca llegaría a correr.
   server.maxConnections = MAX_CONNECTIONS + 1;
+  /** A todas las autenticadas vivas. */
+  const broadcast = (message: unknown): void => {
+    for (const conn of authedConns) if (!conn.closing && !conn.gone()) conn.notify(message);
+  };
+  if (options.mic) {
+    server.on("close", options.mic.subscribe((state) => broadcast({ type: "micState", ...state })));
+  }
   if (options.obs) {
     // Cada cambio va a todas las autenticadas. Una que se esté reconectando
     // recibe el estado completo tras su welcome: nunca se pierde un cambio.
     const unsubscribe = options.obs.subscribe((state) => {
-      const message = { type: "obsState", ...state };
-      for (const conn of authedConns) if (!conn.closing && !conn.gone()) conn.notify(message);
+      broadcast({ type: "obsState", ...state });
     });
     server.on("close", unsubscribe);
   }
@@ -462,6 +478,7 @@ export function createDeckServer(options: DeckServerOptions): Server {
         log(`${ip}: cliente autenticado`);
         send({ type: "welcome", host: options.host, buttons: publicButtons, profiles: publicProfiles });
         if (options.obs) send({ type: "obsState", ...options.obs.current() });
+        if (options.mic) send({ type: "micState", ...options.mic.current() });
         return;
       }
 
@@ -531,7 +548,7 @@ export function createDeckServer(options: DeckServerOptions): Server {
         send({ type: "result", id, ok: false, error: "unknown_button" });
         return;
       }
-      if (isObsAction(button.action)) {
+      if (isOffQueue(button.action)) {
         void execute(button.id, button.action, {});
         return;
       }

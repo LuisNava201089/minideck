@@ -1,4 +1,5 @@
 import type { Platform } from "./index.ts";
+import { unsupportedMic } from "./mic.ts";
 import { writeOwnerOnlyFile } from "./posix.ts";
 import { createRobotKeyboard } from "./robot.ts";
 import type { RobotLoader } from "./robot.ts";
@@ -16,6 +17,7 @@ export function createLinuxPlatform(deps: LinuxDeps = {}): Platform {
     },
     localPath: (target) => (target.startsWith("/") ? target : null),
     createKeyboard: () => createRobotKeyboard(deps.loadRobot),
+    createMic: () => unsupportedMic("Linux"),
     writePrivateFile(file, data) {
       writeOwnerOnlyFile(file, data);
     },

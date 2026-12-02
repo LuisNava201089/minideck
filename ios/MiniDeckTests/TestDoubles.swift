@@ -142,6 +142,12 @@ final class Recorder: DeckConnectionDelegate {
         presses.append((id, outcome))
     }
 
+    var micStates: [Bool?] = []
+
+    func connection(_ connection: DeckConnection, didReceiveMicMuted muted: Bool?) {
+        micStates.append(muted)
+    }
+
     var obsStates: [ObsState] = []
 
     func connection(_ connection: DeckConnection, didReceive obs: ObsState) {

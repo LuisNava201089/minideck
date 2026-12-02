@@ -14,6 +14,8 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
     private var buttons: [DeckButton] { return navigator.visible }
     /// Último obsState del servidor; nil sin conexión o si el servidor no manda.
     private(set) var obsState: ObsState?
+    /// Último micState; nil sin conexión o si no se sabe.
+    private(set) var micMuted: Bool?
     private var serverConnected = false
     private var observers: [NSObjectProtocol] = []
 
@@ -301,6 +303,7 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         updateObsLabel()
         for case let cell as ButtonCell in collectionView.visibleCells {
             cell.updateObs(liveObs)
+            cell.updateMic(muted: micMuted)
         }
     }
 
@@ -376,6 +379,7 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
             // Sin conexión no se sabe nada de OBS: ningún botón muestra estado viejo.
             serverConnected = false
             obsState = nil
+            micMuted = nil
         }
         applyObs()
     }
@@ -386,6 +390,11 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         if navigator.updateScenes(obs.scenes) {
             refreshDeck()
         }
+        applyObs()
+    }
+
+    func connection(_ connection: DeckConnection, didReceiveMicMuted muted: Bool?) {
+        micMuted = muted
         applyObs()
     }
 
@@ -429,7 +438,7 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: ButtonCell.reuseID, for: indexPath)
         if let buttonCell = cell as? ButtonCell {
             let button = buttons[indexPath.item]
-            buttonCell.configure(with: button, progress: runningMultis[button.id], obs: liveObs)
+            buttonCell.configure(with: button, progress: runningMultis[button.id], obs: liveObs, micMuted: micMuted)
         }
         return cell
     }

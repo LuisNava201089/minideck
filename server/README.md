@@ -154,6 +154,19 @@ MiniDeck puede manejar OBS Studio por **obs-websocket v5** (viene con OBS 28 o s
 - Las acciones de OBS no hacen esperar a los demás botones: un OBS colgado no frena los atajos. Cada pedido tiene un plazo de 5 s (`obs_timeout`).
 - Errores: `obs_off` (sin `obs.local.json`), `obs_disconnected` (OBS cerrado o se cayó durante la acción), `obs_timeout`, `busy`, `scene_not_found` (escena renombrada o borrada), `input_not_found`, `not_recording`, `obs_failed` (OBS rechazó el pedido).
 
+## Micrófono del equipo
+
+Acción `mic` con `op` `toggle`, `mute` o `unmute`, también como paso de una multi:
+
+```json
+{ "id": "mic-pc", "label": "Mic PC", "color": "#475569", "action": { "type": "mic", "op": "toggle" } }
+```
+
+- **Windows:** silencia el dispositivo de captura por defecto y, si es otro, también el de comunicaciones (Discord, Teams). El estado se lee del dispositivo por defecto, cada 2 s. Usa un `powershell.exe` auxiliar (`-EncodedCommand` y `Add-Type`) que vive mientras vive el servidor; solo se abre si hay botones `mic`. Si un antivirus o una política lo bloquea, el botón da error y el servidor sigue.
+- **macOS y Linux:** no implementado (`mic_unsupported`).
+- Una app que use otro micrófono elegido a mano no queda silenciada. Al cerrar el servidor el micrófono queda como esté.
+- Errores del botón: `no_mic`, `mic_failed`, `mic_timeout`, `mic_unsupported`.
+
 ## Emparejar el iPad (`npm run pair`)
 
 ```
@@ -226,6 +239,7 @@ TCP. Cada mensaje es un frame: `[1 byte tipo][4 bytes largo, big-endian][payload
 - Mientras dura el bloqueo se corta todo lo que venga de esa IP sin responder, **también con el token correcto** y también en conexiones abiertas antes del bloqueo. Ojo: si otro equipo comparte la IP del iPad (por ejemplo detrás del mismo router NAT), sus fallos también lo bloquean.
 - El cliente recibe `id`, `label` y `color` de cada botón; las carpetas suman `type: "folder"` y `buttons`, y las multi `type: "multi"` y `steps` (cuántas acciones). Nunca la acción.
 - Botones de OBS: además llevan `obs` (`stream`, `record`, `pause`, `scene` o `mute`), y `scene` o `input` cuando corresponde, para que el cliente pinte su estado. Las carpetas `obs-scenes` llegan como `type: "folder"` con `source: "obs-scenes"` y `buttons` vacío.
+- **`micState`** (solo si algún botón usa `mic`): `{"type":"micState","muted":true|false|null}`. Se manda tras el `welcome` y en cada cambio; `null` = no se sabe (todavía sin leer, sin micrófono o falló la lectura). Los botones de micrófono llevan `"mic": true`.
 - **`obsState`** (solo si existe `obs.local.json`): `{"type":"obsState","connected":…,"streaming":…,"recording":…,"paused":…,"scene":"…"|null,"scenes":[…],"muted":{"@mic1":true}}`. Se manda justo después del `welcome` y en cada cambio. `scenes` va en el orden de OBS (la de arriba primero), con un máximo de 100. Las claves de `muted` son los `input` de los botones. Un cliente que reconecta recibe el estado al día tras su `welcome`. Los clientes deben ignorar tipos de mensaje y campos que no conocen.
 - `press` con `scene`: el `id` debe ser una carpeta `obs-scenes` y `scene`, un string de 1 a 256 caracteres. Si no, responde `bad_request`. El nombre se compara con la lista vigente de OBS.
 - `buttons` en el `welcome` es para builds antiguos: los del primer perfil, sin carpetas.

@@ -2,9 +2,10 @@ import type { AddressInfo, Server } from "node:net";
 import { hostname, networkInterfaces } from "node:os";
 import { resolve } from "node:path";
 import { runAction } from "./actions.ts";
-import { BUTTONS_FILE, loadButtons, obsInputs, pressableButtons, usesObs } from "./buttons.ts";
+import { BUTTONS_FILE, loadButtons, obsInputs, pressableButtons, usesMic, usesObs } from "./buttons.ts";
 import { CONFIG_FILE, loadOrCreateConfig } from "./config.ts";
 import { createInterface } from "node:readline";
+import { MicMonitor } from "./mic.ts";
 import { isPrivateIPv4 } from "./net.ts";
 import { OBS_FILE, ObsBridge, loadObsConfig } from "./obs.ts";
 import type { ObsBridgeOptions, ObsConfig } from "./obs.ts";
@@ -162,17 +163,27 @@ export function start(options: StartOptions): Server {
     print(`Hay botones de OBS pero el módulo está apagado: crea ${OBS_FILE} (ver obs.example.json).`);
   }
 
+  // Micrófono: solo si algún botón lo usa.
+  const mic = usesMic(allItems)
+    ? new MicMonitor({
+        mic: options.platform.createMic(),
+        log: (line) => print(`[${new Date().toISOString()}] ${line}`),
+      })
+    : undefined;
+
   const keyboard = options.platform.createKeyboard();
   const server = createDeckServer({
     token: config.token,
     host: options.hostName ?? hostname(),
     profiles: loaded.profiles,
     runAction: (action, context) =>
-      runAction(action, { keyboard, allowShell: config.allowShell, platform: options.platform, obs }, context),
+      runAction(action, { keyboard, allowShell: config.allowShell, platform: options.platform, obs, mic }, context),
     log: (line) => print(`[${new Date().toISOString()}] ${line}`),
     pairing,
     obs,
+    mic,
   });
+  if (mic) server.on("close", () => mic.stop());
   if (obs) {
     server.on("close", () => void obs.stop());
     obs.start();
@@ -221,6 +232,8 @@ export function start(options: StartOptions): Server {
         `Acciones shell: ${config.allowShell ? "HABILITADAS" : "deshabilitadas"}.`,
     );
     showNewCode();
+    // Recién con el puerto abierto: si el arranque falla no queda un auxiliar.
+    mic?.start();
   });
 
   return server;

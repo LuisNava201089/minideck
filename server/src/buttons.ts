@@ -1,5 +1,7 @@
 import { constants, copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { MIC_OPS } from "./platform/mic.ts";
+import type { MicOp } from "./platform/mic.ts";
 
 export const BUTTONS_FILE = "buttons.local.json";
 export const BUTTONS_EXAMPLE_FILE = "buttons.example.json";
@@ -36,6 +38,9 @@ export type ObsAction =
 /** Largo máximo de un nombre de escena o de input de OBS. */
 export const MAX_OBS_NAME = 256;
 
+/** Mute del micrófono por defecto del equipo. */
+export type MicAction = { type: "mic"; op: MicOp };
+
 /** Acciones sueltas: todo menos multi. */
 export type SimpleAction =
   | { type: "hotkey"; keys: string[] }
@@ -43,7 +48,8 @@ export type SimpleAction =
   | { type: "url"; url: string }
   | { type: "media"; key: MediaKey }
   | { type: "shell"; cmd: string }
-  | ObsAction;
+  | ObsAction
+  | MicAction;
 
 export type MultiStep = SimpleAction | { wait: number };
 
@@ -99,6 +105,8 @@ export interface PublicButton {
   scene?: string;
   /** Con obs "mute": la clave del input en obsState.muted. */
   input?: string;
+  /** Solo en botones de mic: reflejan micState. */
+  mic?: true;
   /** Solo en carpetas. */
   buttons?: PublicButton[];
   /** Solo en multi: cuántas acciones ejecuta (las esperas no cuentan). */
@@ -258,6 +266,13 @@ function parseAction(raw: unknown, where: string): Action {
     }
     case "obs":
       return parseObs(raw, where);
+    case "mic": {
+      const op = raw.op;
+      if (typeof op !== "string" || !(MIC_OPS as readonly string[]).includes(op)) {
+        throw new Error(`${where}: mic "op" debe ser uno de ${MIC_OPS.join("|")}`);
+      }
+      return { type: "mic", op: op as MicOp };
+    }
     case "multi":
       return parseMulti(raw.steps, where);
     default:
@@ -503,6 +518,7 @@ export function toPublic(item: DeckItem): PublicButton {
     return { ...header, type: "multi", steps: countActions(item.action.steps) };
   }
   if (item.action.type === "obs") return { ...header, ...obsHint(item.action) };
+  if (item.action.type === "mic") return { ...header, mic: true };
   return header;
 }
 
@@ -535,6 +551,11 @@ export function obsInputs(items: DeckItem[]): string[] {
 export function usesObs(items: DeckItem[]): boolean {
   if (sceneFolders(items).length > 0) return true;
   return pressableButtons(items).some((button) => simpleActions(button).some((action) => action.type === "obs"));
+}
+
+/** true si algún botón (o paso de multi) usa el micrófono: sin ninguno no se lee. */
+export function usesMic(items: DeckItem[]): boolean {
+  return pressableButtons(items).some((button) => simpleActions(button).some((action) => action.type === "mic"));
 }
 
 export function toPublicProfile(profile: Profile): PublicProfile {

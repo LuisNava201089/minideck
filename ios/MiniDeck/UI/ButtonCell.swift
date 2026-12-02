@@ -93,10 +93,10 @@ final class ButtonCell: UICollectionViewCell {
 
     /// `progress` no nil: hay una multi corriendo en este botón. `obs`: estado
     /// de OBS para los botones que lo reflejan (nil = desconocido).
-    func configure(with button: DeckButton, progress: String? = nil, obs: ObsState? = nil) {
+    func configure(with button: DeckButton, progress: String? = nil, obs: ObsState? = nil, micMuted: Bool? = nil) {
         self.button = button
         accessibilityLabel = button.label
-        look = ObsLook.make(button.obs, state: obs)
+        look = button.mic ? ObsLook.mic(muted: micMuted) : ObsLook.make(button.obs, state: obs)
         applyLook()
         showingProgress = false
         showIdle()
@@ -108,7 +108,16 @@ final class ButtonCell: UICollectionViewCell {
     /// Estado de OBS nuevo. No toca el oscurecido ni el destello de una pulsación.
     func updateObs(_ obs: ObsState?) {
         guard let button = button, button.obs != nil else { return }
-        let next = ObsLook.make(button.obs, state: obs)
+        show(ObsLook.make(button.obs, state: obs))
+    }
+
+    /// Estado del micrófono nuevo; solo cambia los botones de micrófono.
+    func updateMic(muted: Bool?) {
+        guard let button = button, button.mic else { return }
+        show(ObsLook.mic(muted: muted))
+    }
+
+    private func show(_ next: ObsLook) {
         guard next != look else { return }
         look = next
         applyLook()

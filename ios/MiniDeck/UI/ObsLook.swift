@@ -13,6 +13,11 @@ struct ObsLook: Equatable {
 
     static let plain = ObsLook()
 
+    /// Botón de micrófono: rojo solo si se sabe que está silenciado.
+    static func mic(muted: Bool?) -> ObsLook {
+        return muted == true ? ObsLook(live: true, badge: "MIC OFF") : .plain
+    }
+
     /// Sin estado o con OBS desconectado, ningún botón muestra estado viejo.
     static func make(_ binding: ObsBinding?, state: ObsState?) -> ObsLook {
         guard let binding = binding, let state = state, state.connected else { return .plain }

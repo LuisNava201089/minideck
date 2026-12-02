@@ -39,11 +39,14 @@ protocol DeckConnectionDelegate: AnyObject {
     /// Estado de OBS (tras el welcome y en cada cambio). Al perder la conexión
     /// no llega nada: la UI lo da por desconectado mientras no esté .connected.
     func connection(_ connection: DeckConnection, didReceive obs: ObsState)
+    /// Mute del micrófono del equipo; nil = no se sabe.
+    func connection(_ connection: DeckConnection, didReceiveMicMuted muted: Bool?)
 }
 
 extension DeckConnectionDelegate {
     func connection(_ connection: DeckConnection, press id: String, step: Int, of total: Int) {}
     func connection(_ connection: DeckConnection, didReceive obs: ObsState) {}
+    func connection(_ connection: DeckConnection, didReceiveMicMuted muted: Bool?) {}
 }
 
 /// Conexión con el servidor y máquina de estados de reconexión.
@@ -359,6 +362,12 @@ final class DeckConnection {
             deliver { [weak self] in
                 guard let self = self else { return }
                 self.delegate?.connection(self, didReceive: obs)
+            }
+        case .micState(let muted):
+            guard case .connected = state else { return }
+            deliver { [weak self] in
+                guard let self = self else { return }
+                self.delegate?.connection(self, didReceiveMicMuted: muted)
             }
         case .pong:
             pongTimer?.cancel(); pongTimer = nil

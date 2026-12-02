@@ -26,13 +26,16 @@ struct DeckButton: Equatable {
     let color: String
     let kind: Kind
     let obs: ObsBinding?
+    /// Refleja el mute del micrófono del equipo (micState).
+    let mic: Bool
 
-    init(id: String, label: String, color: String, kind: Kind = .action, obs: ObsBinding? = nil) {
+    init(id: String, label: String, color: String, kind: Kind = .action, obs: ObsBinding? = nil, mic: Bool = false) {
         self.id = id
         self.label = label
         self.color = color
         self.kind = kind
         self.obs = obs
+        self.mic = mic
     }
 
     var isMulti: Bool {
@@ -86,6 +89,8 @@ enum ServerMessage: Equatable {
     /// En una escena de una carpeta obs-scenes, `id` es `Messages.sceneKey`.
     case result(id: String?, ok: Bool, error: String?)
     case obsState(ObsState)
+    /// Mute del micrófono del equipo; nil = no se sabe.
+    case micState(muted: Bool?)
     case pong
     /// `detail` aclara algunos errores (p. ej. `pairing_off`).
     case error(String, detail: String?)
@@ -168,6 +173,8 @@ enum Messages {
                            error: dict["error"] as? String)
         case "obsState":
             return .obsState(obsState(in: dict))
+        case "micState":
+            return .micState(muted: strictBool(dict["muted"]))
         case "pong":
             return .pong
         case "error":
@@ -244,7 +251,8 @@ enum Messages {
             default:
                 kind = .action
             }
-            return DeckButton(id: id, label: label, color: b["color"] as? String ?? "", kind: kind, obs: obsBinding(b))
+            return DeckButton(id: id, label: label, color: b["color"] as? String ?? "", kind: kind, obs: obsBinding(b),
+                              mic: strictBool(b["mic"]) ?? false)
         }
     }
 
@@ -267,6 +275,10 @@ enum Messages {
         case "input_not_found": return "No se encontró el micrófono en OBS"
         case "not_recording": return "No se está grabando"
         case "cancelled": return "Cancelada"
+        case "no_mic": return "El equipo no tiene micrófono"
+        case "mic_failed": return "No se pudo cambiar el micrófono"
+        case "mic_timeout": return "El micrófono no respondió"
+        case "mic_unsupported": return "Ese equipo no permite silenciar el micrófono"
         default: return "Error"
         }
     }

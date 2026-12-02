@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { MODIFIERS, countActions, normalizeUrl, resolveKey } from "./buttons.ts";
 import type { Action, MediaKey, MultiStep, ObsAction, SimpleAction } from "./buttons.ts";
 import type { Keyboard, OpenCommand, Platform } from "./platform/index.ts";
+import type { MicOp } from "./platform/mic.ts";
 
 /** Error cuyo `code` es seguro para mandar al cliente (sin rutas ni detalles). */
 export class ActionError extends Error {
@@ -32,10 +33,17 @@ export interface ObsRunner {
   run(action: ObsAction): Promise<void>;
 }
 
+/** Quien ejecuta las acciones del micrófono (MicMonitor). Lanza ActionError. */
+export interface MicRunner {
+  run(op: MicOp): Promise<void>;
+}
+
 export interface ActionDeps {
   keyboard: Keyboard;
   /** Ausente si no hay obs.local.json: las acciones obs responden obs_off. */
   obs?: ObsRunner;
+  /** Ausente si ningún botón usa el micrófono. */
+  mic?: MicRunner;
   allowShell: boolean;
   platform: Platform;
   spawn?: SpawnFn;
@@ -218,6 +226,11 @@ async function runSimple(action: SimpleAction, deps: ActionDeps, context: RunCon
     case "obs": {
       if (!deps.obs) throw new ActionError("obs_off", "el módulo OBS está apagado (falta obs.local.json)");
       await deps.obs.run(action);
+      return;
+    }
+    case "mic": {
+      if (!deps.mic) throw new ActionError("mic_unsupported", "el micrófono no está disponible");
+      await deps.mic.run(action.op);
       return;
     }
     case "shell": {

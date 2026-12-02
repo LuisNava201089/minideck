@@ -3,6 +3,7 @@
 import type { SpawnOptions } from "node:child_process";
 import { createLinuxPlatform } from "./linux.ts";
 import { createMacosPlatform } from "./macos.ts";
+import type { Mic } from "./mic.ts";
 import { createWindowsPlatform } from "./windows.ts";
 
 /** Lo mínimo que el servidor necesita del teclado. Las pruebas usan uno falso. */
@@ -34,6 +35,8 @@ export interface Platform {
   localPath(target: string): string | null;
   /** Teclado real. No carga nada nativo hasta la primera pulsación. */
   createKeyboard(): Keyboard;
+  /** Micrófono por defecto. No abre nada hasta la primera llamada. */
+  createMic(): Mic;
   /**
    * Crea `file` (falla si ya existe) legible solo por el usuario actual.
    * Si no se pueden restringir los permisos avisa por `warn` (sin el
