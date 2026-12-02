@@ -193,18 +193,26 @@ enum Messages {
 
     /// Campos que faltan o vienen mal se toman como "apagado"; nunca falla.
     private static func obsState(in dict: [String: Any]) -> ObsState {
-        let flag = { (key: String) -> Bool in dict[key] as? Bool ?? false }
+        let flag = { (key: String) -> Bool in strictBool(dict[key]) ?? false }
         let scenes = (dict["scenes"] as? [Any] ?? [])
             .compactMap { $0 as? String }
             .filter { !$0.isEmpty && $0.count <= maxObsName }
         var muted: [String: Bool] = [:]
         for (key, value) in dict["muted"] as? [String: Any] ?? [:] where key.count <= maxObsName {
-            if let on = value as? Bool, muted.count < maxObsScenes { muted[key] = on }
+            if let on = strictBool(value), muted.count < maxObsScenes { muted[key] = on }
         }
         let scene = (dict["scene"] as? String).flatMap { $0.count <= maxObsName ? $0 : nil }
         return ObsState(connected: flag("connected"), streaming: flag("streaming"), recording: flag("recording"),
                         paused: flag("paused"), scene: scene, scenes: Array(scenes.prefix(maxObsScenes)),
                         muted: muted)
+    }
+
+    /// Solo true/false de JSON. JSONSerialization deja que un número 1 pase
+    /// como Bool con `as? Bool`; aquí un número no cuenta como encendido.
+    static func strictBool(_ value: Any?) -> Bool? {
+        guard let number = value as? NSNumber,
+              CFGetTypeID(number as CFTypeRef) == CFBooleanGetTypeID() else { return nil }
+        return number.boolValue
     }
 
     private static func obsBinding(_ b: [String: Any]) -> ObsBinding? {

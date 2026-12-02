@@ -27,6 +27,13 @@ final class ObsTests: XCTestCase {
         {"type":"obsState","connected":"sí","streaming":1,"scene":7,"scenes":"x","muted":[true]}
         """)
         XCTAssertEqual(message, .obsState(.offline))
+        // Un número no es un booleano: 1 no enciende ni mutea nada.
+        guard case .obsState(let obs) = try decode("""
+        {"type":"obsState","connected":true,"recording":1,"muted":{"@mic1":1,"@mic2":false}}
+        """) else { return XCTFail("se esperaba obsState") }
+        XCTAssertTrue(obs.connected)
+        XCTAssertFalse(obs.recording)
+        XCTAssertEqual(obs.muted, ["@mic2": false])
     }
 
     func testObsStateCapsScenesAndDropsHugeNames() throws {
