@@ -438,7 +438,8 @@ describe("deckCounters: solo lectura y sin datos de más", () => {
 /** Welcome de ~850 KB. */
 const BIG_BUTTONS: Button[] = Array.from({ length: 1000 }, (_, i) => ({
   id: `b${i}`,
-  label: "x".repeat(800),
+  // El welcome lleva la lista dos veces (buttons y profiles) y debe caber en 1 MB.
+  label: "x".repeat(350),
   color: "#112233",
   action: { type: "hotkey", keys: ["ctrl", "c"] },
 }));

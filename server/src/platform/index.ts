@@ -17,12 +17,21 @@ export interface OpenCommand {
   args: string[];
   /** Opciones extra de spawn propias del sistema. */
   options: SpawnOptions;
+  /** true si el programa lanzador no funciona como proceso suelto (detached). */
+  attached?: boolean;
 }
 
 export interface Platform {
   readonly name: "windows" | "macos" | "linux";
   /** Cómo abrir `target` (URL, app, archivo o carpeta) con el programa asociado. */
   openCommand(target: string, isUrl: boolean): OpenCommand;
+  /**
+   * Cómo abrir `target` pidiendo elevación: el sistema muestra su aviso y la
+   * persona decide. Ausente si el sistema no lo soporta.
+   */
+  elevatedCommand?(target: string): OpenCommand;
+  /** `target` si es una ruta local absoluta (para comprobar que existe); si no, null. */
+  localPath(target: string): string | null;
   /** Teclado real. No carga nada nativo hasta la primera pulsación. */
   createKeyboard(): Keyboard;
   /**

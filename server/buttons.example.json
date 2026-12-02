@@ -1,46 +1,53 @@
 {
-  "buttons": [
+  "version": 2,
+  "profiles": [
     {
-      "id": "copiar",
-      "label": "Copiar",
-      "color": "#3B82F6",
-      "action": { "type": "hotkey", "keys": ["ctrl", "c"] }
+      "id": "general",
+      "name": "General",
+      "buttons": [
+        { "id": "copiar", "label": "Copiar", "color": "#3B82F6", "action": { "type": "hotkey", "keys": ["ctrl", "c"] } },
+        { "id": "subir-volumen", "label": "Vol +", "color": "#10B981", "action": { "type": "media", "key": "volup" } },
+        { "id": "bajar-volumen", "label": "Vol -", "color": "#10B981", "action": { "type": "media", "key": "voldown" } },
+        { "id": "pausa", "label": "Play / Pausa", "color": "#F59E0B", "action": { "type": "media", "key": "playpause" } },
+        { "id": "shell-ejemplo", "label": "Shell (deshabilitado)", "color": "#6B7280", "action": { "type": "shell", "cmd": "echo hola" } }
+      ]
     },
     {
-      "id": "subir-volumen",
-      "label": "Vol +",
-      "color": "#10B981",
-      "action": { "type": "media", "key": "volup" }
+      "id": "trabajo",
+      "name": "Trabajo",
+      "buttons": [
+        { "id": "notas", "label": "Bloc de notas", "color": "#8B5CF6", "action": { "type": "open", "target": "notepad" } },
+        { "id": "web-ejemplo", "label": "Abrir web", "color": "#EF4444", "action": { "type": "url", "url": "https://example.com/" } },
+        { "id": "consola-admin", "label": "Consola (admin)", "color": "#B91C1C", "action": { "type": "open", "target": "powershell", "admin": true } },
+        {
+          "id": "rutina",
+          "label": "Rutina",
+          "color": "#0EA5E9",
+          "action": {
+            "type": "multi",
+            "steps": [
+              { "type": "open", "target": "notepad" },
+              { "wait": 1500 },
+              { "type": "url", "url": "https://example.com/" }
+            ]
+          }
+        }
+      ]
     },
     {
-      "id": "bajar-volumen",
-      "label": "Vol -",
-      "color": "#10B981",
-      "action": { "type": "media", "key": "voldown" }
-    },
-    {
-      "id": "pausa",
-      "label": "Play / Pausa",
-      "color": "#F59E0B",
-      "action": { "type": "media", "key": "playpause" }
-    },
-    {
-      "id": "notas",
-      "label": "Bloc de notas",
-      "color": "#8B5CF6",
-      "action": { "type": "open", "target": "notepad" }
-    },
-    {
-      "id": "web-ejemplo",
-      "label": "Abrir web",
-      "color": "#EF4444",
-      "action": { "type": "url", "url": "https://example.com/" }
-    },
-    {
-      "id": "shell-ejemplo",
-      "label": "Shell (deshabilitado)",
-      "color": "#6B7280",
-      "action": { "type": "shell", "cmd": "echo hola" }
+      "id": "ocio",
+      "name": "Ocio",
+      "buttons": [
+        {
+          "id": "juegos",
+          "label": "Juegos",
+          "color": "#7C3AED",
+          "type": "folder",
+          "buttons": [
+            { "id": "steam-juegos", "label": "Biblioteca Steam", "color": "#1F2937", "action": { "type": "url", "url": "steam://open/games" } }
+          ]
+        }
+      ]
     }
   ]
 }

@@ -32,8 +32,14 @@ struct ConnectionTarget: Equatable {
 /// Se llama siempre a través de `deliver` (en la app: hilo principal).
 protocol DeckConnectionDelegate: AnyObject {
     func connection(_ connection: DeckConnection, didChange state: ConnectionState)
-    func connection(_ connection: DeckConnection, didReceive buttons: [DeckButton])
+    func connection(_ connection: DeckConnection, didReceive profiles: [DeckProfile])
     func connection(_ connection: DeckConnection, press id: String, finished outcome: PressOutcome)
+    /// Avance de una multi en curso.
+    func connection(_ connection: DeckConnection, press id: String, step: Int, of total: Int)
+}
+
+extension DeckConnectionDelegate {
+    func connection(_ connection: DeckConnection, press id: String, step: Int, of total: Int) {}
 }
 
 /// Conexión con el servidor y máquina de estados de reconexión.
@@ -97,7 +103,9 @@ final class DeckConnection {
 
     private struct PendingPress {
         let seq: Int
-        let timer: Cancellable
+        var timer: Cancellable
+        /// Último avance recibido (solo multi), para decir en qué paso falló.
+        var progress: (step: Int, total: Int)?
     }
     private var pendingPresses: [String: [PendingPress]] = [:]
     private var pressSeq = 0
@@ -322,16 +330,16 @@ final class DeckConnection {
 
     private func handleMessage(_ message: ServerMessage, gen: Int) {
         switch message {
-        case .welcome(let host, let buttons):
+        case .welcome(let host, let profiles):
             if case .connected = state {
-                deliverButtons(buttons)
+                deliverProfiles(profiles)
                 return
             }
             guard state == .handshaking else { return }
             handshakeTimer?.cancel(); handshakeTimer = nil
             manualOnce = false
             setState(.connected(host: host))
-            deliverButtons(buttons)
+            deliverProfiles(profiles)
             schedulePing(gen: gen)
             stableTimer = clock.schedule(after: timing.stableAfter) { [weak self] in
                 guard let self = self, self.generation == gen else { return }
@@ -339,6 +347,8 @@ final class DeckConnection {
             }
         case .result(let id, let ok, let error):
             resolvePress(id: id, ok: ok, error: error)
+        case .progress(let id, let step, let total, let waitMs):
+            advancePress(id: id, step: step, total: total, waitMs: waitMs)
         case .pong:
             pongTimer?.cancel(); pongTimer = nil
         case .error(let code, _):
@@ -420,10 +430,30 @@ final class DeckConnection {
         transport.send(frame)
         pressSeq += 1
         let seq = pressSeq
-        let timer = clock.schedule(after: timing.pressTimeout) { [weak self] in
+        let timer = pressTimer(id: id, seq: seq, after: timing.pressTimeout)
+        pendingPresses[id, default: []].append(PendingPress(seq: seq, timer: timer, progress: nil))
+    }
+
+    private func pressTimer(id: String, seq: Int, after seconds: TimeInterval) -> Cancellable {
+        return clock.schedule(after: seconds) { [weak self] in
             self?.pressTimedOut(id: id, seq: seq)
         }
-        pendingPresses[id, default: []].append(PendingPress(seq: seq, timer: timer))
+    }
+
+    /// El avance es de la pulsación más vieja de ese id (la que está corriendo).
+    /// Su plazo vuelve a empezar, más lo que dure la espera anunciada.
+    private func advancePress(id: String, step: Int, total: Int, waitMs: Int) {
+        guard var list = pendingPresses[id], var running = list.first else { return }
+        running.timer.cancel()
+        running.timer = pressTimer(id: id, seq: running.seq,
+                                   after: timing.pressTimeout + TimeInterval(waitMs) / 1000)
+        running.progress = (step, total)
+        list[0] = running
+        pendingPresses[id] = list
+        deliver { [weak self] in
+            guard let self = self else { return }
+            self.delegate?.connection(self, press: id, step: step, of: total)
+        }
     }
 
     private func pressTimedOut(id: String, seq: Int) {
@@ -435,10 +465,15 @@ final class DeckConnection {
 
     private func resolvePress(id: String?, ok: Bool, error: String?) {
         guard let id = id, var list = pendingPresses[id], !list.isEmpty else { return }
-        let first = list.removeFirst()
-        first.timer.cancel()
+        // "busy" rechaza a la pulsación recién llegada, no a la multi que sigue corriendo.
+        let entry = error == "busy" ? list.removeLast() : list.removeFirst()
+        entry.timer.cancel()
         pendingPresses[id] = list.isEmpty ? nil : list
-        deliverPress(id: id, outcome: ok ? .ok : .failed(Messages.pressErrorText(error)))
+        var reason = Messages.pressErrorText(error)
+        if let progress = entry.progress {
+            reason = "Paso \(progress.step)/\(progress.total): \(reason)"
+        }
+        deliverPress(id: id, outcome: ok ? .ok : .failed(reason))
     }
 
     private func failAllPresses(_ reason: String) {
@@ -463,10 +498,10 @@ final class DeckConnection {
         }
     }
 
-    private func deliverButtons(_ buttons: [DeckButton]) {
+    private func deliverProfiles(_ profiles: [DeckProfile]) {
         deliver { [weak self] in
             guard let self = self else { return }
-            self.delegate?.connection(self, didReceive: buttons)
+            self.delegate?.connection(self, didReceive: profiles)
         }
     }
 

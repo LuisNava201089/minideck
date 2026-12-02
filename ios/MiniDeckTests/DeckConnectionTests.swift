@@ -443,7 +443,7 @@ final class DeckConnectionTests: XCTestCase {
         final class MainCheck: DeckConnectionDelegate {
             var onState: ((Bool) -> Void)?
             func connection(_ connection: DeckConnection, didChange state: ConnectionState) { onState?(Thread.isMainThread) }
-            func connection(_ connection: DeckConnection, didReceive buttons: [DeckButton]) {}
+            func connection(_ connection: DeckConnection, didReceive profiles: [DeckProfile]) {}
             func connection(_ connection: DeckConnection, press id: String, finished outcome: PressOutcome) {}
         }
         let check = MainCheck()

@@ -2,7 +2,7 @@ import type { AddressInfo, Server } from "node:net";
 import { hostname, networkInterfaces } from "node:os";
 import { resolve } from "node:path";
 import { runAction } from "./actions.ts";
-import { BUTTONS_FILE, loadButtons } from "./buttons.ts";
+import { BUTTONS_FILE, loadButtons, pressableButtons } from "./buttons.ts";
 import { CONFIG_FILE, loadOrCreateConfig } from "./config.ts";
 import { createInterface } from "node:readline";
 import { isPrivateIPv4 } from "./net.ts";
@@ -60,6 +60,31 @@ function pairEndMessage(why: PairEnd, canRenew: boolean): string | null {
   }
 }
 
+/** Cuánto hay para confirmar con un segundo Ctrl+C. */
+export const INTERRUPT_WINDOW_MS = 2000;
+
+/**
+ * Ctrl+C dos veces para salir: uno solo puede venir de un botón "Copiar" con la
+ * consola enfocada.
+ */
+export function createInterruptHandler(deps: {
+  print: (line: string) => void;
+  stop: () => void;
+  now?: () => number;
+}): () => void {
+  const now = deps.now ?? (() => performance.now());
+  let armedAt: number | null = null;
+  return () => {
+    const at = now();
+    if (armedAt !== null && at - armedAt <= INTERRUPT_WINDOW_MS) {
+      deps.stop();
+      return;
+    }
+    armedAt = at;
+    deps.print("presiona Ctrl+C otra vez para salir");
+  };
+}
+
 /** Carga la config y los botones y deja el servidor escuchando. */
 export function start(options: StartOptions): Server {
   const print = options.print ?? ((line: string) => console.log(line));
@@ -82,6 +107,9 @@ export function start(options: StartOptions): Server {
   }
   if (loaded.created) {
     print(`Se creó ${BUTTONS_FILE} a partir del ejemplo. Edítalo y reinicia.`);
+  }
+  if (loaded.backup) {
+    print(`${BUTTONS_FILE} se migró a la versión 2. El original quedó en ${loaded.backup}.`);
   }
 
   // Enter = nuevo código, solo con una consola de verdad: sin TTY se ignora.
@@ -113,9 +141,9 @@ export function start(options: StartOptions): Server {
   const server = createDeckServer({
     token: config.token,
     host: options.hostName ?? hostname(),
-    buttons: loaded.buttons,
-    runAction: (action) =>
-      runAction(action, { keyboard, allowShell: config.allowShell, platform: options.platform }),
+    profiles: loaded.profiles,
+    runAction: (action, context) =>
+      runAction(action, { keyboard, allowShell: config.allowShell, platform: options.platform }, context),
     log: (line) => print(`[${new Date().toISOString()}] ${line}`),
     pairing,
   });
@@ -159,7 +187,8 @@ export function start(options: StartOptions): Server {
     print(`MiniDeck escuchando en el puerto ${realPort} (TCP).`);
     print(`Direcciones en la LAN: ${addresses.length > 0 ? addresses.join(", ") : "ninguna"}`);
     print(
-      `Botones: ${loaded.buttons.length}. Acciones shell: ${config.allowShell ? "HABILITADAS" : "deshabilitadas"}.`,
+      `Perfiles: ${loaded.profiles.length}. Botones: ${loaded.profiles.flatMap((p) => pressableButtons(p.buttons)).length}. ` +
+        `Acciones shell: ${config.allowShell ? "HABILITADAS" : "deshabilitadas"}.`,
     );
     showNewCode();
   });
@@ -180,7 +209,7 @@ if (import.meta.main) {
       server.close();
       process.exit(0);
     };
-    process.on("SIGINT", stop);
+    process.on("SIGINT", createInterruptHandler({ print: (line) => console.log(line), stop }));
     process.on("SIGTERM", stop);
   } catch (err) {
     console.error(`No se pudo arrancar: ${(err as Error).message}`);

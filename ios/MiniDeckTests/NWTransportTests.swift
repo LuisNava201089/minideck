@@ -80,7 +80,7 @@ final class NWTransportTests: XCTestCase {
         var onButtons: (([DeckButton]) -> Void)?
         var onPress: ((String, PressOutcome) -> Void)?
         func connection(_ connection: DeckConnection, didChange state: ConnectionState) { onState?(state) }
-        func connection(_ connection: DeckConnection, didReceive buttons: [DeckButton]) { onButtons?(buttons) }
+        func connection(_ connection: DeckConnection, didReceive profiles: [DeckProfile]) { onButtons?(profiles.first?.buttons ?? []) }
         func connection(_ connection: DeckConnection, press id: String, finished outcome: PressOutcome) { onPress?(id, outcome) }
     }
 

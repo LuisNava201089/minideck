@@ -2,8 +2,9 @@ import { createServer } from "node:net";
 import type { Server, Socket } from "node:net";
 import { FailureTracker, monotonicNow, tokensEqual } from "./auth.ts";
 import { ActionError } from "./actions.ts";
-import { toPublic } from "./buttons.ts";
-import type { Action, Button } from "./buttons.ts";
+import type { RunContext } from "./actions.ts";
+import { legacyButtons, pressableButtons, toPublicProfile } from "./buttons.ts";
+import type { Action, Button, Profile } from "./buttons.ts";
 import { FRAME_JSON, FrameParser, MAX_PAYLOAD, encodeJson } from "./framing.ts";
 import { isPrivateIPv4, toIPv4 } from "./net.ts";
 import type { PairingSession } from "./pairing.ts";
@@ -33,8 +34,10 @@ export const KEEPALIVE_MS = 10_000;
 export interface DeckServerOptions {
   token: string;
   host: string;
-  buttons: Button[];
-  runAction: (action: Action) => Promise<void>;
+  /** Atajo para un solo perfil "General"; se ignora si viene `profiles`. */
+  buttons?: Button[];
+  profiles?: Profile[];
+  runAction: (action: Action, context: RunContext) => Promise<void>;
   helloTimeoutMs?: number;
   idleTimeoutMs?: number;
   tracker?: FailureTracker;
@@ -147,8 +150,14 @@ export function createDeckServer(options: DeckServerOptions): Server {
   const idleTimeoutMs = options.idleTimeoutMs ?? IDLE_TIMEOUT_MS;
   const log = options.log ?? (() => {});
   const remoteAddressOf = options.remoteAddressOf ?? ((socket: Socket) => socket.remoteAddress);
-  const buttons = new Map(options.buttons.map((button) => [button.id, button]));
-  const publicButtons = options.buttons.map(toPublic);
+  const profiles = options.profiles ?? [{ id: "general", name: "General", buttons: options.buttons ?? [] }];
+  const buttons = new Map(
+    profiles.flatMap((profile) => pressableButtons(profile.buttons)).map((button) => [button.id, button]),
+  );
+  const publicButtons = legacyButtons(profiles);
+  const publicProfiles = profiles.map(toPublicProfile);
+  /** Solo una multi a la vez en todo el servidor: dos mezclarían sus teclas. */
+  let multiRunning = false;
   /** Cuántas conexiones sin autenticar tiene abiertas cada IP. */
   const unauthByIp = new Map<string, number>();
   /** Sin autenticar, de la más vieja a la más nueva. */
@@ -254,6 +263,8 @@ export function createDeckServer(options: DeckServerOptions): Server {
     let idleTimer: NodeJS.Timeout | undefined;
     // Las pulsaciones se atienden en orden, una a la vez por conexión.
     let queue: Promise<void> = Promise.resolve();
+    /** Se aborta al morir la conexión: una multi no sigue sin nadie mirando. */
+    const gone = new AbortController();
 
     /**
      * Devuelve el cupo de "sin autenticar". Se llama desde todas las salidas
@@ -268,7 +279,9 @@ export function createDeckServer(options: DeckServerOptions): Server {
       else unauthByIp.delete(ip);
     };
 
+    /** Todas las salidas de la conexión pasan por aquí. */
     const stopTimers = (): void => {
+      gone.abort();
       clearTimeout(helloTimer);
       clearTimeout(idleTimer);
     };
@@ -346,6 +359,9 @@ export function createDeckServer(options: DeckServerOptions): Server {
       reject("idle_timeout", false);
     };
 
+    // El FIN llega antes que el "close": la multi se corta ya.
+    socket.on("end", () => gone.abort());
+
     socket.on("close", () => {
       closed = true;
       stopTimers();
@@ -418,7 +434,7 @@ export function createDeckServer(options: DeckServerOptions): Server {
         tracker.recordSuccess(ip);
         parser.setMaxPayload(MAX_PAYLOAD);
         log(`${ip}: cliente autenticado`);
-        send({ type: "welcome", host: options.host, buttons: publicButtons });
+        send({ type: "welcome", host: options.host, buttons: publicButtons, profiles: publicProfiles });
         return;
       }
 
@@ -484,16 +500,41 @@ export function createDeckServer(options: DeckServerOptions): Server {
         send({ type: "result", id, ok: false, error: "unknown_button" });
         return;
       }
-      queue = queue.then(async () => {
-        try {
-          await options.runAction(button.action);
-          send({ type: "result", id, ok: true });
-        } catch (err) {
-          const code = err instanceof ActionError ? err.code : "action_failed";
-          log(`botón "${id}" falló: ${code}`);
-          send({ type: "result", id, ok: false, error: code });
-        }
+      if (button.action.type !== "multi") {
+        queue = queue.then(() => execute(button, {}));
+        return;
+      }
+      // La multi corre fuera de la cola: los demás botones no esperan por ella.
+      if (multiRunning) {
+        send({ type: "result", id, ok: false, error: "busy" });
+        return;
+      }
+      multiRunning = true;
+      void execute(button, {
+        signal: gone.signal,
+        onProgress: (progress) => send({ type: "progress", id, ...progress }),
+      }).finally(() => {
+        multiRunning = false;
       });
+    }
+
+    /** Ejecuta un botón y responde. Nunca rechaza. */
+    async function execute(button: Button, context: RunContext): Promise<void> {
+      const id = button.id;
+      try {
+        await options.runAction(button.action, {
+          ...context,
+          // Solo id e IP: la ruta que se abre puede llevar el nombre de usuario.
+          onElevate: () => log(`botón "${id}": pide elevación (admin), cliente ${ip}`),
+        });
+        send({ type: "result", id, ok: true });
+      } catch (err) {
+        const failure = err instanceof ActionError ? err : null;
+        const code = failure?.code ?? "action_failed";
+        log(`botón "${id}" falló: ${code}`);
+        const at = failure?.step === undefined ? {} : { step: failure.step, total: failure.total };
+        send({ type: "result", id, ok: false, error: code, ...at });
+      }
     }
   }
 }

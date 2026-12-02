@@ -15,6 +15,7 @@ export function createMacosPlatform(deps: MacosDeps = {}): Platform {
       const args = isUrl || target.includes("/") ? [target] : ["-a", target];
       return { command: "open", args, options: {} };
     },
+    localPath: (target) => (target.startsWith("/") ? target : null),
     createKeyboard: () => createRobotKeyboard(deps.loadRobot),
     writePrivateFile(file, data) {
       writeOwnerOnlyFile(file, data);

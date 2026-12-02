@@ -1,12 +1,16 @@
 import { spawn as nodeSpawn } from "node:child_process";
 import type { SpawnOptions } from "node:child_process";
-import { MODIFIERS, normalizeHttpUrl, resolveKey } from "./buttons.ts";
-import type { Action, MediaKey } from "./buttons.ts";
-import type { Keyboard, Platform } from "./platform/index.ts";
+import { existsSync } from "node:fs";
+import { MODIFIERS, countActions, normalizeUrl, resolveKey } from "./buttons.ts";
+import type { Action, MediaKey, MultiStep, SimpleAction } from "./buttons.ts";
+import type { Keyboard, OpenCommand, Platform } from "./platform/index.ts";
 
 /** Error cuyo `code` es seguro para mandar al cliente (sin rutas ni detalles). */
 export class ActionError extends Error {
   code: string;
+  /** En una multi: en qué acción se detuvo y de cuántas. */
+  step?: number;
+  total?: number;
 
   constructor(code: string, message: string) {
     super(message);
@@ -28,6 +32,27 @@ export interface ActionDeps {
   allowShell: boolean;
   platform: Platform;
   spawn?: SpawnFn;
+  /** Si existe un archivo local. Solo las pruebas lo cambian. */
+  exists?: (path: string) => boolean;
+  /** Espera de las multi. Debe rechazar si `signal` se aborta. */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+}
+
+export interface MultiProgress {
+  /** Acción en curso (o la última terminada, durante una espera), desde 1. */
+  step: number;
+  total: number;
+  /** Espera que empieza ahora; 0 si empieza una acción. */
+  waitMs: number;
+}
+
+/** Lo propio de una pulsación concreta. */
+export interface RunContext {
+  /** Aborta los pasos que faltan de una multi. */
+  signal?: AbortSignal;
+  onProgress?: (progress: MultiProgress) => void;
+  /** Se llama justo antes de cada acción que pide elevación. */
+  onElevate?: () => void;
 }
 
 const MEDIA_TO_KEY: Readonly<Record<MediaKey, string>> = {
@@ -40,6 +65,29 @@ const MEDIA_TO_KEY: Readonly<Record<MediaKey, string>> = {
 };
 
 const DETACHED: SpawnOptions = { shell: false, detached: true, stdio: "ignore" };
+
+function cancelled(): ActionError {
+  return new ActionError("cancelled", "multi cancelada");
+}
+
+/** setTimeout que se cancela con la señal. */
+export function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(cancelled());
+      return;
+    }
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(cancelled());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 /** Lanza un proceso suelto y resuelve cuando arrancó (no espera a que termine). */
 function launch(
@@ -65,17 +113,49 @@ function launch(
 }
 
 /** Ejecuta la acción de un botón. Lanza ActionError si no se puede. */
-export async function runAction(action: Action, deps: ActionDeps): Promise<void> {
+export async function runAction(action: Action, deps: ActionDeps, context: RunContext = {}): Promise<void> {
+  if (action.type === "multi") return runMulti(action.steps, deps, context);
+  return runSimple(action, deps, context);
+}
+
+/** Pasos en orden; se detiene en el primero que falla o si se aborta. */
+async function runMulti(steps: MultiStep[], deps: ActionDeps, context: RunContext): Promise<void> {
+  const sleep = deps.sleep ?? abortableSleep;
+  const total = countActions(steps);
+  let done = 0;
+  for (const step of steps) {
+    const current = "wait" in step ? Math.max(done, 1) : done + 1;
+    try {
+      if (context.signal?.aborted) throw cancelled();
+      context.onProgress?.({ step: current, total, waitMs: "wait" in step ? step.wait : 0 });
+      if ("wait" in step) {
+        await sleep(step.wait, context.signal);
+      } else {
+        await runSimple(step, deps, context);
+        done++;
+      }
+    } catch (err) {
+      const failure =
+        err instanceof ActionError ? err : new ActionError("action_failed", "un paso de la multi falló");
+      failure.step = current;
+      failure.total = total;
+      throw failure;
+    }
+  }
+}
+
+async function runSimple(action: SimpleAction, deps: ActionDeps, context: RunContext): Promise<void> {
   const spawn = deps.spawn ?? (nodeSpawn as SpawnFn);
 
   /**
-   * Abre `target` con el programa asociado del sistema. Siempre con array de
-   * argumentos y shell:false: el target nunca pasa por un intérprete de comandos.
+   * Abre con el programa asociado del sistema. Siempre con array de argumentos
+   * y shell:false: el target nunca pasa por un intérprete de comandos.
    */
-  const openTarget = (target: string, isUrl: boolean): Promise<void> => {
-    const open = deps.platform.openCommand(target, isUrl);
-    // DETACHED va al final: la plataforma no puede volver a habilitar el shell.
-    return launch(spawn, open.command, open.args, { ...open.options, ...DETACHED });
+  const open = (command: OpenCommand): Promise<void> => {
+    // `attached` solo puede quitar el detached, nunca tocar shell ni stdio.
+    const attached: SpawnOptions = command.attached ? { detached: false, windowsHide: true } : {};
+    // DETACHED va después de las opciones: la plataforma no puede volver a habilitar el shell.
+    return launch(spawn, command.command, command.args, { ...command.options, ...DETACHED, ...attached });
   };
 
   switch (action.type) {
@@ -101,16 +181,31 @@ export async function runAction(action: Action, deps: ActionDeps): Promise<void>
       return;
     }
     case "url": {
-      const url = normalizeHttpUrl(action.url);
+      const url = normalizeUrl(action.url);
       if (url === null) throw new ActionError("bad_action", "url no permitida");
-      await openTarget(url, true);
+      await open(deps.platform.openCommand(url, true));
       return;
     }
     case "open": {
       if (action.target.length === 0 || action.target.startsWith("-")) {
         throw new ActionError("bad_action", "target no permitido");
       }
-      await openTarget(action.target, false);
+      const admin = action.admin === true;
+      // Antes de cualquier comprobación: todo intento de elevar queda registrado.
+      if (admin) context.onElevate?.();
+      // Abrir una ruta que no existe "arranca" igual y el botón diría ok.
+      const path = deps.platform.localPath(action.target);
+      if (path !== null && !(deps.exists ?? existsSync)(path)) {
+        throw new ActionError("not_found", "el programa o archivo no existe");
+      }
+      if (!admin) {
+        await open(deps.platform.openCommand(action.target, false));
+        return;
+      }
+      if (!deps.platform.elevatedCommand) {
+        throw new ActionError("admin_unsupported", "abrir como administrador solo existe en Windows");
+      }
+      await open(deps.platform.elevatedCommand(action.target));
       return;
     }
     case "shell": {

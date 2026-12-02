@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
-import { basename } from "node:path";
+import { basename, win32 } from "node:path";
 import type { Platform } from "./index.ts";
 import { createRobotKeyboard } from "./robot.ts";
 import type { RobotLoader } from "./robot.ts";
@@ -30,6 +30,22 @@ function currentAccount(): string {
   return domain ? `${domain}\\${user}` : user;
 }
 
+/** Solo rutas con letra de unidad: consultar una ruta de red podría colgar el servidor. */
+function drivePath(target: string): string | null {
+  return /^[a-zA-Z]:[\\/]/.test(target) ? target : null;
+}
+
+/** Ruta completa: así nunca se ejecuta un homónimo que esté en la carpeta de trabajo. */
+function system32(...parts: string[]): string {
+  return win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", ...parts);
+}
+
+/** El target viaja como variable de entorno: PowerShell lo recibe como dato, nunca como código. */
+const ELEVATE_SCRIPT =
+  "$p = @{ FilePath = $env:MINIDECK_TARGET; Verb = 'RunAs' }; " +
+  "if ($env:MINIDECK_DIR) { $p.WorkingDirectory = $env:MINIDECK_DIR }; " +
+  "Start-Process @p";
+
 export function createWindowsPlatform(deps: WindowsDeps = {}): Platform {
   const runSync = deps.runSync ?? defaultRunSync;
 
@@ -56,12 +72,29 @@ export function createWindowsPlatform(deps: WindowsDeps = {}): Platform {
       // rundll32 entrega TODO lo que sigue a la coma+función como un único
       // string a ShellExecute. Con windowsVerbatimArguments Node no agrega
       // comillas, así que no hay nada que escapar ni que partir.
+      const args = ["url.dll,FileProtocolHandler", target];
+      // Un .exe con ruta se abre desde su carpeta: OBS, por ejemplo, no arranca desde otra.
+      if (drivePath(target) !== null && /\.exe$/i.test(target)) {
+        return {
+          command: system32("rundll32.exe"),
+          args,
+          options: { windowsVerbatimArguments: true, cwd: win32.dirname(target) },
+        };
+      }
+      return { command: "rundll32.exe", args, options: { windowsVerbatimArguments: true } };
+    },
+    elevatedCommand(target) {
+      // Start-Process -Verb RunAs pide la elevación a Windows: el aviso de UAC lo decide Windows.
+      const dir = drivePath(target) !== null ? win32.dirname(target) : "";
       return {
-        command: "rundll32.exe",
-        args: ["url.dll,FileProtocolHandler", target],
-        options: { windowsVerbatimArguments: true },
+        command: system32("WindowsPowerShell", "v1.0", "powershell.exe"),
+        args: ["-NoProfile", "-NonInteractive", "-Command", ELEVATE_SCRIPT],
+        options: { env: { ...process.env, MINIDECK_TARGET: target, MINIDECK_DIR: dir } },
+        // powershell.exe sin consola (detached) puede terminar sin ejecutar nada.
+        attached: true,
       };
     },
+    localPath: drivePath,
     createKeyboard: () => createRobotKeyboard(deps.loadRobot),
     writePrivateFile(file, data, warn) {
       // En Windows el modo 0600 no hace nada: los permisos son ACL. El archivo

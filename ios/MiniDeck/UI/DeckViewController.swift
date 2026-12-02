@@ -8,7 +8,10 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
     private let brightness: BrightnessController
     private let connection: DeckConnection
 
-    private var buttons: [DeckButton] = []
+    private(set) var navigator = DeckNavigator()
+    /// Multi en curso: id → texto de avance. Vive aquí porque las celdas se reciclan.
+    private(set) var runningMultis: [String: String] = [:]
+    private var buttons: [DeckButton] { return navigator.visible }
     private var observers: [NSObjectProtocol] = []
 
     private let deviceButton = UIButton(type: .system)
@@ -18,7 +21,12 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
     private let dimButton = UIButton(type: .system)
     private let messageLabel = UILabel()
     private let emptyLabel = UILabel()
-    private let collectionView = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
+    let collectionView = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
+    let profileControl = UISegmentedControl()
+    let profileScroll = UIScrollView()
+    let backButton = UIButton(type: .system)
+    let folderLabel = UILabel()
+    let folderBar = UIStackView()
 
     init(store: DeviceStore, tokens: TokenStore, brightness: BrightnessController = BrightnessController(screen: UIScreen.main)) {
         self.store = store
@@ -110,10 +118,37 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         topBar.spacing = 14
         view.addSubview(topBar)
 
-        messageLabel.translatesAutoresizingMaskIntoConstraints = false
         messageLabel.textColor = Theme.secondaryText
         messageLabel.font = UIFont.systemFont(ofSize: 14)
-        view.addSubview(messageLabel)
+
+        profileControl.translatesAutoresizingMaskIntoConstraints = false
+        profileControl.tintColor = Theme.accent
+        profileControl.apportionsSegmentWidthsByContent = true
+        profileControl.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 17, weight: .medium)], for: .normal)
+        profileControl.addTarget(self, action: #selector(profileChanged), for: .valueChanged)
+        profileScroll.showsHorizontalScrollIndicator = false
+        profileScroll.addSubview(profileControl)
+        profileScroll.isHidden = true
+
+        backButton.setTitle("‹ Volver", for: .normal)
+        backButton.setTitleColor(Theme.accent, for: .normal)
+        backButton.titleLabel?.font = UIFont.systemFont(ofSize: 20, weight: .semibold)
+        backButton.addTarget(self, action: #selector(goBack), for: .touchUpInside)
+        backButton.setContentHuggingPriority(.required, for: .horizontal)
+        folderLabel.textColor = Theme.text
+        folderLabel.font = UIFont.systemFont(ofSize: 20, weight: .semibold)
+        folderBar.addArrangedSubview(backButton)
+        folderBar.addArrangedSubview(folderLabel)
+        folderBar.axis = .horizontal
+        folderBar.spacing = 16
+        folderBar.isHidden = true
+
+        // En un stack: lo que está oculto no deja hueco.
+        let header = UIStackView(arrangedSubviews: [profileScroll, folderBar, messageLabel])
+        header.translatesAutoresizingMaskIntoConstraints = false
+        header.axis = .vertical
+        header.spacing = 8
+        view.addSubview(header)
 
         collectionView.translatesAutoresizingMaskIntoConstraints = false
         collectionView.backgroundColor = .clear
@@ -130,6 +165,10 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         emptyLabel.numberOfLines = 0
         view.addSubview(emptyLabel)
 
+        // 999: al ocultarse, el stack lo aplasta sin conflicto de restricciones.
+        let profileHeight = profileScroll.heightAnchor.constraint(equalToConstant: 40)
+        profileHeight.priority = UILayoutPriority(999)
+
         let guide = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
             topBar.topAnchor.constraint(equalTo: guide.topAnchor, constant: 12),
@@ -137,11 +176,18 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
             topBar.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -20),
             topBar.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
 
-            messageLabel.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 4),
-            messageLabel.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 20),
-            messageLabel.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -20),
+            header.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 8),
+            header.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 20),
+            header.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -20),
 
-            collectionView.topAnchor.constraint(equalTo: messageLabel.bottomAnchor, constant: 8),
+            profileHeight,
+            profileControl.topAnchor.constraint(equalTo: profileScroll.contentLayoutGuide.topAnchor),
+            profileControl.bottomAnchor.constraint(equalTo: profileScroll.contentLayoutGuide.bottomAnchor),
+            profileControl.leadingAnchor.constraint(equalTo: profileScroll.contentLayoutGuide.leadingAnchor),
+            profileControl.trailingAnchor.constraint(equalTo: profileScroll.contentLayoutGuide.trailingAnchor),
+            profileControl.heightAnchor.constraint(equalTo: profileScroll.frameLayoutGuide.heightAnchor),
+
+            collectionView.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
             collectionView.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
             collectionView.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
             collectionView.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
@@ -162,10 +208,10 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
             return ConnectionTarget(deviceID: d.id, host: d.host, port: port)
         }
         if force || target == nil {
-            buttons = []
-            collectionView.reloadData()
+            navigator.reset()
+            runningMultis = [:]
         }
-        updateEmptyLabel()
+        refreshDeck()
         connection.setTarget(target, forceRestart: force)
     }
 
@@ -201,11 +247,50 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         if store.selectedDevice == nil {
             emptyLabel.text = "Sin equipo. Toca “Equipo” para agregar uno."
         } else if buttons.isEmpty {
-            emptyLabel.text = "Sin botones todavía."
+            emptyLabel.text = navigator.folderTitle == nil ? "Sin botones todavía." : "Carpeta vacía."
         } else {
             emptyLabel.text = nil
         }
         emptyLabel.isHidden = emptyLabel.text == nil
+    }
+
+    // MARK: - Perfiles y carpetas
+
+    private func refreshDeck() {
+        let names = navigator.profiles.map { $0.name }
+        let shown = (0..<profileControl.numberOfSegments).map { profileControl.titleForSegment(at: $0) ?? "" }
+        if names != shown {
+            profileControl.removeAllSegments()
+            for (index, name) in names.enumerated() {
+                profileControl.insertSegment(withTitle: name, at: index, animated: false)
+            }
+        }
+        profileControl.selectedSegmentIndex = names.isEmpty ? UISegmentedControl.noSegment : navigator.profileIndex
+        profileScroll.isHidden = names.count < 2
+        folderBar.isHidden = navigator.folderTitle == nil
+        folderLabel.text = navigator.folderTitle
+        collectionView.reloadData()
+        updateEmptyLabel()
+    }
+
+    /// Muestra otro grupo de botones desde arriba.
+    private func showNewGroup() {
+        messageLabel.text = nil
+        refreshDeck()
+        collectionView.setContentOffset(.zero, animated: false)
+    }
+
+    @objc func profileChanged() {
+        guard navigator.selectProfile(at: profileControl.selectedSegmentIndex) else { return }
+        if let device = store.selectedID, let profile = navigator.profileID {
+            store.setLastProfile(profile, for: device)
+        }
+        showNewGroup()
+    }
+
+    @objc func goBack() {
+        navigator.back()
+        showNewGroup()
     }
 
     // MARK: - Estado
@@ -256,19 +341,25 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         render(state)
     }
 
-    func connection(_ connection: DeckConnection, didReceive buttons: [DeckButton]) {
-        self.buttons = buttons
-        collectionView.reloadData()
-        updateEmptyLabel()
+    func connection(_ connection: DeckConnection, didReceive profiles: [DeckProfile]) {
+        let remembered = store.selectedID.flatMap { store.lastProfile(for: $0) }
+        navigator.update(profiles, preferred: remembered)
+        refreshDeck()
+    }
+
+    func connection(_ connection: DeckConnection, press id: String, step: Int, of total: Int) {
+        guard runningMultis[id] != nil else { return }
+        let text = "paso \(step)/\(total)"
+        runningMultis[id] = text
+        visibleCell(for: id)?.showProgress(text)
     }
 
     func connection(_ connection: DeckConnection, press id: String, finished outcome: PressOutcome) {
-        let ok = outcome == .ok
-        for indexPath in collectionView.indexPathsForVisibleItems where indexPath.item < buttons.count && buttons[indexPath.item].id == id {
-            (collectionView.cellForItem(at: indexPath) as? ButtonCell)?.flash(ok: ok)
-        }
+        runningMultis[id] = nil
+        visibleCell(for: id)?.flash(ok: outcome == .ok)
         if case .failed(let reason) = outcome {
-            let label = buttons.first { $0.id == id }?.label ?? id
+            // Puede haber cambiado de perfil o de carpeta mientras corría.
+            let label = navigator.button(id: id)?.label ?? id
             messageLabel.text = "\(label): \(reason)"
         } else {
             messageLabel.text = nil
@@ -277,6 +368,11 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
 
     // MARK: - Grilla
 
+    private func visibleCell(for id: String) -> ButtonCell? {
+        let path = collectionView.indexPathsForVisibleItems.first { $0.item < buttons.count && buttons[$0.item].id == id }
+        return path.flatMap { collectionView.cellForItem(at: $0) as? ButtonCell }
+    }
+
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
         return buttons.count
     }
@@ -284,7 +380,8 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: ButtonCell.reuseID, for: indexPath)
         if let buttonCell = cell as? ButtonCell {
-            buttonCell.configure(with: buttons[indexPath.item])
+            let button = buttons[indexPath.item]
+            buttonCell.configure(with: button, progress: runningMultis[button.id])
         }
         return cell
     }
@@ -292,8 +389,21 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         collectionView.deselectItem(at: indexPath, animated: false)
         guard indexPath.item < buttons.count else { return }
-        (collectionView.cellForItem(at: indexPath) as? ButtonCell)?.showPending()
-        connection.press(id: buttons[indexPath.item].id)
+        let button = buttons[indexPath.item]
+        if case .folder = button.kind {
+            if navigator.enter(folder: button.id) { showNewGroup() }
+            return
+        }
+        let cell = collectionView.cellForItem(at: indexPath) as? ButtonCell
+        if button.isMulti {
+            // Un segundo toque mientras corre no manda nada.
+            guard runningMultis[button.id] == nil else { return }
+            runningMultis[button.id] = "iniciando…"
+            cell?.showProgress("iniciando…")
+        } else {
+            cell?.showPending()
+        }
+        connection.press(id: button.id)
     }
 
     private let spacing: CGFloat = 14

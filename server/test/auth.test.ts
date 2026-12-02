@@ -256,6 +256,16 @@ describe("servidor: autenticación", () => {
         { id: "copiar", label: "Copiar", color: "#112233" },
         { id: "consola", label: "Consola", color: "#445566" },
       ],
+      profiles: [
+        {
+          id: "general",
+          name: "General",
+          buttons: [
+            { id: "copiar", label: "Copiar", color: "#112233" },
+            { id: "consola", label: "Consola", color: "#445566" },
+          ],
+        },
+      ],
     });
     client.destroy();
     await client.closed;

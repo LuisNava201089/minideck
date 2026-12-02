@@ -4,6 +4,8 @@
 !.env.example
 *.local.json
 config.local.*
+# Respaldos de la migración de botones (llevan la configuración local)
+*.bak.json
 secrets/
 *.pem
 *.p12

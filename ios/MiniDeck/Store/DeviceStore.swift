@@ -41,6 +41,19 @@ final class DeviceStore {
         return devices.first { $0.id == id }
     }
 
+    /// Último perfil elegido en cada equipo.
+    func lastProfile(for device: UUID) -> String? {
+        return defaults.string(forKey: DeviceStore.profileKey(device))
+    }
+
+    func setLastProfile(_ profile: String, for device: UUID) {
+        defaults.set(profile, forKey: DeviceStore.profileKey(device))
+    }
+
+    private static func profileKey(_ device: UUID) -> String {
+        return "profile.v1.\(device.uuidString)"
+    }
+
     func upsert(_ device: Device) {
         var list = devices
         if let index = list.firstIndex(where: { $0.id == device.id }) {
@@ -53,6 +66,7 @@ final class DeviceStore {
 
     func remove(id: UUID) {
         save(devices.filter { $0.id != id })
+        defaults.removeObject(forKey: DeviceStore.profileKey(id))
         if selectedID == id {
             selectedID = devices.first?.id
         }

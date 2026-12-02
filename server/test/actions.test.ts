@@ -6,7 +6,7 @@ import type { SpawnOptions } from "node:child_process";
 import { afterEach, describe, expect, it } from "vitest";
 import { ActionError, runAction } from "../src/actions.ts";
 import type { ActionDeps, SpawnFn } from "../src/actions.ts";
-import { loadButtons, parseButtons } from "../src/buttons.ts";
+import { isFolder, loadButtons, parseButtons, parseDeck, pressableButtons } from "../src/buttons.ts";
 import type { Action } from "../src/buttons.ts";
 import { DEFAULT_PORT, loadOrCreateConfig as loadOrCreateConfigOn } from "../src/config.ts";
 import { createMacosPlatform } from "../src/platform/macos.ts";
@@ -49,6 +49,8 @@ function fakeDeps(overrides: Partial<ActionDeps> = {}) {
     allowShell: false,
     platform: windows,
     spawn,
+    // Las rutas de estas pruebas no existen en disco.
+    exists: () => true,
     ...overrides,
   };
   return { deps, spawns, taps };
@@ -263,12 +265,15 @@ describe("hotkey y media", () => {
 });
 
 describe("validación de buttons.local.json", () => {
-  it("el archivo de ejemplo es válido y cubre los cinco tipos", () => {
+  it("el archivo de ejemplo es válido, trae 3 perfiles, una carpeta y todos los tipos", () => {
     const raw: unknown = JSON.parse(
       readFileSync(join(import.meta.dirname, "..", "buttons.example.json"), "utf8"),
     );
-    const types = new Set(parseButtons(raw).map((b) => b.action.type));
-    expect([...types].sort()).toEqual(["hotkey", "media", "open", "shell", "url"]);
+    const profiles = parseDeck(raw);
+    expect(profiles).toHaveLength(3);
+    expect(profiles.some((p) => p.buttons.some(isFolder))).toBe(true);
+    const types = new Set(profiles.flatMap((p) => pressableButtons(p.buttons)).map((b) => b.action.type));
+    expect([...types].sort()).toEqual(["hotkey", "media", "multi", "open", "shell", "url"]);
   });
 
   it("si falta buttons.local.json se crea desde el ejemplo", () => {
@@ -279,7 +284,7 @@ describe("validación de buttons.local.json", () => {
     );
     const first = loadButtons(dir);
     expect(first.created).toBe(true);
-    expect(first.buttons).toHaveLength(1);
+    expect(first.profiles[0]?.buttons).toHaveLength(1);
     expect(loadButtons(dir).created).toBe(false);
   });
 

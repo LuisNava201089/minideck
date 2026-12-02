@@ -24,7 +24,15 @@ final class ButtonCell: UICollectionViewCell {
     static let reuseID = "ButtonCell"
 
     private let titleLabel = UILabel()
+    private let detailLabel = UILabel()
     private let overlay = UIView()
+    private var textColor: UIColor = .white
+    /// Lo que dice la segunda línea sin una multi en curso.
+    private var idleDetail: String?
+
+    var detailText: String? {
+        return detailLabel.isHidden ? nil : detailLabel.text
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -37,17 +45,28 @@ final class ButtonCell: UICollectionViewCell {
         titleLabel.numberOfLines = 3
         titleLabel.adjustsFontSizeToFitWidth = true
         titleLabel.minimumScaleFactor = 0.6
-        contentView.addSubview(titleLabel)
+
+        detailLabel.font = UIFont.systemFont(ofSize: 15, weight: .medium)
+        detailLabel.textAlignment = .center
+        detailLabel.isHidden = true
+
+        let texts = UIStackView(arrangedSubviews: [titleLabel, detailLabel])
+        texts.translatesAutoresizingMaskIntoConstraints = false
+        texts.axis = .vertical
+        texts.spacing = 4
+        contentView.addSubview(texts)
 
         overlay.translatesAutoresizingMaskIntoConstraints = false
         overlay.alpha = 0
         overlay.isUserInteractionEnabled = false
-        contentView.addSubview(overlay)
+        // Debajo de los textos: el avance se lee encima del oscurecido.
+        contentView.insertSubview(overlay, belowSubview: texts)
 
         NSLayoutConstraint.activate([
-            titleLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 10),
-            titleLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -10),
-            titleLabel.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            texts.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 10),
+            texts.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -10),
+            texts.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            texts.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor, constant: 6),
             overlay.topAnchor.constraint(equalTo: contentView.topAnchor),
             overlay.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
             overlay.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
@@ -65,12 +84,41 @@ final class ButtonCell: UICollectionViewCell {
         overlay.alpha = 0
     }
 
-    func configure(with button: DeckButton) {
+    /// `progress` no nil: hay una multi corriendo en este botón.
+    func configure(with button: DeckButton, progress: String? = nil) {
         let background = HexColor.parse(button.color) ?? Theme.bar
         contentView.backgroundColor = background
-        titleLabel.textColor = HexColor.textColor(on: background)
+        textColor = HexColor.textColor(on: background)
         titleLabel.text = button.label
+        if case .folder = button.kind {
+            idleDetail = "Carpeta ›"
+        } else {
+            idleDetail = nil
+        }
+        showIdle()
         accessibilityLabel = button.label
+        if let progress = progress {
+            showProgress(progress)
+        }
+    }
+
+    private func showIdle() {
+        titleLabel.textColor = textColor
+        detailLabel.textColor = textColor
+        setDetail(idleDetail)
+    }
+
+    private func setDetail(_ text: String?) {
+        detailLabel.text = text
+        detailLabel.isHidden = text == nil
+    }
+
+    func showProgress(_ text: String) {
+        showPending()
+        // Sobre el oscurecido, blanco se lee con cualquier color de botón.
+        titleLabel.textColor = .white
+        detailLabel.textColor = .white
+        setDetail(text)
     }
 
     func showPending() {
@@ -80,6 +128,7 @@ final class ButtonCell: UICollectionViewCell {
     }
 
     func flash(ok: Bool) {
+        showIdle()
         overlay.layer.removeAllAnimations()
         overlay.backgroundColor = ok ? Theme.ok : Theme.error
         overlay.alpha = 0.85

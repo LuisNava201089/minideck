@@ -126,8 +126,16 @@ final class Recorder: DeckConnectionDelegate {
         states.append(state)
     }
 
-    func connection(_ connection: DeckConnection, didReceive buttons: [DeckButton]) {
-        self.buttons.append(buttons)
+    /// Avances de multi recibidos, como "id paso/total".
+    var steps: [String] = []
+
+    /// De cada welcome se guardan los botones del primer perfil.
+    func connection(_ connection: DeckConnection, didReceive profiles: [DeckProfile]) {
+        buttons.append(profiles.first?.buttons ?? [])
+    }
+
+    func connection(_ connection: DeckConnection, press id: String, step: Int, of total: Int) {
+        steps.append("\(id) \(step)/\(total)")
     }
 
     func connection(_ connection: DeckConnection, press id: String, finished outcome: PressOutcome) {

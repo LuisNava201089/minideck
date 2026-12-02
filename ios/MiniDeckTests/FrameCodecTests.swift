@@ -117,7 +117,8 @@ final class FrameCodecTests: XCTestCase {
     func testDecodeWelcomeSkipsInvalidButtons() throws {
         let json = "{\"type\":\"welcome\",\"host\":\"pc\",\"buttons\":[{\"id\":\"a\",\"label\":\"A\",\"color\":\"#000000\"},5,{\"label\":\"sin id\"}]}"
         let message = try Messages.decode(Data(json.utf8))
-        XCTAssertEqual(message, .welcome(host: "pc", buttons: [DeckButton(id: "a", label: "A", color: "#000000")]))
+        let general = DeckProfile(id: "general", name: "General", buttons: [DeckButton(id: "a", label: "A", color: "#000000")])
+        XCTAssertEqual(message, .welcome(host: "pc", profiles: [general]))
     }
 
     func testDecodeResultWithNullId() throws {

@@ -54,44 +54,67 @@ Edita `buttons.local.json` y reinicia el servidor. Si el archivo tiene un error,
 
 ```json
 {
-  "buttons": [
+  "version": 2,
+  "profiles": [
     {
-      "id": "copiar",
-      "label": "Copiar",
-      "color": "#3B82F6",
-      "action": { "type": "hotkey", "keys": ["ctrl", "c"] }
+      "id": "general",
+      "name": "General",
+      "buttons": [
+        { "id": "copiar", "label": "Copiar", "color": "#3B82F6", "action": { "type": "hotkey", "keys": ["ctrl", "c"] } },
+        { "id": "juegos", "label": "Juegos", "color": "#7C3AED", "type": "folder", "buttons": [] }
+      ]
     }
   ]
 }
 ```
 
+- De 1 a 16 perfiles, cada uno con `id`, `name` y `buttons`. En total, hasta 256 botones.
+- **Carpetas:** un botón con `"type": "folder"` y su lista `buttons`, sin `action`. Hasta 3 niveles.
+- **Migración:** un archivo de la versión 1 (`{ "buttons": [...] }`) se convierte solo al arrancar: su lista pasa al perfil "General" y el original queda en `buttons.local.v1.bak.json` (ignorado por git; nunca se pisa un respaldo anterior). Si el v1 tiene errores no se toca.
+
 | Campo | Regla |
 |---|---|
-| `id` | Único. Solo minúsculas, números, `_` y `-` (1 a 64 caracteres). |
+| `id` | Único en todo el archivo. Solo minúsculas, números, `_` y `-` (1 a 64 caracteres). |
 | `label` | Texto del botón, 1 a 64 caracteres. |
 | `color` | `#RRGGBB`. |
-| `action` | Uno de los tipos de abajo. |
+| `action` | Uno de los tipos de abajo (las carpetas no llevan). |
 
 Tipos de `action`:
 
 | `type` | Campos | Ejemplo |
 |---|---|---|
 | `hotkey` | `keys`: de 1 a 5 teclas. Todas menos la última deben ser modificadores. | `{ "type": "hotkey", "keys": ["ctrl", "shift", "s"] }` |
-| `open` | `target`: app, archivo o carpeta. | `{ "type": "open", "target": "notepad" }` |
-| `url` | `url`: solo `http://` o `https://`. | `{ "type": "url", "url": "https://example.com/" }` |
+| `open` | `target`: app, archivo o carpeta. Opcional `admin: true`: pide elevación (solo Windows). | `{ "type": "open", "target": "notepad" }` |
+| `url` | `url`: solo `http://`, `https://` o `steam://` (sin espacios ni comillas). | `{ "type": "url", "url": "https://example.com/" }` |
 | `media` | `key`: `playpause`, `next`, `prev`, `volup`, `voldown` o `mute`. | `{ "type": "media", "key": "volup" }` |
 | `shell` | `cmd`: comando a ejecutar. Requiere `allowShell: true`. | `{ "type": "shell", "cmd": "echo hola" }` |
+| `multi` | `steps`: de 1 a 20 pasos; cada uno es una acción de arriba o `{ "wait": ms }` (1 a 10000). Sin `multi` dentro. | `{ "type": "multi", "steps": [{ "type": "open", "target": "notepad" }, { "wait": 1000 }] }` |
 
 Teclas de `hotkey`:
 
 - Modificadores: `ctrl`, `alt`, `shift`, `win` (en Mac: `cmd`; `option` equivale a `alt`).
 - Teclas: letras `a`–`z`, números `0`–`9`, `f1`–`f24`, `enter`, `tab`, `esc`, `space`, `backspace`, `delete`, `insert`, `home`, `end`, `pageup`, `pagedown`, `up`, `down`, `left`, `right`, `printscreen`, `capslock`.
 
+### Botones de administrador
+
+> **Advertencia: si el UAC de Windows está desactivado, un botón con `admin: true` eleva sin preguntar.** Cualquiera que tenga el token podrá abrir ese programa como administrador. No lo uses con el UAC desactivado.
+
+- Con el UAC activo, el aviso aparece en el PC y lo aceptas o rechazas allí. El servidor no intenta saltarlo.
+- `ok` significa que se pidió la elevación, no que la aceptaste.
+- Cada intento deja una línea en el log con el id del botón y la IP del cliente, sin rutas.
+
+### Multi-acción
+
+- Los pasos van en orden y se detiene en el primero que falla.
+- Mientras corre, los demás botones siguen funcionando. Solo hay una multi a la vez en todo el servidor: otra responde `busy`.
+- Si la conexión que la pidió se corta, los pasos que faltan se cancelan.
+
 Cosas a tener en cuenta:
 
 - **Las teclas van a la ventana que tenga el foco**, igual que si las pulsaras tú.
 - **Los atajos dependen del idioma de cada programa.** En el Bloc de notas en español, `ctrl`+`a` es *Abrir* y seleccionar todo es `ctrl`+`e`. Prueba cada atajo a mano antes de ponerlo en un botón.
 - **Apps que corren como administrador no reciben las teclas.** Windows las descarta en silencio (protección UIPI), así que el botón responde "ok" aunque no haya pasado nada. No corras el servidor como administrador para saltarte esto.
+- Si `target` es una ruta con letra de unidad (o que empieza con `/` en macOS) y no existe, el botón responde `not_found`. Un `.exe` con ruta se abre desde su propia carpeta.
 - `open` en Windows acepta lo mismo que el cuadro *Ejecutar* (Win+R): un nombre de app, una ruta a un archivo o una carpeta. En macOS, un texto sin `/` se trata como nombre de app.
 - **`shell` es peligroso**: cualquiera que tenga el token puede disparar ese comando. Por eso viene deshabilitado; con `allowShell` en `false` el botón responde con error y no ejecuta nada.
 
@@ -111,6 +134,19 @@ Es el mismo servidor que `npm start`, con el emparejamiento habilitado. Al arran
 - El modo solo se activa al arrancar. Si `npm start` ya está corriendo, ciérralo (Ctrl+C) y corre `npm run pair`.
 - El código y el token nunca se escriben en el log. El token viaja por la LAN sin cifrar, igual que en cada `hello`. Al usarse o vencer, el servidor suelta la referencia al código (en JS un string no se puede borrar de memoria; lo libera el recolector).
 
+## Cerrar el servidor
+
+Pulsa **Ctrl+C dos veces en menos de 2 segundos**. Con uno solo avisa y sigue: así un botón "Copiar" con la consola enfocada no lo mata.
+
+Si con `npm start` o `npm run pair` el primer Ctrl+C lo captura npm o cmd (se cierra, o pregunta si deseas terminar el trabajo por lotes), arranca sin ese intermediario:
+
+```
+npm run serve:direct     # lo mismo que node src/index.ts --pair
+node src/index.ts --pair # sin pasar por npm
+```
+
+`serve:direct` también pasa por npm; si el problema sigue, usa la segunda forma.
+
 ## Cliente de prueba
 
 Con el servidor arrancado, en otra terminal:
@@ -129,8 +165,9 @@ TCP. Cada mensaje es un frame: `[1 byte tipo][4 bytes largo, big-endian][payload
 
 | Cliente envía | Servidor responde |
 |---|---|
-| `{"type":"hello","token":"…","client":"…","version":"0.2.0"}` | `{"type":"welcome","host":"…","buttons":[{"id","label","color"}]}`, o `{"type":"error","error":"auth_failed"}` y cierre |
+| `{"type":"hello","token":"…","client":"…","version":"0.2.0"}` | `{"type":"welcome","host":"…","buttons":[…],"profiles":[{"id","name","buttons":[…]}]}`, o `{"type":"error","error":"auth_failed"}` y cierre |
 | `{"type":"press","id":"copiar"}` | `{"type":"result","id":"copiar","ok":true}` o `{"type":"result","id":"…","ok":false,"error":"…"}` |
+| `{"type":"press","id":"<multi>"}` | varios `{"type":"progress","id":"…","step":2,"total":3,"waitMs":0}` y al final el `result`; si falla, con `step` y `total` |
 | `{"type":"ping"}` | `{"type":"pong"}` |
 | `{"type":"pair","code":"123456","client":"…","version":"0.3.0"}` (antes de autenticar) | `{"type":"paired","token":"…","host":"…"}`, o `{"type":"error","error":"auth_failed"}` y cierre; fuera del modo emparejamiento (o código vencido/usado/anulado), `{"type":"error","error":"auth_failed","detail":"pairing_off"}` y cierre |
 
@@ -150,8 +187,10 @@ TCP. Cada mensaje es un frame: `[1 byte tipo][4 bytes largo, big-endian][payload
 - Tras 5 fallos de autenticación en 10 minutos desde una misma IP, esa IP queda bloqueada 60 segundos. Cuentan como fallo: token equivocado, `hello` mal formado (o que queda a medias hasta el timeout) y frame inválido antes de autenticar. Una conexión que no manda nada se corta a los 3 segundos pero no cuenta.
 - Un `hello` que queda a medias porque **el cliente se desconectó** tampoco cuenta como fallo, a propósito. Con medio `hello` no se llegó a comparar ningún token, así que no hubo intento de adivinarlo; y es justo lo que le pasa a un teléfono legítimo que pierde el Wi-Fi mientras conecta: contarlo lo bloquearía 60 segundos por un problema de red. El abuso de abrir y cortar conexiones ya está acotado por los cupos (2 sin autenticar por IP, 6 en total).
 - Mientras dura el bloqueo se corta todo lo que venga de esa IP sin responder, **también con el token correcto** y también en conexiones abiertas antes del bloqueo. Ojo: si otro equipo comparte la IP del iPad (por ejemplo detrás del mismo router NAT), sus fallos también lo bloquean.
-- El cliente solo recibe `id`, `label` y `color` de cada botón; nunca la acción.
-- Errores de `press`: `unknown_button`, `bad_request`, `shell_disabled`, `bad_action`, `action_failed`.
+- El cliente recibe `id`, `label` y `color` de cada botón; las carpetas suman `type: "folder"` y `buttons`, y las multi `type: "multi"` y `steps` (cuántas acciones). Nunca la acción.
+- `buttons` en el `welcome` es para builds antiguos: los del primer perfil, sin carpetas.
+- `progress` se manda antes de cada acción y de cada espera; `waitMs` dice cuánto va a durar la espera para que el cliente extienda su plazo.
+- Errores de `press`: `unknown_button`, `bad_request`, `shell_disabled`, `bad_action`, `action_failed`, `not_found`, `admin_unsupported`, `busy`, `cancelled`.
 
 ## Pruebas
 

@@ -49,6 +49,20 @@ if (command !== undefined && command !== "list" && command !== "press") {
 }
 if (command === "press" && !pressId) fail("Falta el id: press <id>");
 
+interface Listed {
+  id: string;
+  label: string;
+  color: string;
+  buttons?: Listed[];
+}
+
+function list(buttons: Listed[], indent: string): void {
+  for (const button of buttons) {
+    console.log(`${indent}${button.id.padEnd(20)} ${button.color}  ${button.label}`);
+    if (button.buttons) list(button.buttons, `${indent}  `);
+  }
+}
+
 const socket = connect({ host, port });
 const parser = new FrameParser();
 let done = false;
@@ -76,10 +90,11 @@ socket.on("data", (chunk: Buffer) => {
     const msg = JSON.parse(frame.payload.toString("utf8")) as Record<string, unknown>;
     switch (msg.type) {
       case "welcome": {
-        const buttons = msg.buttons as { id: string; label: string; color: string }[];
-        console.log(`Conectado a "${String(msg.host)}". Botones (${buttons.length}):`);
-        for (const button of buttons) {
-          console.log(`  ${button.id.padEnd(20)} ${button.color}  ${button.label}`);
+        const profiles = msg.profiles as { name: string; buttons: Listed[] }[];
+        console.log(`Conectado a "${String(msg.host)}".`);
+        for (const profile of profiles) {
+          console.log(`Perfil ${profile.name}:`);
+          list(profile.buttons, "  ");
         }
         if (command === "press") {
           console.log(`Presionando "${pressId}"...`);
@@ -89,6 +104,11 @@ socket.on("data", (chunk: Buffer) => {
         }
         break;
       }
+      case "progress":
+        console.log(`  paso ${String(msg.step)}/${String(msg.total)}`);
+        // Una multi puede durar más que el plazo general.
+        timer.refresh();
+        break;
       case "result":
         if (msg.ok === true) {
           console.log(`OK: "${String(msg.id)}" ejecutado.`);

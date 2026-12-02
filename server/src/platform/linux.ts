@@ -14,6 +14,7 @@ export function createLinuxPlatform(deps: LinuxDeps = {}): Platform {
     openCommand(target) {
       return { command: "xdg-open", args: [target], options: {} };
     },
+    localPath: (target) => (target.startsWith("/") ? target : null),
     createKeyboard: () => createRobotKeyboard(deps.loadRobot),
     writePrivateFile(file, data) {
       writeOwnerOnlyFile(file, data);

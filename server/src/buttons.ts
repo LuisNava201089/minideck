@@ -1,18 +1,27 @@
-import { copyFileSync, existsSync, readFileSync } from "node:fs";
+import { constants, copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const BUTTONS_FILE = "buttons.local.json";
 export const BUTTONS_EXAMPLE_FILE = "buttons.example.json";
+/** Respaldo de la versión 1. Ignorado por git (*.bak.json). */
+export const BUTTONS_BACKUP_FILE = "buttons.local.v1.bak.json";
+/** Archivo intermedio de la migración. Ignorado por git (*.local.json). */
+const BUTTONS_TMP_FILE = "buttons.tmp.local.json";
 
 export const MEDIA_KEYS = ["playpause", "next", "prev", "volup", "voldown", "mute"] as const;
 export type MediaKey = (typeof MEDIA_KEYS)[number];
 
-export type Action =
+/** Acciones sueltas: todo menos multi. */
+export type SimpleAction =
   | { type: "hotkey"; keys: string[] }
-  | { type: "open"; target: string }
+  | { type: "open"; target: string; admin?: boolean }
   | { type: "url"; url: string }
   | { type: "media"; key: MediaKey }
   | { type: "shell"; cmd: string };
+
+export type MultiStep = SimpleAction | { wait: number };
+
+export type Action = SimpleAction | { type: "multi"; steps: MultiStep[] };
 
 export interface Button {
   id: string;
@@ -21,16 +30,53 @@ export interface Button {
   action: Action;
 }
 
+/** Botón que abre un sub-grupo en el cliente. No se puede presionar. */
+export interface Folder {
+  id: string;
+  label: string;
+  color: string;
+  type: "folder";
+  buttons: DeckItem[];
+}
+
+export type DeckItem = Button | Folder;
+
+export interface Profile {
+  id: string;
+  name: string;
+  buttons: DeckItem[];
+}
+
+export function isFolder(item: DeckItem): item is Folder {
+  return "type" in item && item.type === "folder";
+}
+
 /** Lo único que ve el cliente: nunca se le manda la acción. */
 export interface PublicButton {
   id: string;
   label: string;
   color: string;
+  type?: "folder" | "multi";
+  /** Solo en carpetas. */
+  buttons?: PublicButton[];
+  /** Solo en multi: cuántas acciones ejecuta (las esperas no cuentan). */
+  steps?: number;
+}
+
+export interface PublicProfile {
+  id: string;
+  name: string;
+  buttons: PublicButton[];
 }
 
 const ID_RE = /^[a-z0-9_-]{1,64}$/;
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const MAX_BUTTONS = 256;
+export const MAX_PROFILES = 16;
+/** Carpetas dentro de carpetas: como mucho tres niveles bajo el perfil. */
+export const MAX_FOLDER_DEPTH = 3;
+export const MAX_STEPS = 20;
+export const MAX_WAIT_MS = 10_000;
 
 /** Modificadores aceptados en hotkey → nombre que entiende la librería de teclado. */
 export const MODIFIERS: Readonly<Record<string, string>> = {
@@ -82,15 +128,24 @@ export function isModifier(name: string): boolean {
   return Object.hasOwn(MODIFIERS, name);
 }
 
-/** Solo http y https. Devuelve la URL normalizada o null. */
-export function normalizeHttpUrl(value: string): string | null {
+const URL_PROTOCOLS: readonly string[] = ["http:", "https:", "steam:"];
+
+/** Solo http, https y steam. Devuelve la URL normalizada o null. */
+export function normalizeUrl(value: string): string | null {
   let url: URL;
   try {
     url = new URL(value);
   } catch {
     return null;
   }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  if (!URL_PROTOCOLS.includes(url.protocol)) return null;
+  if (url.protocol === "steam:") {
+    // En una URL steam:// el parser deja comillas sin codificar y borra saltos
+    // de línea en silencio. Esa cadena llega a la línea de comandos del programa
+    // asociado, así que no se admite nada que pueda partir argumentos.
+    if (/[\s"'\\\u0000-\u001f\u007f]/.test(value)) return null;
+    if (!url.href.startsWith("steam://")) return null;
+  }
   return url.href;
 }
 
@@ -134,11 +189,15 @@ function parseAction(raw: unknown, where: string): Action {
       if (target.startsWith("-") || hasControlChars(target)) {
         throw new Error(`${where}: "target" inválido`);
       }
-      return { type: "open", target };
+      const admin = raw.admin;
+      if (admin !== undefined && typeof admin !== "boolean") {
+        throw new Error(`${where}: open "admin" debe ser true o false`);
+      }
+      return admin === true ? { type: "open", target, admin: true } : { type: "open", target };
     }
     case "url": {
-      const url = typeof raw.url === "string" ? normalizeHttpUrl(raw.url) : null;
-      if (url === null) throw new Error(`${where}: "url" debe ser http:// o https://`);
+      const url = typeof raw.url === "string" ? normalizeUrl(raw.url) : null;
+      if (url === null) throw new Error(`${where}: "url" debe ser http://, https:// o steam://`);
       return { type: "url", url };
     }
     case "media": {
@@ -155,51 +214,151 @@ function parseAction(raw: unknown, where: string): Action {
       }
       return { type: "shell", cmd };
     }
+    case "multi":
+      return parseMulti(raw.steps, where);
     default:
       throw new Error(`${where}: tipo de action desconocido`);
   }
 }
 
-/** Valida el contenido de buttons.local.json. Lanza Error con el motivo. */
+function parseMulti(raw: unknown, where: string): Action {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > MAX_STEPS) {
+    throw new Error(`${where}: multi necesita "steps" con 1 a ${MAX_STEPS} pasos`);
+  }
+  const steps = raw.map((step: unknown, index: number): MultiStep => {
+    const at = `${where}, paso #${index + 1}`;
+    if (!isRecord(step)) throw new Error(`${at}: debe ser un objeto`);
+    if (step.wait !== undefined) {
+      const wait = step.wait;
+      if (step.type !== undefined) throw new Error(`${at}: es una acción o una espera, no ambas`);
+      if (typeof wait !== "number" || !Number.isInteger(wait) || wait < 1 || wait > MAX_WAIT_MS) {
+        throw new Error(`${at}: "wait" debe ser un entero entre 1 y ${MAX_WAIT_MS} (ms)`);
+      }
+      return { wait };
+    }
+    // Se mira antes de validar la acción: así no hay recursión posible.
+    if (step.type === "multi") throw new Error(`${at}: no se permite multi dentro de multi`);
+    return parseAction(step, at) as SimpleAction;
+  });
+  if (steps.every((step) => "wait" in step)) {
+    throw new Error(`${where}: multi necesita al menos una acción`);
+  }
+  return { type: "multi", steps };
+}
+
+interface Header {
+  id: string;
+  label: string;
+  color: string;
+}
+
+function parseHeader(item: Record<string, unknown>, where: string, seen: Set<string>): Header {
+  const { id, label, color } = item;
+  if (typeof id !== "string" || !ID_RE.test(id)) {
+    throw new Error(`${where}: "id" debe cumplir ${ID_RE.source}`);
+  }
+  if (seen.has(id)) throw new Error(`${where}: "id" repetido`);
+  seen.add(id);
+
+  if (typeof label !== "string" || label.length < 1 || label.length > 64) {
+    throw new Error(`${where}: "label" debe tener entre 1 y 64 caracteres`);
+  }
+  if (typeof color !== "string" || !COLOR_RE.test(color)) {
+    throw new Error(`${where}: "color" debe ser #RRGGBB`);
+  }
+  return { id, label, color };
+}
+
+/**
+ * Lista de botones y carpetas. `seen` es compartido por todo el archivo: el
+ * cliente presiona por id, así que no pueden repetirse entre perfiles.
+ */
+function parseItems(raw: unknown[], prefix: string, depth: number, seen: Set<string>): DeckItem[] {
+  return raw.map((item: unknown, index: number): DeckItem => {
+    const where = `${prefix}botón #${index + 1}`;
+    if (!isRecord(item)) throw new Error(`${where}: debe ser un objeto`);
+    const header = parseHeader(item, where, seen);
+    if (seen.size > MAX_BUTTONS) throw new Error(`máximo ${MAX_BUTTONS} botones`);
+
+    if (item.type === undefined) return { ...header, action: parseAction(item.action, where) };
+    if (item.type !== "folder") throw new Error(`${where}: tipo de botón desconocido`);
+    if (item.action !== undefined) throw new Error(`${where}: una carpeta no lleva "action"`);
+    if (!Array.isArray(item.buttons)) throw new Error(`${where}: folder necesita la lista "buttons"`);
+    if (depth >= MAX_FOLDER_DEPTH) {
+      throw new Error(`${where}: máximo ${MAX_FOLDER_DEPTH} niveles de carpetas`);
+    }
+    return { ...header, type: "folder", buttons: parseItems(item.buttons, `${where} > `, depth + 1, seen) };
+  });
+}
+
+/** Valida el formato de la versión 1 (lista plana). Lanza Error con el motivo. */
 export function parseButtons(raw: unknown): Button[] {
   if (!isRecord(raw) || !Array.isArray(raw.buttons)) {
     throw new Error('se esperaba un objeto con la lista "buttons"');
   }
-  if (raw.buttons.length > MAX_BUTTONS) {
-    throw new Error(`máximo ${MAX_BUTTONS} botones`);
+  const items = parseItems(raw.buttons, "", 0, new Set());
+  if (items.some(isFolder)) throw new Error("las carpetas requieren la versión 2");
+  return items as Button[];
+}
+
+/** Valida el formato de la versión 2 (perfiles). Lanza Error con el motivo. */
+export function parseDeck(raw: unknown): Profile[] {
+  if (!isRecord(raw) || raw.version !== 2 || !Array.isArray(raw.profiles)) {
+    throw new Error('se esperaba { "version": 2, "profiles": [...] }');
   }
-
+  if (raw.profiles.length < 1 || raw.profiles.length > MAX_PROFILES) {
+    throw new Error(`se necesitan de 1 a ${MAX_PROFILES} perfiles`);
+  }
+  const profileIds = new Set<string>();
   const seen = new Set<string>();
-  const buttons: Button[] = [];
-
-  raw.buttons.forEach((item: unknown, index: number) => {
-    const where = `botón #${index + 1}`;
-    if (!isRecord(item)) throw new Error(`${where}: debe ser un objeto`);
-
-    const { id, label, color } = item;
+  return raw.profiles.map((profile: unknown, index: number): Profile => {
+    const where = `perfil #${index + 1}`;
+    if (!isRecord(profile)) throw new Error(`${where}: debe ser un objeto`);
+    const { id, name, buttons } = profile;
     if (typeof id !== "string" || !ID_RE.test(id)) {
       throw new Error(`${where}: "id" debe cumplir ${ID_RE.source}`);
     }
-    if (seen.has(id)) throw new Error(`${where}: "id" repetido`);
-    seen.add(id);
-
-    if (typeof label !== "string" || label.length < 1 || label.length > 64) {
-      throw new Error(`${where}: "label" debe tener entre 1 y 64 caracteres`);
+    if (profileIds.has(id)) throw new Error(`${where}: "id" de perfil repetido`);
+    profileIds.add(id);
+    if (typeof name !== "string" || name.length < 1 || name.length > 64) {
+      throw new Error(`${where}: "name" debe tener entre 1 y 64 caracteres`);
     }
-    if (typeof color !== "string" || !COLOR_RE.test(color)) {
-      throw new Error(`${where}: "color" debe ser #RRGGBB`);
-    }
-
-    buttons.push({ id, label, color, action: parseAction(item.action, where) });
+    if (!Array.isArray(buttons)) throw new Error(`${where}: falta la lista "buttons"`);
+    return { id, name, buttons: parseItems(buttons, `${where}, `, 0, seen) };
   });
+}
 
-  return buttons;
+/** Documento v2 equivalente a un v1 ya validado: su lista pasa al perfil "General". */
+export function migrateV1(raw: unknown): unknown {
+  parseButtons(raw);
+  const { buttons } = raw as { buttons: unknown[] };
+  return { version: 2, profiles: [{ id: "general", name: "General", buttons }] };
+}
+
+function isV1(raw: unknown): boolean {
+  return isRecord(raw) && raw.version === undefined && Array.isArray(raw.buttons);
+}
+
+/** Copia `file` a un respaldo nuevo, sin pisar nunca uno anterior. */
+function backupV1(file: string, dir: string): string {
+  for (let n = 1; n <= 100; n++) {
+    const name = n === 1 ? BUTTONS_BACKUP_FILE : BUTTONS_BACKUP_FILE.replace(".bak.", `.${n}.bak.`);
+    try {
+      copyFileSync(file, join(dir, name), constants.COPYFILE_EXCL);
+      return name;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    }
+  }
+  throw new Error(`hay demasiados respaldos ${BUTTONS_BACKUP_FILE}; borra alguno`);
 }
 
 export interface LoadedButtons {
-  buttons: Button[];
+  profiles: Profile[];
   /** true si buttons.local.json no existía y se copió desde el ejemplo. */
   created: boolean;
+  /** Nombre del respaldo, solo cuando se acaba de migrar desde la versión 1. */
+  backup?: string;
 }
 
 export function loadButtons(dir: string): LoadedButtons {
@@ -212,17 +371,56 @@ export function loadButtons(dir: string): LoadedButtons {
 
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(file, "utf8"));
+    // El Bloc de notas puede guardar con BOM y JSON.parse no lo acepta.
+    raw = JSON.parse(readFileSync(file, "utf8").replace(/^﻿/, ""));
   } catch {
     throw new Error(`${BUTTONS_FILE} no es JSON válido`);
   }
   try {
-    return { buttons: parseButtons(raw), created };
+    if (!isV1(raw)) return { profiles: parseDeck(raw), created };
+    // Primero se valida todo: un archivo con errores no se toca.
+    const migrated = migrateV1(raw);
+    const profiles = parseDeck(migrated);
+    const backup = backupV1(file, dir);
+    // Escritura atómica: un corte a medias nunca deja el archivo truncado.
+    const tmp = join(dir, BUTTONS_TMP_FILE);
+    writeFileSync(tmp, JSON.stringify(migrated, null, 2) + "\n");
+    renameSync(tmp, file);
+    return { profiles, created, backup };
   } catch (err) {
     throw new Error(`${BUTTONS_FILE}: ${(err as Error).message}`);
   }
 }
 
-export function toPublic(button: Button): PublicButton {
-  return { id: button.id, label: button.label, color: button.color };
+/** Cuántas acciones ejecuta una multi (las esperas no cuentan). */
+export function countActions(steps: MultiStep[]): number {
+  return steps.filter((step) => !("wait" in step)).length;
+}
+
+export function toPublic(item: DeckItem): PublicButton {
+  const header = { id: item.id, label: item.label, color: item.color };
+  if (isFolder(item)) return { ...header, type: "folder", buttons: item.buttons.map(toPublic) };
+  if (item.action.type === "multi") {
+    return { ...header, type: "multi", steps: countActions(item.action.steps) };
+  }
+  return header;
+}
+
+export function toPublicProfile(profile: Profile): PublicProfile {
+  return { id: profile.id, name: profile.name, buttons: profile.buttons.map(toPublic) };
+}
+
+/**
+ * La lista `buttons` del welcome, para builds que no conocen los perfiles: los
+ * del primer perfil, sin carpetas (no podrían abrirlas) y sin campos nuevos.
+ */
+export function legacyButtons(profiles: Profile[]): PublicButton[] {
+  return (profiles[0]?.buttons ?? [])
+    .filter((item) => !isFolder(item))
+    .map((item) => ({ id: item.id, label: item.label, color: item.color }));
+}
+
+/** Todos los botones presionables, incluidos los que están dentro de carpetas. */
+export function pressableButtons(items: DeckItem[]): Button[] {
+  return items.flatMap((item) => (isFolder(item) ? pressableButtons(item.buttons) : [item]));
 }
