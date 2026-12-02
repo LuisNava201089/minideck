@@ -1,7 +1,8 @@
 import UIKit
 
 /// Lista de equipos: tocar elige, (i) edita, deslizar borra, + agrega.
-/// El token se pide en un campo oculto y nunca se vuelve a mostrar.
+/// Agregar = código de 6 dígitos de `npm run pair`; "Avanzado" permite pegar el token.
+/// El token nunca se muestra.
 final class DevicesViewController: UITableViewController {
 
     /// true si cambió el equipo elegido o se editó/borró ese equipo.
@@ -17,10 +18,20 @@ final class DevicesViewController: UITableViewController {
         var token: String
     }
 
-    init(store: DeviceStore, tokens: TokenStore) {
+    private let pairing: DevicePairing
+
+    init(store: DeviceStore, tokens: TokenStore, makePairingClient: (() -> PairingClient)? = nil) {
         self.store = store
         self.tokens = tokens
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.0"
+        self.pairing = DevicePairing(store: store, tokens: tokens, makeClient: makePairingClient ?? {
+            PairingClient(queue: DispatchQueue(label: "cl.cognito.minideck.pairing"), version: version)
+        })
         super.init(style: .plain)
+    }
+
+    deinit {
+        pairing.cancel()
     }
 
     required init?(coder: NSCoder) {
@@ -42,8 +53,9 @@ final class DevicesViewController: UITableViewController {
         dismiss(animated: true, completion: nil)
     }
 
+    /// + pide el código de `npm run pair`; el token a mano queda en "Avanzado".
     @objc private func addDevice() {
-        presentForm(editing: nil, draft: nil, error: nil)
+        presentPairForm(draft: nil, error: nil)
     }
 
     private func updateFooter() {
@@ -181,6 +193,107 @@ final class DevicesViewController: UITableViewController {
             tableView.reloadData()
             updateFooter()
             onChange?(affectsSelected)
+        }
+    }
+
+    // MARK: - Agregar equipo con código
+
+    private struct PairDraft {
+        var name: String
+        var host: String
+        var port: String
+        var code: String
+    }
+
+    private func presentPairForm(draft: PairDraft?, error: String?) {
+        let message = error ?? "Corre npm run pair en el PC y escribe el código de 6 dígitos que muestra."
+        let alert = UIAlertController(title: "Agregar equipo", message: message, preferredStyle: .alert)
+
+        alert.addTextField { field in
+            field.placeholder = "Nombre"
+            field.text = draft?.name
+            field.autocapitalizationType = .sentences
+        }
+        alert.addTextField { field in
+            field.placeholder = "IP del equipo"
+            field.text = draft?.host
+            field.keyboardType = .numbersAndPunctuation
+            field.autocapitalizationType = .none
+            field.autocorrectionType = .no
+        }
+        alert.addTextField { field in
+            field.placeholder = "Puerto (\(DeviceStore.defaultPort))"
+            field.text = draft?.port ?? String(DeviceStore.defaultPort)
+            field.keyboardType = .numberPad
+        }
+        alert.addTextField { field in
+            field.placeholder = "Código de 6 dígitos"
+            // A propósito vacío al reintentar: el código anterior ya no sirve.
+            field.text = nil
+            field.keyboardType = .numberPad
+            field.autocorrectionType = .no
+        }
+
+        // Débil: el alert ya retiene sus acciones; capturarlo fuerte sería un ciclo.
+        weak var weakAlert = alert
+        func read() -> PairDraft? {
+            guard let fields = weakAlert?.textFields, fields.count == 4 else { return nil }
+            return PairDraft(name: fields[0].text ?? "", host: fields[1].text ?? "",
+                             port: fields[2].text ?? "", code: fields[3].text ?? "")
+        }
+
+        let pair = UIAlertAction(title: "Emparejar", style: .default) { [weak self] _ in
+            guard let draft = read() else { return }
+            DispatchQueue.main.async { self?.startPairing(draft) }
+        }
+        alert.addAction(pair)
+        alert.addAction(UIAlertAction(title: "Avanzado: pegar token", style: .default) { [weak self] _ in
+            let typed = read()
+            let draft = Draft(name: typed?.name ?? "", host: typed?.host ?? "",
+                              port: typed?.port ?? String(DeviceStore.defaultPort), token: "")
+            DispatchQueue.main.async { self?.presentForm(editing: nil, draft: draft, error: nil) }
+        })
+        alert.addAction(UIAlertAction(title: "Cancelar", style: .cancel, handler: nil))
+        alert.preferredAction = pair
+        present(alert, animated: true, completion: nil)
+    }
+
+    private func startPairing(_ draft: PairDraft) {
+        let result = DeviceValidator.validatePairing(name: draft.name, host: draft.host,
+                                                     port: draft.port, code: draft.code)
+        let valid: DeviceValidator.Valid
+        switch result {
+        case .failure(let error):
+            presentPairForm(draft: draft, error: error.message)
+            return
+        case .success(let value):
+            valid = value
+        }
+
+        let progress = UIAlertController(title: "Emparejando…", message: "Conectando con \(valid.name)", preferredStyle: .alert)
+        progress.addAction(UIAlertAction(title: "Cancelar", style: .cancel) { [weak self] _ in
+            self?.pairing.cancel()
+        })
+        present(progress, animated: true, completion: nil)
+
+        pairing.pair(valid, code: draft.code) { [weak self, weak progress] outcome in
+            let finish = {
+                guard let self = self else { return }
+                switch outcome {
+                case .success:
+                    self.tableView.reloadData()
+                    self.updateFooter()
+                    // Queda elegido: la Botonera conecta con hello y el token nuevo.
+                    self.onChange?(true)
+                case .failure(let failure):
+                    self.presentPairForm(draft: draft, error: failure.message)
+                }
+            }
+            if let progress = progress, progress.presentingViewController != nil {
+                progress.dismiss(animated: true, completion: finish)
+            } else {
+                finish()
+            }
         }
     }
 }

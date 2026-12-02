@@ -320,7 +320,7 @@ final class DeckConnection {
             resolvePress(id: id, ok: ok, error: error)
         case .pong:
             pongTimer?.cancel(); pongTimer = nil
-        case .error(let code):
+        case .error(let code, _):
             switch code {
             case "auth_failed":
                 rejectAuth()
@@ -331,7 +331,7 @@ final class DeckConnection {
                     fail(gen: gen, reason: "Error del servidor al autenticar")
                 }
             }
-        case .unknown:
+        case .unknown, .paired:
             break
         }
     }

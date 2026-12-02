@@ -4,7 +4,10 @@ import { resolve } from "node:path";
 import { runAction } from "./actions.ts";
 import { BUTTONS_FILE, loadButtons } from "./buttons.ts";
 import { CONFIG_FILE, loadOrCreateConfig } from "./config.ts";
+import { createInterface } from "node:readline";
 import { isPrivateIPv4 } from "./net.ts";
+import { PAIR_CODE_TTL_MS, PAIR_MAX_FAILURES, PairingSession } from "./pairing.ts";
+import type { PairEnd } from "./pairing.ts";
 import { currentPlatform } from "./platform/index.ts";
 import type { Platform } from "./platform/index.ts";
 import { createDeckServer } from "./server.ts";
@@ -34,6 +37,27 @@ export interface StartOptions {
   /** Nombre que se manda al cliente en el welcome. Default: el del equipo. */
   hostName?: string;
   exit?: (code: number) => void;
+  /** Modo emparejamiento (npm run pair): muestra un código de 6 dígitos. */
+  pair?: boolean;
+  /** De dónde se lee Enter para generar otro código. Solo se usa si es TTY. */
+  stdin?: NodeJS.ReadableStream & { isTTY?: boolean };
+  /** Opciones del emparejamiento (las pruebas cambian el reloj y el generador). */
+  pairing?: ConstructorParameters<typeof PairingSession>[0];
+}
+
+/** Lo que se muestra cuando el código deja de valer. */
+function pairEndMessage(why: PairEnd, canRenew: boolean): string | null {
+  const next = canRenew ? " Enter = nuevo código." : " Reinicia con npm run pair para otro.";
+  switch (why) {
+    case "used":
+      return `Equipo emparejado. El código ya no vale.${next}`;
+    case "expired":
+      return `El código de emparejamiento venció.${next}`;
+    case "annulled":
+      return `Código anulado tras ${PAIR_MAX_FAILURES} intentos fallidos.${next}`;
+    case "replaced":
+      return null;
+  }
 }
 
 /** Carga la config y los botones y deja el servidor escuchando. */
@@ -60,6 +84,31 @@ export function start(options: StartOptions): Server {
     print(`Se creó ${BUTTONS_FILE} a partir del ejemplo. Edítalo y reinicia.`);
   }
 
+  // Enter = nuevo código, solo con una consola de verdad: sin TTY se ignora.
+  const stdin = options.stdin;
+  const canRenew = options.pair === true && stdin?.isTTY === true;
+  const pairing = options.pair
+    ? new PairingSession({
+        ...options.pairing,
+        onEnd: (why) => {
+          const line = pairEndMessage(why, canRenew);
+          if (line !== null) print(line);
+        },
+      })
+    : undefined;
+  /** Muestra un código nuevo. El token nunca pasa por aquí. */
+  const showNewCode = (): void => {
+    if (!pairing) return;
+    const code = pairing.newCode();
+    print("----------------------------------------------------------------");
+    print(`Código de emparejamiento: ${code}`);
+    print(
+      `Escríbelo en la app (Agregar equipo). Vale ${Math.round(PAIR_CODE_TTL_MS / 1000)} s y un solo uso.` +
+        (canRenew ? " Enter = nuevo código." : ""),
+    );
+    print("----------------------------------------------------------------");
+  };
+
   const keyboard = options.platform.createKeyboard();
   const server = createDeckServer({
     token: config.token,
@@ -68,13 +117,32 @@ export function start(options: StartOptions): Server {
     runAction: (action) =>
       runAction(action, { keyboard, allowShell: config.allowShell, platform: options.platform }),
     log: (line) => print(`[${new Date().toISOString()}] ${line}`),
+    pairing,
   });
+
+  if (canRenew && stdin) {
+    // terminal: false para no tocar el modo de la consola (Ctrl+C sigue igual).
+    const lines = createInterface({ input: stdin, terminal: false });
+    lines.on("line", () => {
+      if (server.listening) showNewCode();
+    });
+    lines.on("error", () => {});
+    server.on("close", () => {
+      lines.close();
+      pairing?.stop();
+    });
+  } else if (pairing) {
+    server.on("close", () => pairing.stop());
+  }
 
   server.on("error", (err: NodeJS.ErrnoException) => {
     if (err.code === "EADDRINUSE") {
       printError(
         `El puerto ${port} ya está en uso. Cierra el otro proceso o cambia "port" en ${CONFIG_FILE}.`,
       );
+      if (options.pair) {
+        printError("Si es MiniDeck que ya está corriendo, ciérralo y vuelve a correr npm run pair.");
+      }
     } else if (err.code === "EACCES") {
       printError(`Sin permiso para escuchar en el puerto ${port}. Prueba otro puerto.`);
     } else {
@@ -93,17 +161,20 @@ export function start(options: StartOptions): Server {
     print(
       `Botones: ${loaded.buttons.length}. Acciones shell: ${config.allowShell ? "HABILITADAS" : "deshabilitadas"}.`,
     );
+    showNewCode();
   });
 
   return server;
 }
 
-// Solo cuando se ejecuta directo (npm start); al importarlo no arranca nada.
+// Solo cuando se ejecuta directo (npm start / npm run pair); al importarlo no arranca nada.
 if (import.meta.main) {
   try {
     const server = start({
       dir: resolve(import.meta.dirname, ".."),
       platform: currentPlatform(),
+      pair: process.argv.includes("--pair"),
+      stdin: process.stdin,
     });
     const stop = (): void => {
       server.close();

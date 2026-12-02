@@ -6,6 +6,7 @@ import { toPublic } from "./buttons.ts";
 import type { Action, Button } from "./buttons.ts";
 import { FRAME_JSON, FrameParser, MAX_PAYLOAD, encodeJson } from "./framing.ts";
 import { isPrivateIPv4, toIPv4 } from "./net.ts";
+import type { PairingSession } from "./pairing.ts";
 
 export const HELLO_TIMEOUT_MS = 3000;
 /** Antes de autenticar no hay motivo para aceptar frames grandes. */
@@ -39,6 +40,8 @@ export interface DeckServerOptions {
   tracker?: FailureTracker;
   /** Nunca recibe el token ni el contenido de los mensajes. */
   log?: (line: string) => void;
+  /** Modo emparejamiento (npm run pair). Sin esto, todo `pair` falla con pairing_off. */
+  pairing?: PairingSession;
   /** De dónde sale la dirección remota. Solo las pruebas lo cambian. */
   remoteAddressOf?: (socket: Socket) => string | undefined;
 }
@@ -56,6 +59,12 @@ function isValidHello(msg: Record<string, unknown>): msg is { token: string } {
     client.length <= 64 &&
     typeof version === "string"
   );
+}
+
+/** Forma de un `pair`. El código se evalúa aparte, como intento de emparejamiento. */
+function isValidPair(msg: Record<string, unknown>): boolean {
+  const { client, version } = msg;
+  return typeof client === "string" && client.length <= 64 && typeof version === "string";
 }
 
 /** Una conexión viva, vista desde los cupos globales. */
@@ -167,6 +176,8 @@ export function createDeckServer(options: DeckServerOptions): Server {
     let closed = false;
     let holdsSlot = true;
     let gotBytes = false;
+    /** Solo se permite un `pair` por conexión. */
+    let pairTried = false;
     let idleTimer: NodeJS.Timeout | undefined;
     // Las pulsaciones se atienden en orden, una a la vez por conexión.
     let queue: Promise<void> = Promise.resolve();
@@ -200,11 +211,11 @@ export function createDeckServer(options: DeckServerOptions): Server {
     };
 
     /** Manda un error y corta. */
-    const reject = (error: string, countsAsFailure: boolean): void => {
+    const reject = (error: string, countsAsFailure: boolean, detail?: string): void => {
       if (closed) return;
       if (countsAsFailure) tracker.recordFailure(ip);
       stopTimers();
-      socket.end(encodeJson({ type: "error", error }));
+      socket.end(encodeJson(detail === undefined ? { type: "error", error } : { type: "error", error, detail }));
       closed = true;
       // Sigue ocupando su cupo global hasta que el socket se cierre de verdad.
       conn.closing = true;
@@ -287,6 +298,10 @@ export function createDeckServer(options: DeckServerOptions): Server {
       }
 
       if (!authed) {
+        if (isRecord(msg) && msg.type === "pair") {
+          handlePair(msg);
+          return;
+        }
         // Mismo error para hello mal formado y token malo: no se da pistas.
         if (!isRecord(msg) || !isValidHello(msg) || !tokensEqual(msg.token, options.token)) {
           log(`${ip}: autenticación fallida`);
@@ -331,6 +346,35 @@ export function createDeckServer(options: DeckServerOptions): Server {
         default:
           send({ type: "error", error: "unknown_type" });
       }
+    }
+
+    /**
+     * Emparejamiento: un código correcto devuelve el token y la conexión sigue
+     * sin autenticar (mismos topes y timer), esperando el `hello`. Cualquier
+     * otro resultado es un login fallido.
+     */
+    function handlePair(msg: Record<string, unknown>): void {
+      if (pairTried || !isValidPair(msg)) {
+        log(`${ip}: emparejamiento fallido`);
+        reject("auth_failed", true);
+        return;
+      }
+      pairTried = true;
+      // Síncrono: entre evaluar el código y responder no corre nada más, así
+      // que no puede vencer ni consumirlo otro cliente en el medio.
+      const outcome = options.pairing ? options.pairing.tryConsume(msg.code) : "off";
+      if (outcome === "off") {
+        log(`${ip}: emparejamiento fallido (no está en modo emparejamiento)`);
+        reject("auth_failed", true, "pairing_off");
+        return;
+      }
+      if (outcome === "invalid") {
+        log(`${ip}: emparejamiento fallido`);
+        reject("auth_failed", true);
+        return;
+      }
+      log(`${ip}: emparejamiento correcto`);
+      send({ type: "paired", token: options.token, host: options.host });
     }
 
     function handlePress(rawId: unknown): void {

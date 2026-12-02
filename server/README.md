@@ -95,6 +95,22 @@ Cosas a tener en cuenta:
 - `open` en Windows acepta lo mismo que el cuadro *Ejecutar* (Win+R): un nombre de app, una ruta a un archivo o una carpeta. En macOS, un texto sin `/` se trata como nombre de app.
 - **`shell` es peligroso**: cualquiera que tenga el token puede disparar ese comando. Por eso viene deshabilitado; con `allowShell` en `false` el botón responde con error y no ejecuta nada.
 
+## Emparejar el iPad (`npm run pair`)
+
+```
+cd server
+npm run pair
+```
+
+Es el mismo servidor que `npm start`, con el emparejamiento habilitado. Al arrancar muestra un **código de 6 dígitos** (generado con `crypto`), válido **120 s** y de **un solo uso**. En el iPad: **+** → nombre, IP, puerto y código → **Emparejar**. La app recibe el token, lo guarda en el Keychain y conecta.
+
+- **Enter** en la consola genera un código nuevo: anula el anterior y reinicia el contador de intentos. Solo funciona si la consola es interactiva (TTY); si no, se ignora.
+- Cuando el código se usa, vence o se anula, la consola lo avisa y el servidor **sigue funcionando igual que con `npm start`**. No hace falta reiniciarlo.
+- Tras **10 intentos fallidos en total** (sumando todas las IPs) el código se anula; con Enter sale otro.
+- Cada código incorrecto cuenta como un login fallido para el bloqueo por IP (5 fallos = 60 s).
+- El modo solo se activa al arrancar. Si `npm start` ya está corriendo, ciérralo (Ctrl+C) y corre `npm run pair`.
+- El código y el token nunca se escriben en el log. El token viaja por la LAN sin cifrar, igual que en cada `hello`. Al usarse o vencer, el servidor suelta la referencia al código (en JS un string no se puede borrar de memoria; lo libera el recolector).
+
 ## Cliente de prueba
 
 Con el servidor arrancado, en otra terminal:
@@ -116,6 +132,9 @@ TCP. Cada mensaje es un frame: `[1 byte tipo][4 bytes largo, big-endian][payload
 | `{"type":"hello","token":"…","client":"…","version":"0.2.0"}` | `{"type":"welcome","host":"…","buttons":[{"id","label","color"}]}`, o `{"type":"error","error":"auth_failed"}` y cierre |
 | `{"type":"press","id":"copiar"}` | `{"type":"result","id":"copiar","ok":true}` o `{"type":"result","id":"…","ok":false,"error":"…"}` |
 | `{"type":"ping"}` | `{"type":"pong"}` |
+| `{"type":"pair","code":"123456","client":"…","version":"0.3.0"}` (antes de autenticar) | `{"type":"paired","token":"…","host":"…"}`, o `{"type":"error","error":"auth_failed"}` y cierre; fuera del modo emparejamiento (o código vencido/usado/anulado), `{"type":"error","error":"auth_failed","detail":"pairing_off"}` y cierre |
+
+- **`pair`**: solo antes de autenticar y uno por conexión (un segundo `pair` es `auth_failed`). Tras `paired` la conexión sigue **sin autenticar** (mismo tope de 4 KB, mismo plazo de 3 s desde que se abrió) y el cliente manda `hello` ahí mismo o en una conexión nueva. Todo `auth_failed` de `pair`, incluido `pairing_off`, cuenta como fallo para el bloqueo por IP. El código se evalúa de forma síncrona: con dos clientes y el mismo código gana uno solo, y no puede vencer entre la evaluación y la respuesta.
 
 - El primer mensaje debe ser `hello`, con `type` igual a `"hello"`, `token` y `client` string (`client` de hasta 64 caracteres) y `version` **string** (por ejemplo `"0.2.0"`; un número no vale). Si no llega uno válido en 3 segundos, se corta.
 - Antes de autenticar, cualquier otra cosa (JSON que no es un objeto, `null`, un array, un `hello` incompleto) cuenta como `hello` mal formado: `auth_failed` y cierre. Después de autenticar, un mensaje que no es un objeto o que no trae `type` string responde `{"type":"error","error":"bad_message"}` y la conexión sigue; un `type` desconocido responde `unknown_type`.
@@ -136,7 +155,7 @@ TCP. Cada mensaje es un frame: `[1 byte tipo][4 bytes largo, big-endian][payload
 ```
 npm test            # vitest: framing, autenticación, acciones, plataforma, arranque
 npm run typecheck   # tsc --noEmit
-npm run mutants     # Stryker sobre src/framing.ts, src/auth.ts y src/server.ts
+npm run mutants     # Stryker sobre src/framing.ts, src/auth.ts, src/server.ts y src/pairing.ts
 ```
 
 ## Dependencias

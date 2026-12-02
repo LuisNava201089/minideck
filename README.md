@@ -6,7 +6,8 @@ Estado actual: la pestaña **Botonera** se conecta al servidor y muestra sus bot
 
 ## Botonera (app iOS)
 
-- **Equipos**: toca el nombre del equipo (arriba a la izquierda) para agregar, elegir (tocar), editar (ⓘ) o borrar (deslizar). Se pide nombre, IP, puerto (default `47800`) y el token que mostró el servidor. La lista se guarda en el iPad **sin** el token; el token va al Keychain y nunca se vuelve a mostrar. Al editar, dejar el token vacío conserva el actual.
+- **Equipos**: toca el nombre del equipo (arriba a la izquierda) para agregar, elegir (tocar), editar (ⓘ) o borrar (deslizar). La lista se guarda en el iPad **sin** el token; el token va al Keychain y nunca se vuelve a mostrar. Al editar, dejar el token vacío conserva el actual.
+- **Agregar equipo con código**: en el PC corre `npm run pair` (en `server/`); muestra un código de 6 dígitos que vale 120 s y un solo uso. En el iPad toca **+** y escribe nombre, IP, puerto (default `47800`) y el código; **Emparejar** pide el token al PC, lo guarda en el Keychain, elige el equipo y conecta. Errores: "Código incorrecto o vencido" o "El PC no está en modo emparejamiento: corre npm run pair". Ojo: 5 intentos fallidos bloquean la IP del iPad 60 s. Para casos raros, **Avanzado: pegar token** abre el formulario con el token a mano.
 - **Estado**: punto de color y texto (conectando, autenticando, conectado, desconectado con el motivo, en pausa, token rechazado).
 - **Reconexión**: ante un corte, `idle_timeout` o falta de `pong` (5 s), reintenta a los 1, 2, 4, 8, 16 y 30 s. El contador vuelve a 1 s solo tras 10 s conectado. Al ir a background corta; al volver, reconecta.
 - **Token rechazado** (`auth_failed`): no reintenta solo, porque 5 fallos bloquean la IP 60 s. Edita el equipo o toca **Reintentar** (un único intento).

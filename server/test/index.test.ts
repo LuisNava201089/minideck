@@ -1,6 +1,7 @@
 // Arranque completo (src/index.ts) en una carpeta temporal, en 127.0.0.1 y
 // con puerto efímero. La plataforma es de prueba: sin icacls ni teclado real.
 import { once } from "node:events";
+import { PassThrough } from "node:stream";
 import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import type { AddressInfo, Server } from "node:net";
 import { tmpdir } from "node:os";
@@ -9,7 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { CONFIG_FILE } from "../src/config.ts";
 import { start } from "../src/index.ts";
 import { createWindowsPlatform } from "../src/platform/windows.ts";
-import { hello, newToken, openClient } from "./helpers.ts";
+import { hello, newToken, openClient, sleep, until } from "./helpers.ts";
 
 const servers: Server[] = [];
 const tempDirs: string[] = [];
@@ -154,5 +155,159 @@ describe("index.ts: arranque", () => {
     client.destroy();
     await client.closed;
     await stop();
+  });
+});
+
+/** Arranca en modo pair con stdin inyectable. */
+async function bootPair(dir: string, stdin?: PassThrough & { isTTY?: boolean }, pairing = {}) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const server = start({
+    dir,
+    platform: testPlatform(),
+    print: (line) => out.push(line),
+    printError: (line) => err.push(line),
+    port: 0,
+    listenHost: "127.0.0.1",
+    hostName: "equipo-de-prueba",
+    exit: () => {},
+    pair: true,
+    stdin,
+    pairing,
+  });
+  servers.push(server);
+  if (!server.listening) await once(server, "listening");
+  return { out, err, port: (server.address() as AddressInfo).port };
+}
+
+/** Los códigos que la consola mostró, en orden. */
+function shownCodes(lines: string[]): string[] {
+  return lines.flatMap((line) => /Código de emparejamiento: ([0-9]{6})$/.exec(line)?.[1] ?? []);
+}
+
+function pairMsg(code: string): Record<string, unknown> {
+  return { type: "pair", code, client: "vitest", version: "0.3.0" };
+}
+
+async function tryPair(port: number, code: string): Promise<Record<string, unknown> | null> {
+  const c = await openClient(port);
+  c.sendJson(pairMsg(code));
+  const answer = await c.next();
+  c.destroy();
+  await c.closed;
+  return answer;
+}
+
+/** Un login con el token y un press: el servidor funciona como con npm start. */
+async function worksNormally(port: number, token: string): Promise<void> {
+  const c = await openClient(port);
+  c.sendJson(hello(token));
+  const welcome = await c.next();
+  expect(welcome?.type).toBe("welcome");
+  c.sendJson({ type: "ping" });
+  expect(await c.next()).toEqual({ type: "pong" });
+  c.destroy();
+  await c.closed;
+}
+
+function tty(): PassThrough & { isTTY?: boolean } {
+  const stream = new PassThrough() as PassThrough & { isTTY?: boolean };
+  stream.isTTY = true;
+  return stream;
+}
+
+describe("index.ts: npm run pair", () => {
+  it("muestra un código de 6 dígitos y Enter = nuevo código; nunca el token", async () => {
+    const dir = newDir();
+    await boot(dir).then((b) => b.stop());
+    const token = savedToken(dir);
+    const { out, port } = await bootPair(dir, tty());
+    const [code] = shownCodes(out);
+    expect(code).toMatch(/^[0-9]{6}$/);
+    expect(out.join("\n")).toContain("Enter = nuevo código");
+    expect(out.join("\n")).toContain("120 s");
+    const paired = await tryPair(port, code as string);
+    expect(paired).toEqual({ type: "paired", token, host: "equipo-de-prueba" });
+    expect(out.join("\n")).toContain("Equipo emparejado");
+    // El token no aparece en nada de lo impreso en modo pair.
+    expect(count(out, token)).toBe(0);
+  });
+
+  it("después de emparejar sigue funcionando igual que npm start", async () => {
+    const dir = newDir();
+    await boot(dir).then((b) => b.stop());
+    const { out, port } = await bootPair(dir, tty());
+    const paired = await tryPair(port, shownCodes(out)[0] as string);
+    await worksNormally(port, paired?.token as string);
+    await worksNormally(port, savedToken(dir));
+  });
+
+  it("después de que vence el código sigue funcionando igual que npm start", async () => {
+    const dir = newDir();
+    await boot(dir).then((b) => b.stop());
+    let t = 0;
+    const { out, port } = await bootPair(dir, tty(), { now: () => t });
+    const [code] = shownCodes(out);
+    t = 120_000;
+    expect(await tryPair(port, code as string)).toEqual({ type: "error", error: "auth_failed", detail: "pairing_off" });
+    expect(out.join("\n")).toContain("venció");
+    await worksNormally(port, savedToken(dir));
+  });
+
+  it("Enter genera un código nuevo, anula el anterior y reinicia los 10 fallos", async () => {
+    const dir = newDir();
+    await boot(dir).then((b) => b.stop());
+    const codes = ["111111", "222222", "333333"];
+    const stdin = tty();
+    const { out, port } = await bootPair(dir, stdin, { generate: () => codes.shift() as string });
+    expect(shownCodes(out)).toEqual(["111111"]);
+    // 2 fallos contra el primero (menos de 5: la IP no se bloquea).
+    for (let i = 0; i < 2; i++) expect((await tryPair(port, "000000"))?.error).toBe("auth_failed");
+    stdin.write("\n");
+    await until(() => shownCodes(out).length === 2);
+    expect(shownCodes(out)).toEqual(["111111", "222222"]);
+    expect(out.join("\n")).not.toContain("venció");
+    // El anterior ya no vale; el nuevo sí.
+    expect(await tryPair(port, "111111")).toEqual({ type: "error", error: "auth_failed" });
+    expect((await tryPair(port, "222222"))?.type).toBe("paired");
+  });
+
+  it("Enter tras emparejar (\\r\\n de Windows) da otro código que también sirve", async () => {
+    const dir = newDir();
+    await boot(dir).then((b) => b.stop());
+    const codes = ["111111", "222222"];
+    const stdin = tty();
+    const { out, port } = await bootPair(dir, stdin, { generate: () => codes.shift() as string });
+    expect((await tryPair(port, "111111"))?.type).toBe("paired");
+    stdin.write("\r\n");
+    await until(() => shownCodes(out).length === 2);
+    expect((await tryPair(port, "222222"))?.type).toBe("paired");
+  });
+
+  it("sin TTY, Enter se ignora sin errores y no se ofrece", async () => {
+    const dir = newDir();
+    await boot(dir).then((b) => b.stop());
+    const stdin = new PassThrough();
+    const { out, err, port } = await bootPair(dir, stdin);
+    expect(out.join("\n")).not.toContain("Enter = nuevo código");
+    stdin.write("\n\n");
+    stdin.end();
+    await sleep(30);
+    expect(shownCodes(out)).toHaveLength(1);
+    expect(err).toEqual([]);
+    expect((await tryPair(port, shownCodes(out)[0] as string))?.type).toBe("paired");
+  });
+
+  it("sin stdin también arranca", async () => {
+    const dir = newDir();
+    const { out } = await bootPair(dir);
+    expect(shownCodes(out)).toHaveLength(1);
+  });
+
+  it("npm start (sin pair) no muestra código y pair responde pairing_off", async () => {
+    const dir = newDir();
+    const { out, port } = await boot(dir);
+    expect(shownCodes(out)).toEqual([]);
+    expect(await tryPair(port, "123456")).toEqual({ type: "error", error: "auth_failed", detail: "pairing_off" });
   });
 });

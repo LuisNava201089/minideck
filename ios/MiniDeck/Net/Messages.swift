@@ -10,7 +10,10 @@ enum ServerMessage: Equatable {
     case welcome(host: String, buttons: [DeckButton])
     case result(id: String?, ok: Bool, error: String?)
     case pong
-    case error(String)
+    /// `detail` aclara algunos errores (p. ej. `pairing_off`).
+    case error(String, detail: String?)
+    /// Respuesta a `pair`: el token para guardar en el Keychain. Nunca se loguea.
+    case paired(token: String, host: String)
     case unknown(String)
 }
 
@@ -30,6 +33,11 @@ enum Messages {
 
     static func press(id: String) -> [String: Any] {
         return ["type": "press", "id": id]
+    }
+
+    /// Emparejamiento con el código de 6 dígitos que muestra `npm run pair`.
+    static func pair(code: String, version: String) -> [String: Any] {
+        return ["type": "pair", "code": code, "client": clientName, "version": version]
     }
 
     static let ping: [String: Any] = ["type": "ping"]
@@ -57,7 +65,9 @@ enum Messages {
         case "pong":
             return .pong
         case "error":
-            return .error(dict["error"] as? String ?? "")
+            return .error(dict["error"] as? String ?? "", detail: dict["detail"] as? String)
+        case "paired":
+            return .paired(token: dict["token"] as? String ?? "", host: dict["host"] as? String ?? "")
         default:
             return .unknown(type)
         }
