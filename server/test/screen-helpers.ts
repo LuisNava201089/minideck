@@ -1,9 +1,12 @@
 // Piezas comunes de las pruebas del espejo de pantalla: un backend que lanza el
 // ffmpeg falso, un cliente que entiende JPEG y un montaje servidor + hub.
 import { spawn as nodeSpawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { connect } from "node:net";
 import type { Socket } from "node:net";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { FRAME_H264, FRAME_JPEG, FRAME_JSON, FrameParser, MAX_PAYLOAD, encodeJson } from "../src/framing.ts";
 import { ScreenError } from "../src/platform/screen.ts";
 import type { CaptureRequest, Monitor, ScreenBackend } from "../src/platform/screen.ts";
@@ -95,9 +98,31 @@ export function fakeBackend(options: FakeBackendOptions = {}): FakeBackend {
   return backend;
 }
 
+/**
+ * Lo que devuelve node cuando el ejecutable no existe: sin pid y con un
+ * "error" ENOENT en el siguiente turno. Es falso porque la guarda de
+ * test/setup/proceso-real.ts no deja lanzar nada que no sea node + fixtures.
+ */
+function missingChild(command: string): ChildProcess {
+  const child = Object.assign(new EventEmitter(), {
+    pid: undefined,
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    exitCode: null as number | null,
+    signalCode: null,
+    kill: () => false,
+  });
+  process.nextTick(() => {
+    child.exitCode = -2;
+    child.emit("error", Object.assign(new Error(`spawn ${command} ENOENT`), { code: "ENOENT", syscall: `spawn ${command}`, path: command }));
+  });
+  return child as unknown as ChildProcess;
+}
+
 /** Igual que el spawn del hub, pero anota el pid de cada proceso lanzado. */
 export function trackedSpawn(pids: number[]): SpawnCapture {
   return (command, args) => {
+    if (command === MISSING_EXECUTABLE) return missingChild(command);
     const child = nodeSpawn(command, args, { shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
     if (child.pid !== undefined) pids.push(child.pid);
     return child;

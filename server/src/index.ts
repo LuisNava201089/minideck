@@ -17,7 +17,7 @@ import { PAIR_CODE_TTL_MS, PAIR_MAX_FAILURES, PairingSession } from "./pairing.t
 import type { PairEnd } from "./pairing.ts";
 import { currentPlatform } from "./platform/index.ts";
 import type { Platform } from "./platform/index.ts";
-import { createPanelServer } from "./panel/http.ts";
+import { createPanelServer, sendsKeys } from "./panel/http.ts";
 import type { PanelServer } from "./panel/http.ts";
 import { DeckStore } from "./panel/store.ts";
 import { ScreenHub } from "./screen.ts";
@@ -67,6 +67,8 @@ export interface StartOptions {
   spawn?: SpawnFn;
   /** Contador de fallos por IP del deck. Solo por código (pruebas): nunca desde config ni panel. */
   tracker?: FailureTracker;
+  /** Espera de Probar antes de mandar teclas. Solo por código (pruebas): nunca desde config ni panel. */
+  testDelayMs?: number;
 }
 
 /** El panel de un servidor arrancado con start(). Para pruebas y para run(). */
@@ -356,6 +358,7 @@ export function start(options: StartOptions): Server {
     const store = new DeckStore({ dir: options.dir, inUse: () => profiles });
     let testRunning = false;
     const panel = createPanelServer({
+      testDelayMs: options.testDelayMs,
       log: (line) => print(`[${new Date().toISOString()}] ${line}`),
       backend: {
         allowShell: config.allowShell,
@@ -393,9 +396,15 @@ export function start(options: StartOptions): Server {
           return { code, ttlMs: pairing.remainingMs(), gen: pairState.gen };
         },
         async test(action, signal) {
-          // Igual que desde el iPad: una multi a la vez en todo el proceso.
+          // Igual que desde el iPad: una multi a la vez en todo el proceso. Y
+          // las teclas de una prueba nunca caen en medio de una multi: esto
+          // corre después de la espera de Probar, así que se mira el candado
+          // en el momento de ejecutar. De aquí a la tecla no hay ningún await
+          // que ceda el turno: una multi no puede empezar entre medio.
           const isMulti = action.type === "multi";
-          if (testRunning || (isMulti && multiLock.running)) throw new ActionError("busy", "ya hay una prueba en curso");
+          if (testRunning || ((isMulti || sendsKeys(action)) && multiLock.running)) {
+            throw new ActionError("busy", "ya hay una prueba o una multi en curso");
+          }
           testRunning = true;
           if (isMulti) multiLock.running = true;
           try {

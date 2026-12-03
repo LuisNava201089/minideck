@@ -5,7 +5,7 @@ export default defineConfig({
     include: ["test/**/*.test.ts"],
     // Las pruebas pesadas con sockets reales corren aparte: npm run test:ataque.
     exclude: ["test/ataque/**", "**/node_modules/**"],
-    setupFiles: ["test/setup/puerto-real.ts"],
+    setupFiles: ["test/setup/puerto-real.ts", "test/setup/proceso-real.ts"],
     testTimeout: 10_000,
   },
 });
