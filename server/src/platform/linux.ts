@@ -27,7 +27,12 @@ export function createLinuxPlatform(deps: LinuxDeps = {}): Platform {
       return { command: "xdg-open", args: [target], options: {} };
     },
     localPath: (target) => (target.startsWith("/") ? target : null),
-    createKeyboard: () => createRobotKeyboard(deps.loadRobot),
+    createKeyboard: () => {
+      // Sin typeText: en X11 la librería traduce cada carácter a una tecla de
+      // la distribución activa y no garantiza el texto exacto (ni acentos).
+      const { tap } = createRobotKeyboard(deps.loadRobot);
+      return { tap };
+    },
     createMic: () => unsupportedMic("Linux"),
     createScreen: () => unsupportedScreen("Linux"),
     writePrivateFile(file, data) {

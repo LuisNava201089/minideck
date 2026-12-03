@@ -59,6 +59,26 @@
         { "id": "obs-mic", "label": "Mutear micro", "color": "#475569", "action": { "type": "obs", "op": "mute-toggle", "input": "@mic1" } },
         { "id": "obs-escenas", "label": "Escenas", "color": "#7C3AED", "type": "obs-scenes" }
       ]
+    },
+    {
+      "id": "desarrollo",
+      "name": "Desarrollo",
+      "buttons": [
+        {
+          "id": "skills",
+          "label": "Skills",
+          "color": "#0EA5E9",
+          "type": "folder",
+          "buttons": [
+            { "id": "skill-equipo", "label": "Equipo", "color": "#1F2937", "action": { "type": "text", "text": "/equipo-experto " } },
+            { "id": "skill-power-platform", "label": "Power Platform", "color": "#1F2937", "action": { "type": "text", "text": "/power-platform " } },
+            { "id": "skill-diseno", "label": "Diseño", "color": "#1F2937", "action": { "type": "text", "text": "/diseno-visual " } },
+            { "id": "skill-arquitecto", "label": "Arquitecto", "color": "#1F2937", "action": { "type": "text", "text": "/arquitecto-de-proyectos " } },
+            { "id": "skill-modelo", "label": "Modelo", "color": "#1F2937", "action": { "type": "text", "text": "/modelo-justo " } },
+            { "id": "skill-seguridad", "label": "Seguridad", "color": "#1F2937", "action": { "type": "text", "text": "/seguridad-repos " } }
+          ]
+        }
+      ]
     }
   ]
 }

@@ -3,6 +3,7 @@
 // textContent (nunca innerHTML). Las rutas son relativas a /<token>/.
 import {
   ACTION_TYPES,
+  MAX_TEXT,
   MEDIA_KEYS,
   MIC_OPS,
   OBS_OPS,
@@ -23,6 +24,7 @@ import {
   sendsKeys,
   slugify,
   textColorOn,
+  textProblem,
   uniqueId,
 } from "./model.js";
 
@@ -978,6 +980,26 @@ function renderActionForm(form, action, { locked = false, inStep = false, rerend
         changed();
       }, locked)));
       break;
+    case "text": {
+      // El texto va EXACTO, sin diálogos ni recortes: el espacio final importa.
+      const input = h("input", { type: "text", class: "mono", value: action.text ?? "", disabled: locked, maxLength: MAX_TEXT, placeholder: "/equipo-experto " });
+      const problem = h("div", { class: "problem" });
+      const paint = () => {
+        problem.textContent = textProblem(action.text) ?? "";
+        input.classList.toggle("bad", problem.textContent !== "");
+      };
+      input.addEventListener("input", () => {
+        action.text = input.value;
+        paint();
+        changed();
+      });
+      paint();
+      add(form,
+        field(inStep ? null : "Texto que escribe", input, problem),
+        h("span", { class: "help" }, "Se escribe tal cual en la ventana que tenga el foco, espacios incluidos. No lleva Enter: el envío lo haces tú."),
+      );
+      break;
+    }
     case "mic":
       add(form, field(inStep ? null : "Micrófono del PC", selectFor(MIC_OPS, action.op, (value) => {
         action.op = value;

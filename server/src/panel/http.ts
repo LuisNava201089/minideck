@@ -200,9 +200,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-const KEY_ACTIONS: ReadonlySet<string> = new Set(["hotkey", "media"]);
+const KEY_ACTIONS: ReadonlySet<string> = new Set(["hotkey", "media", "text"]);
 
-/** true si la acción manda teclas (hotkey o media), sola o como paso de una multi. */
+/** true si la acción manda teclas (hotkey, media o text), sola o como paso de una multi. */
 export function sendsKeys(action: Action): boolean {
   if (action.type === "multi") return action.steps.some((step) => !("wait" in step) && KEY_ACTIONS.has(step.type));
   return KEY_ACTIONS.has(action.type);

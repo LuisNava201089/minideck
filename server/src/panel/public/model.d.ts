@@ -32,6 +32,8 @@ export function itemKind(item: RawItem): "button" | "folder" | "scenes";
 export function dangerReasons(item: RawItem): string[];
 export function hasShell(item: RawItem): boolean;
 export function sendsKeys(item: RawItem): boolean;
+export const MAX_TEXT: number;
+export function textProblem(text: unknown): string | null;
 export function textColorOn(hex: string): string;
 export const ACTION_TYPES: Option[];
 export const MEDIA_KEYS: Option[];

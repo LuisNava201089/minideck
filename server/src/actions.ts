@@ -1,7 +1,7 @@
 import { spawn as nodeSpawn } from "node:child_process";
 import type { SpawnOptions } from "node:child_process";
 import { existsSync } from "node:fs";
-import { MODIFIERS, countActions, normalizeUrl, resolveKey } from "./buttons.ts";
+import { MODIFIERS, countActions, isTypableText, normalizeUrl, resolveKey } from "./buttons.ts";
 import type { Action, MediaKey, MultiStep, ObsAction, SimpleAction } from "./buttons.ts";
 import type { Keyboard, OpenCommand, Platform } from "./platform/index.ts";
 import type { MicOp } from "./platform/mic.ts";
@@ -193,6 +193,16 @@ async function runSimple(action: SimpleAction, deps: ActionDeps, context: RunCon
         throw new ActionError("bad_action", "tecla de media desconocida");
       }
       deps.keyboard.tap(MEDIA_TO_KEY[action.key], []);
+      return;
+    }
+    case "text": {
+      // Se vuelve a mirar aquí: nada que no pase el validador (un Enter, por
+      // ejemplo) llega nunca al teclado. Se manda tal cual, sin recortar.
+      if (!isTypableText(action.text)) throw new ActionError("bad_action", "texto no permitido");
+      if (!deps.keyboard.typeText) {
+        throw new ActionError("text_unsupported", "escribir texto no está disponible en este sistema");
+      }
+      deps.keyboard.typeText(action.text);
       return;
     }
     case "url": {

@@ -206,7 +206,25 @@ export function hasShell(item) {
 
 /** true si alguna acción manda teclas (para la cuenta regresiva de Probar). */
 export function sendsKeys(item) {
-  return actionsOf(item).some((action) => action.type === "hotkey" || action.type === "media");
+  return actionsOf(item).some((action) => action.type === "hotkey" || action.type === "media" || action.type === "text");
+}
+
+/** Largo máximo del texto de una acción text (igual que el servidor). */
+export const MAX_TEXT = 256;
+
+/** Mismo conjunto que NOT_TYPABLE_RE del servidor (src/buttons.ts). */
+const NEWLINE_RE = /[\r\n\u2028\u2029]/;
+const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
+const SURROGATE_RE = /[\ud800-\udfff]/;
+
+/** Qué le falta al texto de una acción text, o null si el servidor lo acepta. Nunca lo recorta. */
+export function textProblem(text) {
+  if (typeof text !== "string" || text.length === 0) return "Escribe el texto.";
+  if (text.length > MAX_TEXT) return `Máximo ${MAX_TEXT} caracteres.`;
+  if (NEWLINE_RE.test(text)) return "Sin saltos de línea: el botón nunca manda Enter.";
+  if (CONTROL_RE.test(text)) return "Sin tabuladores ni caracteres de control.";
+  if (SURROGATE_RE.test(text)) return "Sin emojis ni caracteres fuera del plano básico: saldrían mal.";
+  return null;
 }
 
 /** Color de texto legible sobre `hex` (misma idea que la app). */
@@ -227,6 +245,7 @@ export const ACTION_TYPES = [
   { value: "open", label: "Abrir programa o archivo" },
   { value: "url", label: "Abrir web" },
   { value: "media", label: "Multimedia" },
+  { value: "text", label: "Escribir texto" },
   { value: "mic", label: "Micrófono del PC" },
   { value: "obs", label: "OBS" },
   { value: "multi", label: "Multi-acción" },
@@ -275,6 +294,8 @@ export function defaultAction(type) {
       return { type, url: "https://" };
     case "media":
       return { type, key: "playpause" };
+    case "text":
+      return { type, text: "" };
     case "mic":
       return { type, op: "toggle" };
     case "obs":
@@ -303,6 +324,9 @@ export function actionSummary(action, platform = "windows") {
       return action.url ?? "";
     case "media":
       return label(MEDIA_KEYS, action.key);
+    case "text":
+      // Entre comillas angulares: así se ve el espacio final.
+      return action.text ? `Escribe «${action.text}»` : "(sin texto)";
     case "mic":
       return `Mic: ${label(MIC_OPS, action.op)}`;
     case "obs":
@@ -343,6 +367,7 @@ export const ERROR_TEXT = {
   mic_failed: "Falló el micrófono.",
   mic_timeout: "El micrófono no respondió a tiempo.",
   mic_unsupported: "El mute del micrófono no está disponible en este sistema.",
+  text_unsupported: "Escribir texto no está disponible en este sistema.",
   invalid: "El botón tiene un error.",
 };
 

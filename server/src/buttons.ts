@@ -45,12 +45,31 @@ export const MAX_OBS_NAME = 256;
 /** Mute del micrófono por defecto del equipo. */
 export type MicAction = { type: "mic"; op: MicOp };
 
+/** Largo máximo (en unidades UTF-16, como String#length) del texto de una acción text. */
+export const MAX_TEXT = 256;
+
+/**
+ * Lo que no puede ir en el texto de una acción text: caracteres de control
+ * (C0, DEL y C1: así no hay Enter, tabulador ni nulo), separadores de línea
+ * Unicode y sustitutos UTF-16 (todo lo que está fuera del plano básico, como
+ * los emojis: la librería de teclado los corta y saldrían mal). Sin la bandera
+ * "u" la expresión mira unidades UTF-16, así que un sustituto suelto también cae.
+ */
+const NOT_TYPABLE_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\ud800-\udfff]/;
+
+/** Texto que una acción text puede escribir: 1 a MAX_TEXT caracteres escribibles. Nunca se recorta. */
+export function isTypableText(value: unknown): value is string {
+  return typeof value === "string" && value.length >= 1 && value.length <= MAX_TEXT && !NOT_TYPABLE_RE.test(value);
+}
+
 /** Acciones sueltas: todo menos multi. */
 export type SimpleAction =
   | { type: "hotkey"; keys: string[] }
   | { type: "open"; target: string; admin?: boolean }
   | { type: "url"; url: string }
   | { type: "media"; key: MediaKey }
+  /** Escribe `text` tal cual en la ventana con el foco. Nunca lleva Enter. */
+  | { type: "text"; text: string }
   | { type: "shell"; cmd: string }
   | ObsAction
   | MicAction;
@@ -266,6 +285,15 @@ function parseAction(raw: unknown, where: string): Action {
         throw new Error(`${where}: media "key" debe ser uno de ${MEDIA_KEYS.join("|")}`);
       }
       return { type: "media", key: key as MediaKey };
+    }
+    case "text": {
+      // Se guarda exacto: ni trim ni normalización (el espacio final importa).
+      if (!isTypableText(raw.text)) {
+        throw new Error(
+          `${where}: text necesita "text" con 1 a ${MAX_TEXT} caracteres, sin saltos de línea, tabuladores, caracteres de control ni emojis`,
+        );
+      }
+      return { type: "text", text: raw.text };
     }
     case "shell": {
       const cmd = raw.cmd;

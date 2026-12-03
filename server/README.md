@@ -234,6 +234,8 @@ Qué se puede hacer:
 - las guardias de `Host`, `Origin` y `Sec-Fetch-Site` (contra páginas web y DNS rebinding),
 - y que escucha **solo en `127.0.0.1`**.
 
+Los botones `text` escriben su texto tal cual en la ventana que tenga el foco, sea cual sea: no son un shell y `allowShell` no los bloquea, pero nunca llevan Enter (se rechazan saltos de línea, tabuladores, caracteres de control y emojis), así que no envían nada por sí solos.
+
 Si alguien más usa tu sesión de Windows, o la URL aparece en una captura, cierra MiniDeck: al volver a arrancar el token cambia.
 
 Seguridad (cualquier página web que abras en ese navegador podría intentar hablarle al panel):

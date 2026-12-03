@@ -11,6 +11,12 @@ import { createWindowsPlatform } from "./windows.ts";
 export interface Keyboard {
   /** Pulsa una tecla con modificadores opcionales (nombres de la librería). */
   tap(key: string, modifiers: string[]): void;
+  /**
+   * Escribe `text` exacto en la ventana con el foco, como caracteres Unicode
+   * (no depende de la distribución del teclado). Ausente si el sistema no
+   * puede garantizar los caracteres exactos (Linux).
+   */
+  typeText?(text: string): void;
 }
 
 /** Programa y argumentos para abrir algo. Nunca pasa por un shell. */

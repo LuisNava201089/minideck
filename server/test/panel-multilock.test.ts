@@ -68,7 +68,7 @@ async function boot(options: { waitMs: number; delayMs: number }) {
       account: "EQUIPO-DE-PRUEBA\\usuario-de-prueba",
       runSync: () => ({ status: 0 }),
       // Teclado falso: solo anota.
-      loadRobot: () => ({ keyTap: (name) => void taps.push(name) }),
+      loadRobot: () => ({ keyTap: (name) => void taps.push(name), typeString: (text) => void taps.push(`texto:${text}`) }),
       spawnPicker: () => {
         throw new Error("las pruebas no abren diálogos");
       },

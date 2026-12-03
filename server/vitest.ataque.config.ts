@@ -4,7 +4,7 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     include: ["test/ataque/**/*.test.ts"],
-    setupFiles: ["test/setup/puerto-real.ts", "test/setup/proceso-real.ts"],
+    setupFiles: ["test/setup/puerto-real.ts", "test/setup/proceso-real.ts", "test/setup/teclado-real.ts"],
     testTimeout: 300_000,
   },
 });

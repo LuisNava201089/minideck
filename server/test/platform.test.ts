@@ -90,7 +90,7 @@ describe("platform: teclado", () => {
     let loads = 0;
     const keyboard = createRobotKeyboard(() => {
       loads += 1;
-      return { keyTap: (...args: unknown[]) => taps.push(args) };
+      return { keyTap: (...args: unknown[]) => taps.push(args), typeString: (text: string) => taps.push(["texto", text]) };
     });
     expect(loads).toBe(0);
     keyboard.tap("a", []);
@@ -103,7 +103,7 @@ describe("platform: teclado", () => {
   it("las tres plataformas entregan el teclado con el cargador inyectado", () => {
     for (const create of [createWindowsPlatform, createMacosPlatform, createLinuxPlatform]) {
       const taps: unknown[][] = [];
-      const platform = create({ loadRobot: () => ({ keyTap: (...args: unknown[]) => taps.push(args) }) });
+      const platform = create({ loadRobot: () => ({ keyTap: (...args: unknown[]) => taps.push(args), typeString: () => taps.push(["texto"]) }) });
       platform.createKeyboard().tap("f5", []);
       expect(taps, platform.name).toEqual([["f5"]]);
     }
