@@ -6,11 +6,9 @@ import { closeSync, copyFileSync, existsSync, fsyncSync, openSync, readFileSync,
 import { join } from "node:path";
 import { BUTTONS_FILE, addedShellButtons, parseDeck, serializeDeck } from "../buttons.ts";
 import type { DeckDocument, Profile } from "../buttons.ts";
+import { PANEL_BACKUP_FILE, PANEL_TMP_FILE } from "../data-files.ts";
 
-/** Lo anterior a cada guardado. Ignorado por git (*.bak.json). */
-export const PANEL_BACKUP_FILE = "buttons.local.bak.json";
-/** Archivo intermedio. Ignorado por git (*.local.json). */
-export const PANEL_TMP_FILE = "buttons.panel.tmp.local.json";
+export { PANEL_BACKUP_FILE, PANEL_TMP_FILE };
 
 /** Las operaciones de disco que usa el guardado. Las pruebas cambian alguna para hacerla fallar. */
 export interface StoreFs {

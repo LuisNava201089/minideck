@@ -21,6 +21,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { BUTTONS_BACKUP_FILE, BUTTONS_EXAMPLE_FILE, BUTTONS_FILE, loadButtons } from "../src/buttons.ts";
 import { CONFIG_FILE, loadOrCreateConfig } from "../src/config.ts";
 import { APP_DIR, panelOf, resolveDirs, start } from "../src/index.ts";
+import { MIGRATING_DIR, OBS_FILE } from "../src/data-files.ts";
 import { PANEL_BACKUP_FILE, PANEL_TMP_FILE } from "../src/panel/store.ts";
 import { linuxDataDir, macosDataDir, windowsDataDir } from "../src/platform/data-dir.ts";
 import type { DirFs } from "../src/platform/posix.ts";
@@ -123,12 +124,12 @@ describe("datos: carpeta privada en Windows (icacls falso)", () => {
   it("existente: se repara igual y no se borra nada", () => {
     const { platform, runs } = fakeWindows();
     const dir = tempDir();
-    writeFileSync(join(dir, "algo.local.json"), "dato");
-    mkdirSync(join(dir, "sub"));
+    writeFileSync(join(dir, OBS_FILE), "dato");
+    mkdirSync(join(dir, MIGRATING_DIR));
     platform.preparePrivateDir(dir, () => {});
     expect(runs).toEqual(dirGrant(dir));
-    expect(readdirSync(dir).sort()).toEqual(["algo.local.json", "sub"]);
-    expect(readFileSync(join(dir, "algo.local.json"), "utf8")).toBe("dato");
+    expect(readdirSync(dir).sort()).toEqual([MIGRATING_DIR, OBS_FILE]);
+    expect(readFileSync(join(dir, OBS_FILE), "utf8")).toBe("dato");
   });
 
   it("si falla el primer paso no se quita la herencia; el aviso no lleva rutas", () => {
@@ -183,30 +184,51 @@ describe("datos: carpeta privada en Windows (icacls falso)", () => {
   });
 });
 
-describe("datos: carpeta privada en macOS y Linux (fs falso)", () => {
-  function fakeFs(existing: { mode: number; symlink?: boolean; dir?: boolean } | null, chmodFails = false) {
-    const calls: string[] = [];
-    const fs: DirFs = {
-      lstatSync(path) {
-        calls.push(`lstat ${path}`);
-        if (!existing) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+type Kind = "file" | "dir" | "link";
+function fakeFs(
+  existing: { mode: number; symlink?: boolean; dir?: boolean } | null,
+  chmodFails = false,
+  children: Record<string, Kind> = {},
+) {
+  const calls: string[] = [];
+  const fs: DirFs = {
+    lstatSync(path) {
+      const child = children[path];
+      if (child) {
         return {
-          mode: existing.mode,
-          isDirectory: () => existing.dir ?? true,
-          isSymbolicLink: () => existing.symlink ?? false,
+          mode: 0o600,
+          isFile: () => child === "file",
+          isDirectory: () => child === "dir",
+          isSymbolicLink: () => child === "link",
         };
-      },
-      mkdirSync(path, options) {
-        calls.push(`mkdir ${path} ${options.mode.toString(8)} ${options.recursive}`);
-      },
-      chmodSync(path, mode) {
-        calls.push(`chmod ${path} ${mode.toString(8)}`);
-        if (chmodFails) throw new Error("EPERM /ruta/secreta");
-      },
-    };
-    return { fs, calls };
-  }
+      }
+      calls.push(`lstat ${path}`);
+      if (!existing) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      return {
+        mode: existing.mode,
+        isFile: () => !(existing.dir ?? true) && !existing.symlink,
+        isDirectory: () => existing.dir ?? true,
+        isSymbolicLink: () => existing.symlink ?? false,
+      };
+    },
+    readdirSync(path) {
+      calls.push(`readdir ${path}`);
+      return Object.keys(children)
+        .filter((child) => child.slice(0, child.lastIndexOf("/")) === path)
+        .map((child) => child.slice(child.lastIndexOf("/") + 1));
+    },
+    mkdirSync(path, options) {
+      calls.push(`mkdir ${path} ${options.mode.toString(8)} ${options.recursive}`);
+    },
+    chmodSync(path, mode) {
+      calls.push(`chmod ${path} ${mode.toString(8)}`);
+      if (chmodFails) throw new Error("EPERM /ruta/secreta");
+    },
+  };
+  return { fs, calls };
+}
 
+describe("datos: carpeta privada en macOS y Linux (fs falso)", () => {
   const both = (fs: DirFs) => [createMacosPlatform({ dirFs: fs }), createLinuxPlatform({ dirFs: fs })];
 
   it("inexistente: mkdir 0700 recursivo y chmod 0700", () => {
@@ -265,6 +287,95 @@ describe("datos: carpeta privada en macOS y Linux (fs falso)", () => {
       expect(warns).toHaveLength(1);
       expect(warns[0]).not.toContain("/ruta/secreta");
     }
+  });
+});
+
+describe("datos: guarda de carpeta ajena", () => {
+  it("Windows: perfil falso con otros archivos o subcarpetas: error sin ruta, 0 icacls, nada creado", () => {
+    const cases: [string, (dir: string) => void][] = [
+      ["archivo ajeno", (dir) => writeFileSync(join(dir, "foto.jpg"), "x")],
+      ["subcarpeta ajena", (dir) => mkdirSync(join(dir, "Documentos"))],
+      ["ejemplo", (dir) => writeFileSync(join(dir, BUTTONS_EXAMPLE_FILE), "{}")],
+      ["otro .local.json", (dir) => writeFileSync(join(dir, "algo.local.json"), "x")],
+      ["mayúsculas distintas", (dir) => {
+        // En Windows el nombre no distingue mayúsculas: se borra el otro antes.
+        rmSync(join(dir, CONFIG_FILE));
+        writeFileSync(join(dir, "Config.Local.Json"), "x");
+      }],
+      ["nombre de la lista pero carpeta", (dir) => mkdirSync(join(dir, BUTTONS_FILE))],
+      ["ajeno dentro de .migrando", (dir) => {
+        mkdirSync(join(dir, MIGRATING_DIR));
+        writeFileSync(join(dir, MIGRATING_DIR, "foto.jpg"), "x");
+      }],
+      ["temporal dentro de .migrando", (dir) => {
+        mkdirSync(join(dir, MIGRATING_DIR));
+        writeFileSync(join(dir, MIGRATING_DIR, PANEL_TMP_FILE), "x");
+      }],
+      [".migrando es un archivo", (dir) => writeFileSync(join(dir, MIGRATING_DIR), "x")],
+      [".migrando es un junction", (dir) => {
+        const target = join(dir, "..", `${basename(dir)}-destino`);
+        mkdirSync(target);
+        cleanups.push(() => rmSync(target, { recursive: true, force: true }));
+        symlinkSync(target, join(dir, MIGRATING_DIR), "junction");
+      }],
+    ];
+    for (const [label, fill] of cases) {
+      const root = tempDir();
+      const dir = join(root, "Perfil");
+      mkdirSync(dir);
+      writeFileSync(join(dir, CONFIG_FILE), "{}");
+      fill(dir);
+      const before = readdirSync(dir).sort();
+      const { platform, runs } = fakeWindows();
+      let message = "";
+      try {
+        platform.preparePrivateDir(dir, () => {});
+      } catch (err) {
+        message = (err as Error).message;
+      }
+      expect(message, label).toMatch(/no son de MiniDeck/);
+      expect(message, label).not.toContain(root);
+      expect(message, label).not.toContain("foto");
+      expect(runs, label).toEqual([]);
+      expect(readdirSync(dir).sort(), label).toEqual(before);
+    }
+  });
+
+  it("Windows: solo archivos de la lista (con respaldos, temporales y .migrando): se protege", () => {
+    const dir = tempDir();
+    for (const name of [CONFIG_FILE, BUTTONS_FILE, OBS_FILE, PANEL_BACKUP_FILE, BUTTONS_BACKUP_FILE,
+      BUTTONS_BACKUP_FILE.replace(".bak.", ".100.bak."), PANEL_TMP_FILE, "buttons.tmp.local.json"]) {
+      writeFileSync(join(dir, name), "x");
+    }
+    mkdirSync(join(dir, MIGRATING_DIR));
+    writeFileSync(join(dir, MIGRATING_DIR, CONFIG_FILE), "x");
+    const { platform, runs } = fakeWindows();
+    platform.preparePrivateDir(dir, () => {});
+    expect(runs).toEqual(dirGrant(dir));
+  });
+
+  it("macOS y Linux: ajeno = error sin chmod ni mkdir; solo de la lista = se protege", () => {
+    const bad: Record<string, Record<string, "file" | "dir" | "link">> = {
+      archivo: { "/d/foto.jpg": "file" },
+      carpeta: { "/d/Documentos": "dir" },
+      enlace: { [`/d/${CONFIG_FILE}`]: "link" },
+      migrandoEnlace: { [`/d/${MIGRATING_DIR}`]: "link" },
+      dentroDeMigrando: { [`/d/${MIGRATING_DIR}`]: "dir", [`/d/${MIGRATING_DIR}/x`]: "file" },
+    };
+    for (const [label, children] of Object.entries(bad)) {
+      const { fs, calls } = fakeFs({ mode: 0o40755 }, false, children);
+      for (const platform of [createMacosPlatform({ dirFs: fs }), createLinuxPlatform({ dirFs: fs })]) {
+        expect(() => platform.preparePrivateDir("/d", () => {}), label).toThrow(/no son de MiniDeck/);
+      }
+      expect(calls.some((c) => c.startsWith("chmod") || c.startsWith("mkdir")), label).toBe(false);
+    }
+    const good = fakeFs({ mode: 0o40755 }, false, {
+      [`/d/${CONFIG_FILE}`]: "file",
+      [`/d/${MIGRATING_DIR}`]: "dir",
+      [`/d/${MIGRATING_DIR}/${BUTTONS_FILE}`]: "file",
+    });
+    createLinuxPlatform({ dirFs: good.fs }).preparePrivateDir("/d", () => {});
+    expect(good.calls.filter((c) => c.startsWith("chmod"))).toEqual(["chmod /d 700"]);
   });
 });
 
@@ -405,11 +516,11 @@ describe("datos: --data-dir", () => {
     const first = fakeWindows();
     resolveDirs(["--data-dir", data], first.platform, app, () => {});
     expect(first.runs).toEqual(dirGrant(data));
-    writeFileSync(join(data, "dato.local.json"), "x");
+    writeFileSync(join(data, OBS_FILE), "x");
     const second = fakeWindows();
     resolveDirs(["--data-dir", data], second.platform, app, () => {});
     expect(second.runs).toEqual(dirGrant(data));
-    expect(readdirSync(data)).toEqual(["dato.local.json"]);
+    expect(readdirSync(data)).toEqual([OBS_FILE]);
   });
 
   it("botones desde el ejemplo de appDir; respaldos y temporales del panel en dataDir", async () => {

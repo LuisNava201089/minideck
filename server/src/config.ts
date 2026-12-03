@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { CONFIG_FILE, migrationPending } from "./data-files.ts";
 import type { Platform } from "./platform/index.ts";
 import {
   SCREEN_DEFAULT_FPS,
@@ -20,7 +21,7 @@ import type { H264Settings } from "./screen.ts";
 export const DEFAULT_PORT = 47800;
 /** Panel de configuración: solo en 127.0.0.1. */
 export const DEFAULT_PANEL_PORT = 47801;
-export const CONFIG_FILE = "config.local.json";
+export { CONFIG_FILE };
 
 /** Ajustes del espejo de pantalla (`screen` en el archivo). */
 export interface ScreenConfig {
@@ -136,6 +137,11 @@ export function loadOrCreateConfig(
 ): LoadedConfig {
   const file = join(dir, CONFIG_FILE);
 
+  // Una migración a medias: nunca se genera un token (dejaría al iPad desemparejado).
+  if (migrationPending(dir, lstatSync, join)) {
+    throw new Error(MIGRATION_PENDING);
+  }
+
   if (!existsSync(file)) {
     const config: Config = {
       port: DEFAULT_PORT,
@@ -150,9 +156,22 @@ export function loadOrCreateConfig(
     return { config, created: true };
   }
 
+  return { config: parseConfig(readFileSync(file, "utf8")), created: false };
+}
+
+/** Qué decir si hay una migración a medias en la carpeta de datos. */
+export const MIGRATION_PENDING =
+  "Hay una migración a medias en la carpeta de datos: no se arranca ni se crea ningún token. " +
+  "Vuelve a correr la migración (--data-dir <destino> --migrate-from <carpeta server del repo>) y después arranca MiniDeck.";
+
+/**
+ * Valida el texto de config.local.json sin tocar el disco. Los errores
+ * nombran el campo, nunca su contenido.
+ */
+export function parseConfig(text: string): Config {
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(file, "utf8"));
+    raw = JSON.parse(text);
   } catch {
     throw new Error(`${CONFIG_FILE} no es JSON válido`);
   }
@@ -195,8 +214,5 @@ export function loadOrCreateConfig(
     throw new Error(`${CONFIG_FILE}: "panelPort" debe ser un entero entre 1 y 65535, distinto de "port"`);
   }
 
-  return {
-    config: { port, token, allowShell, allowScreen, screen: parseScreen(obj.screen), panel, panelPort },
-    created: false,
-  };
+  return { port, token, allowShell, allowScreen, screen: parseScreen(obj.screen), panel, panelPort };
 }

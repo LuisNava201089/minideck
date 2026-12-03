@@ -1,0 +1,303 @@
+// Migración del modo repo al modo instalado:
+//
+//   node src/index.ts --data-dir <destino> --migrate-from <origen>
+//
+// Copia (nunca mueve) los archivos de la lista de src/data-files.ts desde la
+// carpeta server/ del repo hasta la carpeta de datos, y sale sin arrancar el
+// servidor. El token no cambia: config.local.json se copia byte a byte.
+//
+// Códigos de salida (el instalador trata 0 y 3 como éxito; cualquier otro,
+// también un crash de node, como error):
+//   0  migrado (o se terminó de limpiar una migración que ya había terminado)
+//   3  nada que migrar: el destino ya tiene config.local.json
+//   1  error: no se copió nada utilizable; los mensajes nunca llevan rutas ni contenido
+//
+// Atomicidad: todo se escribe primero en <destino>/.migrando (con fsync), se
+// compara byte a byte con lo leído del origen y recién entonces se renombra
+// cada archivo a su lugar, config.local.json al ÚLTIMO, y se borra .migrando.
+// Mientras .migrando exista el servidor no arranca ni crea un token.
+//
+// Estados del destino, evaluados en este orden:
+//   E1 sin .migrando, con config  -> 3, no se toca nada.
+//   E2 con .migrando, con config  -> la anterior ya terminó (config va al
+//      último): se valida y se borra .migrando, 0. No se mira el origen.
+//   E3 con .migrando, sin config  -> el intento anterior nunca entró en uso:
+//      lo de la lista que esté en el destino se reemplaza con la copia nueva.
+//   E4 sin .migrando, sin config  -> lo idéntico se salta; lo distinto es un
+//      error con el nombre del archivo y no se mueve nada.
+import {
+  closeSync,
+  fsyncSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmdirSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { join, resolve } from "node:path";
+import { parseConfig } from "./config.ts";
+import { CONFIG_FILE, MIGRATED_FILES, MIGRATING_DIR, assertOnlyMigratedFiles } from "./data-files.ts";
+import type { EntryKind, ListDir } from "./data-files.ts";
+import { canonicalPath } from "./platform/data-dir.ts";
+import type { Platform } from "./platform/index.ts";
+
+export const MIGRATE_FLAG = "--migrate-from";
+export const EXIT_MIGRATED = 0;
+export const EXIT_MIGRATE_ERROR = 1;
+export const EXIT_NOTHING_TO_MIGRATE = 3;
+
+/**
+ * Lo que la migración usa del disco. A propósito no hay forma de copiar un
+ * archivo con sus permisos: se leen bytes y se escriben dentro de la carpeta
+ * ya protegida, así heredan su protección y no la del origen.
+ */
+export interface MigrateFs {
+  /** Tipo sin seguir enlaces; null si no existe. */
+  kind(path: string): EntryKind | null;
+  list: ListDir;
+  readFile(path: string): Buffer;
+  /** Crea el archivo (falla si ya existe). */
+  writeNew(path: string, data: Uint8Array): void;
+  fsync(path: string): void;
+  /** Reemplaza el destino si existe. */
+  rename(from: string, to: string): void;
+  /** Sin padres: el destino ya existe. */
+  mkdir(path: string): void;
+  removeFile(path: string): void;
+  /** Solo carpetas vacías. */
+  removeDir(path: string): void;
+}
+
+function kindOf(path: string): EntryKind | null {
+  try {
+    const stat = lstatSync(path);
+    return stat.isSymbolicLink() ? "other" : stat.isDirectory() ? "dir" : stat.isFile() ? "file" : "other";
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+export const realMigrateFs: MigrateFs = {
+  kind: kindOf,
+  list: (dir) => readdirSync(dir).map((name) => ({ name, kind: kindOf(join(dir, name)) ?? "other" })),
+  readFile: (path) => readFileSync(path),
+  writeNew: (path, data) => writeFileSync(path, data, { flag: "wx" }),
+  fsync(path) {
+    const fd = openSync(path, "r+");
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  },
+  rename: (from, to) => renameSync(from, to),
+  mkdir: (path) => mkdirSync(path),
+  removeFile: (path) => unlinkSync(path),
+  removeDir: (path) => rmdirSync(path),
+};
+
+export interface MigrateOptions {
+  /** Carpeta de origen (server/ del repo). Ruta absoluta. */
+  from: string;
+  /** Carpeta de datos de destino. Ruta absoluta, ya validada contra appDir. */
+  to: string;
+  platform: Platform;
+  /** Avisos de permisos (sin rutas). */
+  warn: (line: string) => void;
+  /** Solo las pruebas lo cambian (para inyectar fallos). */
+  fs?: MigrateFs;
+}
+
+export interface MigrateResult {
+  code: number;
+  /** Una línea para la consola. Sin rutas ni contenido de archivos. */
+  message: string;
+}
+
+/** Error con un mensaje que ya se puede mostrar (sin rutas ni contenido). */
+class MigrateError extends Error {}
+
+const fail = (message: string): never => {
+  throw new MigrateError(message);
+};
+
+const UNFINISHED =
+  "La migración no terminó: vuelve a correrla. Mientras tanto MiniDeck no arranca con esa carpeta de datos.";
+
+/** Corre `fn`; si falla, un mensaje con el paso, el nombre del archivo y solo el código del error. */
+function step<T>(what: string, name: string, fn: () => T, after = ""): T {
+  try {
+    return fn();
+  } catch (err) {
+    if (err instanceof MigrateError) throw err;
+    const code = (err as NodeJS.ErrnoException).code ?? "error";
+    return fail(`No se pudo ${what} ${name} (${code}).${after ? ` ${after}` : ""}`);
+  }
+}
+
+/** Errores propios del servidor (ya sin rutas): se muestran tal cual. */
+function ours<T>(fn: () => T, prefix = ""): T {
+  try {
+    return fn();
+  } catch (err) {
+    return fail(`${prefix}${(err as Error).message}`);
+  }
+}
+
+function safeKind(fs: MigrateFs, path: string, label: string): EntryKind | null {
+  return step("revisar", label, () => fs.kind(path));
+}
+
+/** Borra .migrando solo si es una carpeta de verdad con solo archivos migrables. */
+function removeStage(fs: MigrateFs, stage: string, kind: EntryKind): void {
+  if (kind !== "dir") {
+    fail(`${MIGRATING_DIR} en la carpeta de datos no es una carpeta (es un archivo, un enlace o un junction): revísala a mano.`);
+  }
+  // El listado pasa por step: un error de node trae la ruta y aquí solo sale el código.
+  const list: ListDir = (dir) => step("leer", MIGRATING_DIR, () => fs.list(dir));
+  ours(() => assertOnlyMigratedFiles(stage, list));
+  for (const entry of list(stage)) fs.removeFile(join(stage, entry.name));
+  fs.removeDir(stage);
+}
+
+/** Lee y valida el origen sin escribir nada. Devuelve los archivos en el orden en que se mueven. */
+function readOrigin(fs: MigrateFs, from: string): Map<string, Buffer> {
+  if (safeKind(fs, from, "la carpeta de origen") !== "dir") {
+    fail("La carpeta de origen no existe o no es una carpeta (los enlaces y junctions no valen).");
+  }
+  const files = new Map<string, Buffer>();
+  for (const name of MIGRATED_FILES) {
+    const path = join(from, name);
+    const kind = safeKind(fs, path, name);
+    if (kind === null) continue;
+    if (kind !== "file") fail(`${name} en la carpeta de origen no es un archivo normal (carpeta, enlace o junction).`);
+    files.set(name, step("leer", name, () => fs.readFile(path)));
+  }
+  const config = files.get(CONFIG_FILE);
+  if (!config) return fail(`La carpeta de origen no tiene ${CONFIG_FILE}: no hay nada que migrar desde ahí.`);
+  ours(() => parseConfig(config.toString("utf8")), "Origen: ");
+  return files;
+}
+
+export function migrate(options: MigrateOptions): MigrateResult {
+  try {
+    return run(options);
+  } catch (err) {
+    if (err instanceof MigrateError) return { code: EXIT_MIGRATE_ERROR, message: err.message };
+    // Un error inesperado de node puede traer rutas: solo el código.
+    const code = (err as NodeJS.ErrnoException).code ?? "error";
+    return { code: EXIT_MIGRATE_ERROR, message: `La migración falló (${code}). ${UNFINISHED}` };
+  }
+}
+
+function run(options: MigrateOptions): MigrateResult {
+  const fs = options.fs ?? realMigrateFs;
+  const { platform } = options;
+
+  // 1. Rutas: solo texto y rutas reales. Nada se crea ni se protege todavía.
+  if (platform.localPath(options.from) === null) {
+    fail(`${MIGRATE_FLAG} necesita una ruta absoluta local (en Windows, con letra de unidad).`);
+  }
+  if (platform.localPath(options.to) === null) {
+    fail("La carpeta de datos debe ser una ruta absoluta local (en Windows, con letra de unidad).");
+  }
+  const from = resolve(options.from);
+  const to = resolve(options.to);
+  const realFrom = canonicalPath(from);
+  const realTo = canonicalPath(to);
+  if (platform.isSameOrInside(realFrom, realTo) || platform.isSameOrInside(realTo, realFrom)) {
+    fail("La carpeta de origen y la de datos no pueden ser la misma ni estar una dentro de la otra.");
+  }
+
+  // 2. Estado del destino.
+  const toKind = safeKind(fs, to, "la carpeta de datos");
+  if (toKind !== null && toKind !== "dir") {
+    fail("La carpeta de datos no es una carpeta (es un archivo, un enlace o un junction).");
+  }
+  const stage = join(to, MIGRATING_DIR);
+  const stageKind = toKind ? safeKind(fs, stage, MIGRATING_DIR) : null;
+  const configKind = toKind ? safeKind(fs, join(to, CONFIG_FILE), CONFIG_FILE) : null;
+  if (configKind !== null && configKind !== "file") {
+    fail(`${CONFIG_FILE} en la carpeta de datos no es un archivo normal: revísalo a mano.`);
+  }
+  if (configKind && stageKind === null) {
+    // E1
+    return {
+      code: EXIT_NOTHING_TO_MIGRATE,
+      message: `Nada que migrar: la carpeta de datos ya tiene ${CONFIG_FILE}. No se cambió nada.`,
+    };
+  }
+  if (configKind && stageKind !== null) {
+    // E2: config se mueve al último, así que la anterior terminó; solo falta limpiar.
+    step("borrar la carpeta de trabajo", MIGRATING_DIR, () => removeStage(fs, stage, stageKind));
+    return { code: EXIT_MIGRATED, message: "La migración anterior ya había terminado: se borró su carpeta de trabajo." };
+  }
+
+  // 3. Origen: existe, es una carpeta real y tiene una config válida.
+  const files = readOrigin(fs, from);
+
+  // 4. Qué copiar. E3: lo del intento anterior se reemplaza. E4: idéntico se salta, distinto es error.
+  const retry = stageKind !== null;
+  const copy: string[] = [];
+  const conflicts: string[] = [];
+  let skipped = 0;
+  for (const [name, data] of files) {
+    const there = join(to, name);
+    const kind = toKind && name !== CONFIG_FILE ? safeKind(fs, there, name) : null;
+    if (kind === null || retry) copy.push(name);
+    else if (kind === "file" && step("leer", name, () => fs.readFile(there)).equals(data)) skipped++;
+    else conflicts.push(name);
+  }
+  if (conflicts.length > 0) {
+    fail(
+      `${conflicts.join(", ")}: ya está en la carpeta de datos y es distinto del de origen. ` +
+        "Muévelo fuera de esa carpeta (o bórralo si sobra) y vuelve a migrar. No se copió nada.",
+    );
+  }
+
+  // 5. Carpeta de datos: guarda de carpeta ajena y protección, antes de escribir dentro.
+  ours(() => platform.preparePrivateDir(to, options.warn));
+  if (retry) step("borrar la carpeta de trabajo", MIGRATING_DIR, () => removeStage(fs, stage, stageKind));
+  step("crear la carpeta de trabajo", MIGRATING_DIR, () => fs.mkdir(stage));
+
+  // 6. Escribir con fsync. config por writePrivateFile (ACL propia, sin herencia).
+  for (const name of copy) {
+    const data = files.get(name)!;
+    const path = join(stage, name);
+    step(
+      "escribir",
+      name,
+      () => (name === CONFIG_FILE ? platform.writePrivateFile(path, data, options.warn) : fs.writeNew(path, data)),
+      UNFINISHED,
+    );
+    step("guardar en disco", name, () => fs.fsync(path), UNFINISHED);
+  }
+
+  // 7. Comparar byte a byte lo escrito con lo leído del origen.
+  for (const name of copy) {
+    const written = step("leer de vuelta", name, () => fs.readFile(join(stage, name)), UNFINISHED);
+    if (!written.equals(files.get(name)!)) fail(`La copia de ${name} no coincide con el origen. ${UNFINISHED}`);
+  }
+
+  // 8. A su lugar, en el orden de la lista: config.local.json al último.
+  for (const name of copy) {
+    step("mover", name, () => fs.rename(join(stage, name), join(to, name)), UNFINISHED);
+  }
+
+  // 9. Limpiar. Si falla, todo ya está en su lugar: el reintento es E2.
+  step("borrar la carpeta de trabajo", MIGRATING_DIR, () => removeStage(fs, stage, "dir"),
+    "Todo se copió, pero vuelve a correr la migración para terminar de limpiar.");
+
+  return {
+    code: EXIT_MIGRATED,
+    message:
+      `Migración completa: ${copy.length} archivo(s) copiado(s)` +
+      (skipped > 0 ? `, ${skipped} ya estaba(n) igual(es)` : "") +
+      ". El token no cambió y el origen quedó intacto.",
+  };
+}

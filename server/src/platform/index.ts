@@ -45,7 +45,7 @@ export interface Platform {
    * Si no se pueden restringir los permisos avisa por `warn` (sin el
    * contenido) y el archivo se escribe igual.
    */
-  writePrivateFile(file: string, data: string, warn: (line: string) => void): void;
+  writePrivateFile(file: string, data: string | Uint8Array, warn: (line: string) => void): void;
   /**
    * Carpeta de datos por defecto del modo instalado (Windows: %APPDATA%\MiniDeck).
    * No crea nada. Lanza Error si el sistema no da la base (p. ej. sin APPDATA).
@@ -54,7 +54,9 @@ export interface Platform {
   /**
    * Deja `dir` accesible solo para el usuario actual: la crea si falta (con
    * los padres) y si ya existe la repara sin borrar nada. Lanza Error si no
-   * es una ruta absoluta local o si no es una carpeta de verdad. Si no se
+   * es una ruta absoluta local, si no es una carpeta de verdad, o si tiene
+   * algo que no sea de MiniDeck (assertOnlyMiniDeckFiles): así nunca se
+   * cambian los permisos de una carpeta ajena. Si no se
    * pueden restringir los permisos avisa por `warn` (sin la ruta) y sigue.
    */
   preparePrivateDir(dir: string, warn: (line: string) => void): void;

@@ -1,25 +1,42 @@
-import { chmodSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { posix } from "node:path";
+import { assertOnlyMiniDeckFiles } from "../data-files.ts";
+import type { EntryKind } from "../data-files.ts";
 
 /** macOS y Linux: el archivo nace con modo 0600 (solo el dueño lee y escribe). */
-export function writeOwnerOnlyFile(file: string, data: string): void {
+export function writeOwnerOnlyFile(file: string, data: string | Uint8Array): void {
   writeFileSync(file, data, { mode: 0o600, flag: "wx" });
 }
 
 /** Lo que usa ensureOwnerOnlyDir del disco. Las pruebas pasan uno falso. */
 export interface DirFs {
-  lstatSync(path: string): { mode: number; isDirectory(): boolean; isSymbolicLink(): boolean };
+  lstatSync(path: string): { mode: number; isFile(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean };
+  readdirSync(path: string): string[];
   mkdirSync(path: string, options: { recursive: true; mode: number }): void;
   chmodSync(path: string, mode: number): void;
 }
 
 export const realDirFs: DirFs = {
   lstatSync: (path) => lstatSync(path),
+  readdirSync: (path) => readdirSync(path),
   mkdirSync: (path, options) => void mkdirSync(path, options),
   chmodSync: (path, mode) => chmodSync(path, mode),
 };
 
 const OWNER_ONLY = 0o700;
+
+/** Entradas de `dir` sin seguir enlaces. */
+function listEntries(fs: DirFs, dir: string): { name: string; kind: EntryKind }[] {
+  try {
+    return fs.readdirSync(dir).map((name) => {
+      const stat = fs.lstatSync(posix.join(dir, name));
+      const kind: EntryKind = stat.isSymbolicLink() ? "other" : stat.isDirectory() ? "dir" : stat.isFile() ? "file" : "other";
+      return { name, kind };
+    });
+  } catch {
+    throw new Error("No se pudo leer la carpeta de datos.");
+  }
+}
 
 /**
  * macOS y Linux: `dir` queda en 0700. Si no existe se crea (con los padres);
@@ -38,6 +55,8 @@ export function ensureOwnerOnlyDir(dir: string, warn: (line: string) => void, fs
   if (stat && (stat.isSymbolicLink() || !stat.isDirectory())) {
     throw new Error("La carpeta de datos no es una carpeta (es un archivo o un enlace).");
   }
+  // Antes de crear o cambiar permisos: una carpeta con cosas ajenas no se toca.
+  if (stat) assertOnlyMiniDeckFiles(dir, (d) => listEntries(fs, d), posix.join);
   if (!stat) {
     try {
       fs.mkdirSync(dir, { recursive: true, mode: OWNER_ONLY });

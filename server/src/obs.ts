@@ -9,7 +9,9 @@ import { ActionError } from "./actions.ts";
 import { isObsName } from "./buttons.ts";
 import type { ObsAction } from "./buttons.ts";
 
-export const OBS_FILE = "obs.local.json";
+import { OBS_FILE } from "./data-files.ts";
+
+export { OBS_FILE };
 export const OBS_DEFAULT_HOST = "127.0.0.1";
 export const OBS_DEFAULT_PORT = 4455;
 /** Tope de escenas que se mandan al cliente. */

@@ -40,6 +40,27 @@ Límites que no cambian:
   - nunca pisa: si ya hay datos en `%APPDATA%\MiniDeck`, mandan esos;
   - copia `config.local.json` al final, como marca de que terminó;
   - el token no cambia.
+
+  Implementado en S3 (`src/migrate.ts`): `node src/index.ts --data-dir <destino> --migrate-from <origen>` migra y sale, sin arrancar el servidor.
+
+  | Código | Significa |
+  |---|---|
+  | 0 | Migrado, o se terminó de limpiar una migración que ya había terminado |
+  | 3 | Nada que migrar: el destino ya tiene `config.local.json` (no se toca nada) |
+  | 1 | Error; los mensajes nunca llevan rutas ni contenido de archivos |
+
+  **Para S7:** el instalador trata 0 y 3 como éxito. Cualquier otro código (incluido un crash de node) es un error que impide el primer arranque.
+
+  - Solo se copian los archivos de la lista de `src/data-files.ts`: `config`, `buttons`, `obs` y los respaldos `*.bak.json` que genera el servidor. Nunca los temporales del panel ni `buttons.example.json`. Se leen bytes y se escriben dentro de la carpeta de datos ya protegida, sin `copyFile`. `config.local.json` pasa por `writePrivateFile`.
+  - Todo se escribe primero en `<destino>\.migrando\` (con fsync) y se compara byte a byte contra lo leído del origen. Después se renombra cada archivo a su lugar, `config.local.json` al último, y se borra `.migrando`.
+  - Estados del destino, en este orden:
+    - E1: config sin `.migrando` → 3.
+    - E2: config con `.migrando` → la migración anterior terminó: se borra `.migrando` y devuelve 0.
+    - E3: `.migrando` sin config → lo del intento anterior se reemplaza con la copia nueva. Lo que el origen ya no tiene se deja.
+    - E4: ni config ni `.migrando` → lo idéntico se salta; lo distinto da error con el nombre del archivo ("muévelo fuera de esa carpeta").
+  - **Migración a medias:** mientras exista `.migrando`, el servidor no arranca y nunca genera un token. Se resuelve volviendo a correr la misma migración.
+  - **Guarda de carpeta ajena:** `preparePrivateDir` solo crea o protege la carpeta si no existe, está vacía o tiene solo nombres de esa lista. Si no, da error sin llamar a icacls.
+  - **Dos configs:** en modo repo, si la carpeta de datos por defecto tiene `config.local.json`, se avisa al arrancar (solo se mira si existe).
 - **Firewall:** casilla opcional en el instalador. Un solo UAC (`netsh` con `Verb: runas`) hace dos cosas:
   - borra la regla vieja "MiniDeck" del README, sin error si no existe;
   - crea la nueva: solo `runtime\node.exe`, TCP, puerto 47800, `profile=private`.

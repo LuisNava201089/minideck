@@ -1,8 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { lstatSync, mkdirSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import type { Stats } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, win32 } from "node:path";
+import { assertOnlyMiniDeckFiles } from "../data-files.ts";
+import type { EntryKind } from "../data-files.ts";
 import { sameOrInside, windowsDataDir } from "./data-dir.ts";
 import type { Env } from "./data-dir.ts";
 import type { Platform } from "./index.ts";
@@ -34,6 +36,20 @@ export interface WindowsDeps {
 
 const defaultRunSync: RunSync = (command, args) =>
   spawnSync(command, args, { shell: false, windowsHide: true, stdio: "ignore", timeout: 10_000 });
+
+/** Entradas de `dir` sin seguir enlaces ni junctions (lstat de cada una). */
+function listEntries(dir: string): { name: string; kind: EntryKind }[] {
+  try {
+    return readdirSync(dir).map((name) => {
+      const stat = lstatSync(win32.join(dir, name));
+      const kind: EntryKind = stat.isSymbolicLink() ? "other" : stat.isDirectory() ? "dir" : stat.isFile() ? "file" : "other";
+      return { name, kind };
+    });
+  } catch {
+    // Sin la ruta: el mensaje de node la trae completa.
+    throw new Error("No se pudo leer la carpeta de datos.");
+  }
+}
 
 function currentAccount(): string {
   const user = userInfo().username;
@@ -166,6 +182,8 @@ export function createWindowsPlatform(deps: WindowsDeps = {}): Platform {
       if (stat && (stat.isSymbolicLink() || !stat.isDirectory())) {
         throw new Error("La carpeta de datos no es una carpeta (es un archivo, un enlace o un junction).");
       }
+      // Antes de crear o proteger nada: una carpeta con cosas ajenas no se toca.
+      if (stat) assertOnlyMiniDeckFiles(dir, listEntries, win32.join);
       if (!stat) {
         try {
           mkdirSync(dir, { recursive: true });

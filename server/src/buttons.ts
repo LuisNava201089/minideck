@@ -1,14 +1,17 @@
 import { constants, copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+  BUTTONS_BACKUP_FILE,
+  BUTTONS_BACKUP_MAX,
+  BUTTONS_FILE,
+  BUTTONS_TMP_FILE,
+  buttonsBackupName,
+} from "./data-files.ts";
 import { MIC_OPS } from "./platform/mic.ts";
 import type { MicOp } from "./platform/mic.ts";
 
-export const BUTTONS_FILE = "buttons.local.json";
+export { BUTTONS_BACKUP_FILE, BUTTONS_FILE };
 export const BUTTONS_EXAMPLE_FILE = "buttons.example.json";
-/** Respaldo de la versión 1. Ignorado por git (*.bak.json). */
-export const BUTTONS_BACKUP_FILE = "buttons.local.v1.bak.json";
-/** Archivo intermedio de la migración. Ignorado por git (*.local.json). */
-const BUTTONS_TMP_FILE = "buttons.tmp.local.json";
 
 export const MEDIA_KEYS = ["playpause", "next", "prev", "volup", "voldown", "mute"] as const;
 export type MediaKey = (typeof MEDIA_KEYS)[number];
@@ -443,8 +446,8 @@ function isV1(raw: unknown): boolean {
 
 /** Copia `file` a un respaldo nuevo, sin pisar nunca uno anterior. */
 function backupV1(file: string, dir: string): string {
-  for (let n = 1; n <= 100; n++) {
-    const name = n === 1 ? BUTTONS_BACKUP_FILE : BUTTONS_BACKUP_FILE.replace(".bak.", `.${n}.bak.`);
+  for (let n = 1; n <= BUTTONS_BACKUP_MAX; n++) {
+    const name = buttonsBackupName(n);
     try {
       copyFileSync(file, join(dir, name), constants.COPYFILE_EXCL);
       return name;

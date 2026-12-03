@@ -1,12 +1,16 @@
+import { existsSync, lstatSync } from "node:fs";
 import type { AddressInfo, Server } from "node:net";
 import { hostname, networkInterfaces } from "node:os";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { ActionError, runAction } from "./actions.ts";
 import type { MicRunner, RunContext, SpawnFn } from "./actions.ts";
 import type { FailureTracker } from "./auth.ts";
 import { BUTTONS_FILE, loadButtons, obsInputs, pressableButtons, usesMic, usesObs } from "./buttons.ts";
 import type { Action, Profile } from "./buttons.ts";
-import { CONFIG_FILE, loadOrCreateConfig } from "./config.ts";
+import { CONFIG_FILE, MIGRATION_PENDING, loadOrCreateConfig } from "./config.ts";
+import { migrationPending } from "./data-files.ts";
+import { EXIT_MIGRATE_ERROR, MIGRATE_FLAG, migrate } from "./migrate.ts";
+import type { MigrateFs } from "./migrate.ts";
 import { createInterface } from "node:readline";
 import { MicMonitor } from "./mic.ts";
 import type { MicState } from "./mic.ts";
@@ -146,6 +150,9 @@ function pairEndMessage(why: PairEnd, canRenew: boolean, panel: boolean): string
       return null;
   }
 }
+
+/** Puerto ocupado: lo más probable es que haya dos MiniDeck a la vez. */
+const ANOTHER_MINIDECK = "Puede haber otro MiniDeck abierto (el instalado o el del repo): deja uno solo.";
 
 /** Cuánto hay para confirmar con un segundo Ctrl+C. */
 export const INTERRUPT_WINDOW_MS = 2000;
@@ -329,6 +336,7 @@ export function start(options: StartOptions): Server {
       printError(
         `El puerto ${port} ya está en uso. Cierra el otro proceso o cambia "port" en ${CONFIG_FILE}.`,
       );
+      printError(ANOTHER_MINIDECK);
       if (options.pair) {
         printError("Si es MiniDeck que ya está corriendo, ciérralo y vuelve a correr npm run pair.");
       }
@@ -447,7 +455,8 @@ export function start(options: StartOptions): Server {
       (err: NodeJS.ErrnoException) => {
         printError(
           err.code === "EADDRINUSE"
-            ? `El panel no pudo usar el puerto ${panelPort} (ocupado). Cambia "panelPort" en ${CONFIG_FILE}. MiniDeck sigue funcionando sin panel.`
+            ? `El panel no pudo usar el puerto ${panelPort} (ocupado). ${ANOTHER_MINIDECK} ` +
+              `Si no, cambia "panelPort" en ${CONFIG_FILE}. MiniDeck sigue funcionando sin panel.`
             : `El panel no pudo arrancar (${err.code ?? "error"}). MiniDeck sigue funcionando sin panel.`,
         );
         return null;
@@ -502,11 +511,25 @@ export interface Dirs {
  * entorno elige el modo ni la ruta.
  */
 export function resolveDirs(argv: string[], platform: Platform, appDir: string, warn: (line: string) => void): Dirs {
+  const value = dataDirArg(argv, platform, appDir);
+  if (value === null) return { appDir, dataDir: appDir, installed: false };
+  const dataDir = resolve(value);
+  // Migración a medias: ni se protege ni se crea nada (y nunca un token nuevo).
+  if (migrationPending(dataDir, lstatSync, join)) throw new Error(MIGRATION_PENDING);
+  platform.preparePrivateDir(dataDir, warn);
+  return { appDir, dataDir, installed: true };
+}
+
+/**
+ * El valor de --data-dir ya validado (absoluta, fuera de appDir), o null en
+ * modo repo. No crea ni protege nada.
+ */
+export function dataDirArg(argv: string[], platform: Platform, appDir: string): string | null {
   if (argv.some((arg) => arg.startsWith(`${DATA_DIR_FLAG}=`))) {
     throw new Error(`Usa ${DATA_DIR_FLAG} <ruta>, con un espacio (sin "=").`);
   }
   const at = argv.flatMap((arg, i) => (arg === DATA_DIR_FLAG ? [i] : []));
-  if (at.length === 0) return { appDir, dataDir: appDir, installed: false };
+  if (at.length === 0) return null;
   if (at.length > 1) throw new Error(`${DATA_DIR_FLAG} va una sola vez.`);
 
   const value = argv[at[0]! + 1];
@@ -520,16 +543,81 @@ export function resolveDirs(argv: string[], platform: Platform, appDir: string, 
   if (platform.isSameOrInside(canonicalPath(value), canonicalPath(appDir))) {
     throw new Error(`${DATA_DIR_FLAG} no puede ser la carpeta del programa ni estar dentro de ella.`);
   }
-  const dataDir = resolve(value);
-  platform.preparePrivateDir(dataDir, warn);
-  return { appDir, dataDir, installed: true };
+  return value;
+}
+
+/** true si se pidió una migración (bien o mal escrita): entonces no se arranca el servidor. */
+export function wantsMigration(argv: string[]): boolean {
+  return argv.some((arg) => arg === MIGRATE_FLAG || arg.startsWith(`${MIGRATE_FLAG}=`));
+}
+
+/** El valor de --migrate-from. Lanza Error si falta o está mal escrito. */
+function migrateFromArg(argv: string[]): string {
+  if (argv.some((arg) => arg.startsWith(`${MIGRATE_FLAG}=`))) {
+    throw new Error(`Usa ${MIGRATE_FLAG} <ruta>, con un espacio (sin "=").`);
+  }
+  const at = argv.flatMap((arg, i) => (arg === MIGRATE_FLAG ? [i] : []));
+  if (at.length !== 1) throw new Error(`${MIGRATE_FLAG} va una sola vez.`);
+  const value = argv[at[0]! + 1];
+  if (value === undefined || value.trim() === "" || value.startsWith("--")) {
+    throw new Error(`${MIGRATE_FLAG} necesita una ruta.`);
+  }
+  return value;
+}
+
+/**
+ * node src/index.ts --data-dir <destino> --migrate-from <origen>: migra y
+ * devuelve el código de salida (ver src/migrate.ts). Nunca arranca el servidor.
+ */
+export function runMigrate(
+  argv: string[],
+  platform: Platform,
+  appDir: string,
+  print: (line: string) => void,
+  printError: (line: string) => void,
+  fs?: MigrateFs,
+): number {
+  try {
+    const from = migrateFromArg(argv);
+    const to = dataDirArg(argv, platform, appDir);
+    if (to === null) throw new Error(`${MIGRATE_FLAG} necesita ${DATA_DIR_FLAG} <carpeta de datos de destino>.`);
+    const result = migrate({ from, to, platform, warn: printError, fs });
+    (result.code === EXIT_MIGRATE_ERROR ? printError : print)(result.message);
+    return result.code;
+  } catch (err) {
+    printError(`No se pudo migrar: ${(err as Error).message}`);
+    return EXIT_MIGRATE_ERROR;
+  }
+}
+
+/**
+ * Modo repo: una línea si la instalación (carpeta de datos por defecto) tiene
+ * su propia config. Solo mira si existe: ni la lee, ni la protege, ni escribe.
+ */
+export function otherInstallNotice(platform: Platform): string | null {
+  let dir: string;
+  try {
+    dir = platform.defaultDataDir();
+  } catch {
+    return null;
+  }
+  if (!existsSync(join(dir, CONFIG_FILE))) return null;
+  return "Aviso: hay una instalación de MiniDeck con su propia configuración; los cambios hechos aquí (repo) no se aplican allá.";
 }
 
 // Solo cuando se ejecuta directo (npm start / npm run pair); al importarlo no arranca nada.
 if (import.meta.main) {
   try {
     const platform = currentPlatform();
-    const { appDir, dataDir } = resolveDirs(process.argv.slice(2), platform, APP_DIR, (line) => console.error(line));
+    const argv = process.argv.slice(2);
+    if (wantsMigration(argv)) {
+      process.exit(runMigrate(argv, platform, APP_DIR, (line) => console.log(line), (line) => console.error(line)));
+    }
+    const { appDir, dataDir, installed } = resolveDirs(argv, platform, APP_DIR, (line) => console.error(line));
+    if (!installed) {
+      const notice = otherInstallNotice(platform);
+      if (notice) console.error(notice);
+    }
     run({
       dir: dataDir,
       appDir,

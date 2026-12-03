@@ -1,0 +1,87 @@
+// Los archivos que MiniDeck deja en su carpeta de datos. Única lista: la usan
+// la guarda de carpeta ajena (preparePrivateDir) y la migración (--migrate-from).
+// Sin dependencias: la importan también los módulos de src/platform/.
+
+export const CONFIG_FILE = "config.local.json";
+export const BUTTONS_FILE = "buttons.local.json";
+export const OBS_FILE = "obs.local.json";
+/** Respaldo de la versión 1 de los botones. Ignorado por git (*.bak.json). */
+export const BUTTONS_BACKUP_FILE = "buttons.local.v1.bak.json";
+/** Cuántos respaldos v1 numerados genera como máximo el servidor. */
+export const BUTTONS_BACKUP_MAX = 100;
+/** Lo anterior a cada guardado del panel. Ignorado por git (*.bak.json). */
+export const PANEL_BACKUP_FILE = "buttons.local.bak.json";
+/** Intermedio de la migración v1 de los botones. Ignorado por git (*.local.json). */
+export const BUTTONS_TMP_FILE = "buttons.tmp.local.json";
+/** Intermedio del guardado del panel. Ignorado por git (*.local.json). */
+export const PANEL_TMP_FILE = "buttons.panel.tmp.local.json";
+/** Subcarpeta de trabajo de --migrate-from. Si existe, el servidor no arranca. */
+export const MIGRATING_DIR = ".migrando";
+
+/**
+ * true si hay una migración a medias en `dir`. Con lstat, sin seguir
+ * enlaces: un junction roto llamado .migrando también cuenta.
+ */
+export function migrationPending(dir: string, lstat: (path: string) => unknown, join: (a: string, b: string) => string): boolean {
+  try {
+    lstat(join(dir, MIGRATING_DIR));
+    return true;
+  } catch (err) {
+    // Solo "no existe" deja arrancar; cualquier otra duda bloquea.
+    return (err as { code?: string }).code !== "ENOENT";
+  }
+}
+
+/** Nombre del respaldo v1 número `n` (1 = sin número). */
+export function buttonsBackupName(n: number): string {
+  return n === 1 ? BUTTONS_BACKUP_FILE : BUTTONS_BACKUP_FILE.replace(".bak.", `.${n}.bak.`);
+}
+
+const BACKUPS = Array.from({ length: BUTTONS_BACKUP_MAX }, (_, i) => buttonsBackupName(i + 1));
+
+/**
+ * Lo que se migra, en el orden en que se mueve: config.local.json al último
+ * (es la marca de que la migración terminó). Nunca temporales ni ejemplos.
+ */
+export const MIGRATED_FILES: readonly string[] = [BUTTONS_FILE, OBS_FILE, PANEL_BACKUP_FILE, ...BACKUPS, CONFIG_FILE];
+
+const MIGRATED = new Set(MIGRATED_FILES);
+const ALLOWED = new Set([...MIGRATED_FILES, BUTTONS_TMP_FILE, PANEL_TMP_FILE]);
+
+/** true si `name` se copia en una migración (distingue mayúsculas). */
+export function isMigratedFile(name: string): boolean {
+  return MIGRATED.has(name);
+}
+
+/** Tipo de una entrada de carpeta. "other": enlace, junction u otra cosa. */
+export type EntryKind = "file" | "dir" | "other";
+
+/** Lista una carpeta: nombre y tipo de cada entrada, sin seguir enlaces. */
+export type ListDir = (dir: string) => { name: string; kind: EntryKind }[];
+
+const FOREIGN =
+  "La carpeta de datos tiene archivos que no son de MiniDeck: no se toca. " +
+  "Usa una carpeta vacía o la de MiniDeck.";
+
+/**
+ * Error (sin rutas ni nombres) si `dir` tiene algo fuera de la lista: solo
+ * archivos de MiniDeck y la subcarpeta de migración, que a su vez solo puede
+ * tener archivos migrables. `list` y `join` vienen de quien llama.
+ */
+export function assertOnlyMiniDeckFiles(dir: string, list: ListDir, join: (a: string, b: string) => string): void {
+  for (const entry of list(dir)) {
+    if (entry.name === MIGRATING_DIR) {
+      if (entry.kind !== "dir") throw new Error(FOREIGN);
+      assertOnlyMigratedFiles(join(dir, entry.name), list);
+      continue;
+    }
+    if (entry.kind !== "file" || !ALLOWED.has(entry.name)) throw new Error(FOREIGN);
+  }
+}
+
+/** Error si la subcarpeta de migración tiene algo que no sea un archivo migrable. */
+export function assertOnlyMigratedFiles(dir: string, list: ListDir): void {
+  for (const entry of list(dir)) {
+    if (entry.kind !== "file" || !MIGRATED.has(entry.name)) throw new Error(FOREIGN);
+  }
+}
