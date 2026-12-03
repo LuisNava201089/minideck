@@ -1,0 +1,33 @@
+name: binarios
+
+# Falla si se versiona un binario o un paquete (el repo es público y el
+# instalador se construye fuera de git). Ver docs/adr/001-empaquetado-windows.md.
+# Solo usa git: no descarga nada.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Sin binarios versionados
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Buscar binarios y restos de Stryker en git ls-files
+        run: |
+          # Sin distinguir mayúsculas (.EXE también cuenta) y sin comillas en nombres con tildes.
+          found="$(git -c core.quotepath=off ls-files | grep -iE '\.(exe|dll|node|zip|msi|msp)$|(^|/)\.stryker-tmp/' || true)"
+          if [ -n "$found" ]; then
+            echo "::error::Hay binarios, paquetes o restos de Stryker versionados. Quítalos con git rm --cached:"
+            echo "$found"
+            exit 1
+          fi
+          echo "OK: ningún .exe/.dll/.node/.zip/.msi/.msp ni .stryker-tmp/ versionado."

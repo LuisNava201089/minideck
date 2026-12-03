@@ -34,5 +34,14 @@ Thumbs.db
 .idea/
 
 # --- Pruebas de mutación (Stryker) ---
+# Sin "/" al inicio: ignora .stryker-tmp/ en cualquier carpeta (hoy vive en server/).
 .stryker-tmp/
 reports/
+
+# --- Empaquetado Windows (docs/adr/001-empaquetado-windows.md) ---
+# Nada construido entra al repo público. El CI (binarios.yml) lo vuelve a comprobar.
+dist/
+installer/Output/
+*.exe
+*.zip
+*.msi
