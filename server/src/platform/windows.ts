@@ -1,7 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, writeFileSync } from "node:fs";
+import type { Stats } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, win32 } from "node:path";
+import { sameOrInside, windowsDataDir } from "./data-dir.ts";
+import type { Env } from "./data-dir.ts";
 import type { Platform } from "./index.ts";
 import { defaultSpawnPicker, runPicker } from "./pick-file.ts";
 import type { SpawnPicker } from "./pick-file.ts";
@@ -25,6 +28,8 @@ export interface WindowsDeps {
   spawnPicker?: SpawnPicker;
   /** Cuenta que conserva el acceso, como "EQUIPO\\usuario". */
   account?: string;
+  /** Variables de entorno para la carpeta de datos (APPDATA). Solo las pruebas las cambian. */
+  env?: Env;
 }
 
 const defaultRunSync: RunSync = (command, args) =>
@@ -79,15 +84,19 @@ export const PICK_FILE_SCRIPT = [
 export function createWindowsPlatform(deps: WindowsDeps = {}): Platform {
   const runSync = deps.runSync ?? defaultRunSync;
 
-  /** Deja `file` accesible solo para la cuenta actual. false si icacls falló. */
-  function restrictToCurrentUser(file: string): boolean {
+  /**
+   * Deja `target` accesible solo para la cuenta actual. false si icacls falló.
+   * `rights` es "F" para un archivo y "(OI)(CI)F" para una carpeta (lo que se
+   * cree dentro hereda el mismo acceso).
+   */
+  function restrictToCurrentUser(target: string, rights: string): boolean {
     const account = deps.account ?? currentAccount();
     // Dos pasos y en este orden: primero se asegura el acceso propio y recién
     // después se quita lo heredado. Si el primero falla no se toca la herencia,
-    // así el archivo nunca queda sin nadie que lo pueda leer.
+    // así nunca queda sin nadie que lo pueda leer.
     const steps = [
-      [file, "/grant:r", `${account}:F`],
-      [file, "/inheritance:r"],
+      [target, "/grant:r", `${account}:${rights}`],
+      [target, "/inheritance:r"],
     ];
     for (const args of steps) {
       const result = runSync("icacls.exe", args);
@@ -132,7 +141,7 @@ export function createWindowsPlatform(deps: WindowsDeps = {}): Platform {
       // En Windows el modo 0600 no hace nada: los permisos son ACL. El archivo
       // se crea vacío, se restringe, y recién entonces se escribe el contenido.
       writeFileSync(file, "", { flag: "wx" });
-      if (!restrictToCurrentUser(file)) {
+      if (!restrictToCurrentUser(file, "F")) {
         // Solo el nombre: ni el contenido ni la ruta completa.
         warn(
           `Aviso: no se pudieron restringir los permisos de ${basename(file)} (icacls falló). ` +
@@ -141,6 +150,41 @@ export function createWindowsPlatform(deps: WindowsDeps = {}): Platform {
       }
       writeFileSync(file, data);
     },
+    defaultDataDir: () => windowsDataDir(deps.env ?? process.env),
+    preparePrivateDir(dir, warn) {
+      // Solo letra de unidad: ni relativa, ni "\sin-unidad", ni UNC (de red).
+      if (drivePath(dir) === null) throw new Error("La carpeta de datos debe ser una ruta absoluta con letra de unidad.");
+      // Quitar la herencia en la raíz de la unidad dejaría todo el disco a una sola cuenta.
+      if (win32.parse(win32.resolve(dir)).base === "") throw new Error("La carpeta de datos no puede ser la raíz de una unidad.");
+      let stat: Stats | undefined;
+      try {
+        stat = lstatSync(dir);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw new Error("No se pudo leer la carpeta de datos.");
+      }
+      // Un junction o enlace llevaría los permisos a otra carpeta.
+      if (stat && (stat.isSymbolicLink() || !stat.isDirectory())) {
+        throw new Error("La carpeta de datos no es una carpeta (es un archivo, un enlace o un junction).");
+      }
+      if (!stat) {
+        try {
+          mkdirSync(dir, { recursive: true });
+        } catch (err) {
+          // El mensaje de node trae la ruta completa: solo el código.
+          throw new Error(`No se pudo crear la carpeta de datos (${(err as NodeJS.ErrnoException).code ?? "error"}).`);
+        }
+      }
+      // Exista o no, se aplica igual: reaplicar es idempotente y repara una
+      // carpeta que perdió la restricción. No se borra nada.
+      if (!restrictToCurrentUser(dir, "(OI)(CI)F")) {
+        // Sin la ruta (lleva el nombre de la cuenta) ni el error.
+        warn(
+          "Aviso: no se pudieron restringir los permisos de la carpeta de datos (icacls falló). " +
+            "Revisa quién puede leerla.",
+        );
+      }
+    },
+    isSameOrInside: (child, parent) => sameOrInside("win32", child, parent),
     pickFile() {
       const encoded = Buffer.from(PICK_FILE_SCRIPT, "utf16le").toString("base64");
       return runPicker(deps.spawnPicker ?? defaultSpawnPicker, system32("WindowsPowerShell", "v1.0", "powershell.exe"), [

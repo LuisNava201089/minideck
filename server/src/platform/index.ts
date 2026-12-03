@@ -47,6 +47,20 @@ export interface Platform {
    */
   writePrivateFile(file: string, data: string, warn: (line: string) => void): void;
   /**
+   * Carpeta de datos por defecto del modo instalado (Windows: %APPDATA%\MiniDeck).
+   * No crea nada. Lanza Error si el sistema no da la base (p. ej. sin APPDATA).
+   */
+  defaultDataDir(): string;
+  /**
+   * Deja `dir` accesible solo para el usuario actual: la crea si falta (con
+   * los padres) y si ya existe la repara sin borrar nada. Lanza Error si no
+   * es una ruta absoluta local o si no es una carpeta de verdad. Si no se
+   * pueden restringir los permisos avisa por `warn` (sin la ruta) y sigue.
+   */
+  preparePrivateDir(dir: string, warn: (line: string) => void): void;
+  /** true si `child` es `parent` o está dentro, con las reglas de rutas del sistema. Solo compara texto. */
+  isSameOrInside(child: string, parent: string): boolean;
+  /**
    * Abre el diálogo del sistema para elegir un programa o archivo (botón
    * "Examinar…" del panel). null si se canceló. Ausente si no hay diálogo.
    */

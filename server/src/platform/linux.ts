@@ -1,12 +1,22 @@
+import { homedir } from "node:os";
+import { linuxDataDir, sameOrInside } from "./data-dir.ts";
+import type { Env } from "./data-dir.ts";
 import type { Platform } from "./index.ts";
 import { unsupportedMic } from "./mic.ts";
-import { writeOwnerOnlyFile } from "./posix.ts";
+import { ensureOwnerOnlyDir, writeOwnerOnlyFile } from "./posix.ts";
+import type { DirFs } from "./posix.ts";
 import { unsupportedScreen } from "./screen.ts";
 import { createRobotKeyboard } from "./robot.ts";
 import type { RobotLoader } from "./robot.ts";
 
 export interface LinuxDeps {
   loadRobot?: RobotLoader;
+  /** Variables de entorno. Solo las pruebas las cambian. */
+  env?: Env;
+  /** Carpeta personal. Solo las pruebas la cambian. */
+  home?: string;
+  /** Disco para la carpeta de datos. Solo las pruebas lo cambian. */
+  dirFs?: DirFs;
 }
 
 /** Mínimo: no está probado en Linux, solo se conserva lo que ya había. */
@@ -23,5 +33,8 @@ export function createLinuxPlatform(deps: LinuxDeps = {}): Platform {
     writePrivateFile(file, data) {
       writeOwnerOnlyFile(file, data);
     },
+    defaultDataDir: () => linuxDataDir(deps.env ?? process.env, deps.home ?? homedir()),
+    preparePrivateDir: (dir, warn) => ensureOwnerOnlyDir(dir, warn, deps.dirFs),
+    isSameOrInside: (child, parent) => sameOrInside("posix", child, parent),
   };
 }

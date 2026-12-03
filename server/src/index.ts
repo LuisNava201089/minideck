@@ -15,6 +15,7 @@ import { OBS_FILE, ObsBridge, loadObsConfig } from "./obs.ts";
 import type { ObsBridgeOptions, ObsConfig } from "./obs.ts";
 import { PAIR_CODE_TTL_MS, PAIR_MAX_FAILURES, PairingSession } from "./pairing.ts";
 import type { PairEnd } from "./pairing.ts";
+import { canonicalPath } from "./platform/data-dir.ts";
 import { currentPlatform } from "./platform/index.ts";
 import type { Platform } from "./platform/index.ts";
 import { createPanelServer, sendsKeys } from "./panel/http.ts";
@@ -37,8 +38,13 @@ function lanAddresses(): string[] {
 }
 
 export interface StartOptions {
-  /** Carpeta con config.local.json y los archivos de botones. */
+  /**
+   * Carpeta de datos: config.local.json, buttons.local.json, obs.local.json,
+   * respaldos *.bak.json y temporales del panel.
+   */
   dir: string;
+  /** Carpeta del programa, de donde sale buttons.example.json. Default: `dir` (modo repo). */
+  appDir?: string;
   platform: Platform;
   print?: (line: string) => void;
   printError?: (line: string) => void;
@@ -173,7 +179,7 @@ export function start(options: StartOptions): Server {
   const exit = options.exit ?? ((code: number) => process.exit(code));
 
   const { config, created } = loadOrCreateConfig(options.dir, options.platform, print);
-  const loaded = loadButtons(options.dir);
+  const loaded = loadButtons(options.dir, options.appDir ?? options.dir);
   const port = options.port ?? config.port;
 
   if (created) {
@@ -471,12 +477,63 @@ export function run(options: StartOptions): Server {
   return server;
 }
 
+/** Carpeta del programa (server/ en el repo): ejemplos y assets del panel. */
+export const APP_DIR = resolve(import.meta.dirname, "..");
+
+const DATA_DIR_FLAG = "--data-dir";
+
+export interface Dirs {
+  appDir: string;
+  dataDir: string;
+  /** true solo con --data-dir: carpeta de datos aparte y protegida. */
+  installed: boolean;
+}
+
+/**
+ * Elige la carpeta de datos a partir de los argumentos.
+ *
+ * - Sin --data-dir (npm start, pair, panel): modo repo, datos = programa, y
+ *   no se toca ni la carpeta ni sus permisos (como siempre).
+ * - Con --data-dir <ruta absoluta>: modo instalado. La ruta no puede ser la
+ *   carpeta del programa ni estar dentro (se compara la ruta real). Se crea
+ *   si falta y queda accesible solo para el usuario actual.
+ *
+ * Todo error se lanza antes de crear o proteger nada. Ninguna variable de
+ * entorno elige el modo ni la ruta.
+ */
+export function resolveDirs(argv: string[], platform: Platform, appDir: string, warn: (line: string) => void): Dirs {
+  if (argv.some((arg) => arg.startsWith(`${DATA_DIR_FLAG}=`))) {
+    throw new Error(`Usa ${DATA_DIR_FLAG} <ruta>, con un espacio (sin "=").`);
+  }
+  const at = argv.flatMap((arg, i) => (arg === DATA_DIR_FLAG ? [i] : []));
+  if (at.length === 0) return { appDir, dataDir: appDir, installed: false };
+  if (at.length > 1) throw new Error(`${DATA_DIR_FLAG} va una sola vez.`);
+
+  const value = argv[at[0]! + 1];
+  if (value === undefined || value.trim() === "" || value.startsWith("--")) {
+    throw new Error(`${DATA_DIR_FLAG} necesita una ruta.`);
+  }
+  // Nunca se resuelve contra la carpeta actual: una ruta relativa es un error.
+  if (platform.localPath(value) === null) {
+    throw new Error(`${DATA_DIR_FLAG} necesita una ruta absoluta local (en Windows, con letra de unidad).`);
+  }
+  if (platform.isSameOrInside(canonicalPath(value), canonicalPath(appDir))) {
+    throw new Error(`${DATA_DIR_FLAG} no puede ser la carpeta del programa ni estar dentro de ella.`);
+  }
+  const dataDir = resolve(value);
+  platform.preparePrivateDir(dataDir, warn);
+  return { appDir, dataDir, installed: true };
+}
+
 // Solo cuando se ejecuta directo (npm start / npm run pair); al importarlo no arranca nada.
 if (import.meta.main) {
   try {
+    const platform = currentPlatform();
+    const { appDir, dataDir } = resolveDirs(process.argv.slice(2), platform, APP_DIR, (line) => console.error(line));
     run({
-      dir: resolve(import.meta.dirname, ".."),
-      platform: currentPlatform(),
+      dir: dataDir,
+      appDir,
+      platform,
       pair: process.argv.includes("--pair"),
       openPanel: process.argv.includes("--panel"),
       stdin: process.stdin,

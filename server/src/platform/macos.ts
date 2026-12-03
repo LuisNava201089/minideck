@@ -1,8 +1,11 @@
+import { homedir } from "node:os";
+import { macosDataDir, sameOrInside } from "./data-dir.ts";
 import type { Platform } from "./index.ts";
 import { unsupportedMic } from "./mic.ts";
 import { defaultSpawnPicker, runPicker } from "./pick-file.ts";
 import type { SpawnPicker } from "./pick-file.ts";
-import { writeOwnerOnlyFile } from "./posix.ts";
+import { ensureOwnerOnlyDir, writeOwnerOnlyFile } from "./posix.ts";
+import type { DirFs } from "./posix.ts";
 import { unsupportedScreen } from "./screen.ts";
 import { createRobotKeyboard } from "./robot.ts";
 import type { RobotLoader } from "./robot.ts";
@@ -11,6 +14,10 @@ export interface MacosDeps {
   loadRobot?: RobotLoader;
   /** Lanza el diálogo de "Examinar…". Solo las pruebas lo cambian. */
   spawnPicker?: SpawnPicker;
+  /** Carpeta personal. Solo las pruebas la cambian. */
+  home?: string;
+  /** Disco para la carpeta de datos. Solo las pruebas lo cambian. */
+  dirFs?: DirFs;
 }
 
 /** Diálogo "elegir archivo" de macOS. Cancelar sale con código 1 (null). */
@@ -32,6 +39,9 @@ export function createMacosPlatform(deps: MacosDeps = {}): Platform {
     writePrivateFile(file, data) {
       writeOwnerOnlyFile(file, data);
     },
+    defaultDataDir: () => macosDataDir(deps.home ?? homedir()),
+    preparePrivateDir: (dir, warn) => ensureOwnerOnlyDir(dir, warn, deps.dirFs),
+    isSameOrInside: (child, parent) => sameOrInside("posix", child, parent),
     async pickFile() {
       const path = await runPicker(deps.spawnPicker ?? defaultSpawnPicker, "/usr/bin/osascript", ["-e", PICK_FILE_SCRIPT]);
       // Una app es una carpeta (Safari.app/): sin la barra final se abre igual y se lee mejor.

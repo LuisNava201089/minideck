@@ -463,11 +463,16 @@ export interface LoadedButtons {
   backup?: string;
 }
 
-export function loadButtons(dir: string): LoadedButtons {
+/**
+ * Lee buttons.local.json de `dir` (carpeta de datos). Si no existe lo crea
+ * copiando el ejemplo de `appDir` (carpeta del programa; en modo repo es la
+ * misma). Respaldos e intermedios de la migración quedan en `dir`.
+ */
+export function loadButtons(dir: string, appDir: string = dir): LoadedButtons {
   const file = join(dir, BUTTONS_FILE);
   let created = false;
   if (!existsSync(file)) {
-    copyFileSync(join(dir, BUTTONS_EXAMPLE_FILE), file);
+    copyFileSync(join(appDir, BUTTONS_EXAMPLE_FILE), file);
     created = true;
   }
 
