@@ -17,6 +17,7 @@
 ## Servidor (/server)
 - Funciona en Windows y macOS. Todo lo del SO va en src/platform/; nada de process.platform fuera de ahí.
 - Corre como proceso del usuario, nunca como servicio ni daemon.
+- El token del panel da control total del usuario (atajos como Win+R incluidos); allowShell solo bloquea el tipo shell, no es un sandbox. La protección es token + Host/Origin/Sec-Fetch-Site + escuchar solo en 127.0.0.1.
 
 ## App iOS (/ios)
 - Target iOS 12.0, Swift 5, UIKit programático.

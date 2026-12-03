@@ -135,7 +135,10 @@ describe("model.js: ids, peligros y colores", () => {
     expect(hasShell(multi)).toBe(true);
     expect(hasShell(admin)).toBe(false);
     expect(sendsKeys({ id: "k", action: { type: "multi", steps: [{ type: "hotkey", keys: ["a"] }] } })).toBe(true);
-    expect(sendsKeys({ id: "k", action: { type: "media", key: "mute" } })).toBe(false);
+    // Media también es una tecla (el servidor la retrasa igual que un atajo).
+    expect(sendsKeys({ id: "k", action: { type: "media", key: "mute" } })).toBe(true);
+    expect(sendsKeys({ id: "k", action: { type: "multi", steps: [{ type: "media", key: "next" }] } })).toBe(true);
+    expect(sendsKeys({ id: "k", action: { type: "obs", op: "scene", name: "x" } })).toBe(false);
   });
 
   it("las acciones por defecto de cada tipo pasan el validador (salvo las que hay que escribir)", () => {

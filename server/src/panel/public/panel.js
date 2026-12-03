@@ -1236,8 +1236,11 @@ function stopRecording() {
 
 // ---------------------------------------------------------------- probar
 
-/** Cuenta regresiva antes de mandar teclas: si no, caerían en este panel. */
-function countdown(seconds) {
+/**
+ * Cuenta regresiva SOLO visual: quien espera los 3 s es el servidor (ya
+ * recibió la prueba). Cancelar le pide que la detenga.
+ */
+function countdown(seconds, onCancel) {
   return new Promise((resolve) => {
     let left = seconds;
     let timer = 0;
@@ -1252,6 +1255,7 @@ function countdown(seconds) {
     }, {
       onClose: (value) => {
         clearInterval(timer);
+        if (value !== true) onCancel();
         resolve(value === true);
       },
     });
@@ -1261,6 +1265,34 @@ function countdown(seconds) {
       else number.textContent = String(left);
     }, 1000);
   });
+}
+
+const TEST_POLL_MS = 300;
+const TEST_POLL_LIMIT_MS = 10 * 60_000;
+
+/** El resultado de la prueba `seq` según /api/status; null si no se supo. */
+async function waitTestResult(seq) {
+  const limit = Date.now() + TEST_POLL_LIMIT_MS;
+  while (Date.now() < limit) {
+    const { status, data } = await api("api/status");
+    if (status !== 200) return null;
+    const test = data.test;
+    if (test?.last?.seq === seq) return test.last;
+    // Otra prueba (otra pestaña) ya la reemplazó: no hay resultado que mostrar.
+    if (!test || test.seq !== seq) return null;
+    await new Promise((resolve) => setTimeout(resolve, TEST_POLL_MS));
+  }
+  return null;
+}
+
+function showTestResult(item, status, data) {
+  if (status === 200 && data.ok) toast(`«${item.label}»: listo.`, "ok");
+  else if (status === 400) toast(`No se puede probar: ${data.message ?? "el botón tiene un error"}`, "error", 8000);
+  else if (status === 403) toast("La sesión del panel ya no vale: abre la URL nueva de la consola.", "error", 8000);
+  else {
+    const at = data.step ? ` (paso ${data.step} de ${data.total})` : "";
+    toast(`«${item.label}»: ${describeError(data.error ?? "action_failed")}${at}`, "error", 7000);
+  }
 }
 
 async function testItem(item) {
@@ -1273,20 +1305,32 @@ async function testItem(item) {
     });
     if (!ok) return;
   }
-  if (sendsKeys(item) && !(await countdown(3))) return;
   const button = { id: item.id, label: item.label || "x", color: item.color, action: item.action };
   const isMulti = item.action?.type === "multi";
-  const el = toast(isMulti ? `Probando «${item.label}»…` : `Probando «${item.label}»…`, "info", 0);
-  if (isMulti) add(el, h("button", { class: "btn small", onclick: () => void api("api/test/stop", {}) }, icon("stop"), "Detener"));
-  try {
-    const { status, data } = await api("api/test", { button });
-    if (status === 200 && data.ok) toast(`«${item.label}»: listo.`, "ok");
-    else if (status === 400) toast(`No se puede probar: ${data.message ?? "el botón tiene un error"}`, "error", 8000);
-    else if (status === 403) toast("La sesión del panel ya no vale: abre la URL nueva de la consola.", "error", 8000);
-    else {
-      const at = data.step ? ` (paso ${data.step} de ${data.total})` : "";
-      toast(`«${item.label}»: ${describeError(data.error ?? "action_failed")}${at}`, "error", 7000);
+  const probing = (seq) => {
+    const el = toast(`Probando «${item.label}»…`, "info", 0);
+    if (isMulti) {
+      add(el, h("button", { class: "btn small", onclick: () => void api("api/test/stop", seq === undefined ? {} : { seq }) }, icon("stop"), "Detener"));
     }
+  };
+  try {
+    // Con teclas el servidor responde al tiro (202) y espera él; aquí solo la cuenta.
+    if (!sendsKeys(item)) probing();
+    const { status, data } = await api("api/test", { button });
+    if (status !== 202) {
+      showTestResult(item, status, data);
+      return;
+    }
+    const seq = data.seq;
+    const go = await countdown(Math.max(1, Math.round((data.delayMs ?? 3000) / 1000)), () => void api("api/test/stop", { seq }));
+    if (!go) {
+      toast(`«${item.label}»: ${describeError("cancelled")}`, "info");
+      return;
+    }
+    probing(seq);
+    const last = await waitTestResult(seq);
+    if (last) showTestResult(item, 200, last);
+    else toast(`«${item.label}»: no se supo el resultado.`, "error");
   } catch {
     toast("MiniDeck no responde.", "error");
   }

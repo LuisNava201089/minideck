@@ -291,7 +291,8 @@ describe("panel: Probar valida antes de ejecutar", () => {
   });
 
   it("uno válido se ejecuta, y el error de la acción vuelve como código", async () => {
-    const ok = await post(port, token, "api/test", { button: { id: "v", label: "V", color: "#000000", action: { type: "media", key: "volup" } } });
+    // Sin teclas: se ejecuta en el mismo pedido (las teclas esperan; ver panel-probar).
+    const ok = await post(port, token, "api/test", { button: { id: "v", label: "V", color: "#000000", action: { type: "obs", op: "scene", name: "Juego" } } });
     expect(JSON.parse(ok.body)).toEqual({ ok: true });
     const shell = await post(port, token, "api/test", { button: { id: "s", label: "S", color: "#000000", action: { type: "shell", cmd: "echo" } } });
     expect(JSON.parse(shell.body)).toEqual({ ok: false, error: "shell_disabled" });
@@ -303,6 +304,51 @@ describe("panel: Probar valida antes de ejecutar", () => {
     expect(res.status).toBe(413);
     const bad = await send({ method: "POST", path: `/${token}/api/save`, headers: sameOrigin(port), body: "{nojson" });
     expect(bad.status).toBe(400);
+  });
+});
+
+describe("panel: CSP", () => {
+  it("la política es exactamente esta (sin 'unsafe-inline' ni 'unsafe-eval'), en la página y en la API", async () => {
+    const expected =
+      "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
+      "base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+    for (const route of ["", "panel.js", "api/deck", "api/status"]) {
+      const res = await get(port, token, route);
+      seen.push(res);
+      expect(res.headers["content-security-policy"], route).toBe(expected);
+      expect(res.headers["content-security-policy"]).not.toMatch(/unsafe-inline|unsafe-eval/);
+    }
+    const forbidden = await send({ path: "/otro/" });
+    expect(forbidden.headers["content-security-policy"]).toBe(expected);
+  });
+});
+
+describe("panel: error interno", () => {
+  it("un 500 no lleva el mensaje ni el stack del error (ni en la respuesta ni en el log)", async () => {
+    const secret = "C:\\ruta\\secreta\\del-usuario";
+    const logs: string[] = [];
+    const broken = fakeBackend();
+    broken.status = () => {
+      throw new Error(secret);
+    };
+    broken.readDeck = () => {
+      throw new TypeError(secret);
+    };
+    const other = createPanelServer({ backend: broken, log: (line) => logs.push(line) });
+    await other.listen(0);
+    try {
+      const otherPort = (other.server.address() as AddressInfo).port;
+      for (const route of ["api/status", "api/deck"]) {
+        const res = await get(otherPort, other.token, route);
+        expect(res.status, route).toBe(500);
+        expect(res.body).toBe('{"ok":false,"error":"internal"}');
+        expect(res.body).not.toContain("ruta");
+        expect(res.body).not.toMatch(/\bat\b|\.ts:/);
+      }
+      expect(logs).toEqual(["panel: error interno (Error)", "panel: error interno (TypeError)"]);
+    } finally {
+      other.close();
+    }
   });
 });
 

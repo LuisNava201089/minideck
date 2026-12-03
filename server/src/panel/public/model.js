@@ -206,7 +206,7 @@ export function hasShell(item) {
 
 /** true si alguna acción manda teclas (para la cuenta regresiva de Probar). */
 export function sendsKeys(item) {
-  return actionsOf(item).some((action) => action.type === "hotkey");
+  return actionsOf(item).some((action) => action.type === "hotkey" || action.type === "media");
 }
 
 /** Color de texto legible sobre `hex` (misma idea que la app). */

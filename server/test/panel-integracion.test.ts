@@ -9,7 +9,9 @@ import type { AddressInfo, Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { FailureTracker } from "../src/auth.ts";
 import { BUTTONS_FILE } from "../src/buttons.ts";
+import { PAIR_MAX_FAILURES } from "../src/pairing.ts";
 import { CONFIG_FILE } from "../src/config.ts";
 import { OBS_FILE } from "../src/obs.ts";
 import { panelOf, start } from "../src/index.ts";
@@ -18,6 +20,7 @@ import { PANEL_BACKUP_FILE } from "../src/panel/store.ts";
 import { createWindowsPlatform } from "../src/platform/windows.ts";
 import { FakeObs } from "./fake-obs.ts";
 import { hello, newToken, openClient, sleep, until } from "./helpers.ts";
+import type { Client } from "./helpers.ts";
 import { corsHeaders, get, post } from "./panel-helpers.ts";
 import type { RawResponse } from "./panel-helpers.ts";
 
@@ -70,6 +73,16 @@ async function boot(dir: string, extra: Partial<StartOptions> = {}) {
   return { server, out, err, url, panelPort, token, port: (server.address() as AddressInfo).port };
 }
 
+/** El próximo mensaje de ese tipo; se salta los demás (p. ej. un obsState por broadcast). */
+async function nextOfType(client: Client, type: string, max = 20): Promise<Record<string, unknown>> {
+  for (let i = 0; i < max; i++) {
+    const msg = await client.next();
+    if (msg === null) throw new Error(`la conexión se cerró esperando ${type}`);
+    if (msg.type === type) return msg;
+  }
+  throw new Error(`no llegó ${type} en ${max} mensajes`);
+}
+
 describe("panel con el arranque completo", () => {
   it("ninguna respuesta lleva el token del iPad ni la clave de OBS; guardar llega al iPad sin desconectarlo", async () => {
     const dir = newDir();
@@ -97,7 +110,7 @@ describe("panel con el arranque completo", () => {
     cleanups.push(() => ipad.destroy());
     ipad.sendJson(hello(deckToken));
     expect((await ipad.next())?.type).toBe("welcome");
-    expect((await ipad.next())?.type).toBe("obsState");
+    expect((await nextOfType(ipad, "obsState")).type).toBe("obsState");
 
     // Estado.
     await until(async () => JSON.parse((await track(get(b.panelPort, b.token, "api/status"))).body).clients === 1);
@@ -114,19 +127,22 @@ describe("panel con el arranque completo", () => {
     expect(saved.status).toBe(200);
     expect(JSON.parse(saved.body)).toMatchObject({ ok: true, notified: 1 });
 
-    // El iPad recibe el welcome nuevo y el obsState con el input nuevo, sin cortarse.
-    const welcome = await ipad.next();
-    expect(welcome?.type).toBe("welcome");
+    // El iPad recibe el welcome nuevo y el obsState con el input nuevo, sin
+    // cortarse. Por tipo, no por orden: el mute de arriba manda un obsState
+    // por broadcast que puede llegar antes o después del welcome.
+    const welcome = await nextOfType(ipad, "welcome");
     expect(JSON.stringify(welcome)).toContain('"nuevo"');
-    expect((await ipad.next())?.type).toBe("obsState");
+    // Después del welcome nuevo llega siempre un obsState. La app no resetea
+    // OBS con un welcome (DeckConnection solo entrega los perfiles), pero así
+    // queda al día aunque el broadcast haya llegado antes.
     let muted: unknown;
     for (let i = 0; i < 5 && muted === undefined; i++) {
-      const msg = await ipad.next();
-      if (msg?.type === "obsState") muted = (msg.muted as Record<string, boolean>)["@desktop1"];
+      const msg = await nextOfType(ipad, "obsState");
+      muted = (msg.muted as Record<string, boolean>)["@desktop1"];
     }
     expect(muted).toBe(true);
     ipad.sendJson({ type: "ping" });
-    expect((await ipad.next())?.type).toBe("pong");
+    expect((await nextOfType(ipad, "pong")).type).toBe("pong");
 
     // En disco: el archivo nuevo y el respaldo del anterior.
     expect(readFileSync(join(dir, BUTTONS_FILE), "utf8")).toContain('"mute-escritorio"');
@@ -205,6 +221,35 @@ describe("panel con el arranque completo", () => {
       client.sendJson({ type: "pair", code: first.code, client: "vitest", version: "0.3.0" });
       expect(await client.next()).toEqual({ type: "error", error: "auth_failed" });
     }
+  });
+
+  it("un código pedido desde el panel se anula a los PAIR_MAX_FAILURES (10) intentos malos; un código nuevo reinicia la cuenta", async () => {
+    expect(PAIR_MAX_FAILURES).toBe(10);
+    // El tracker de IPs bloquearía 127.0.0.1 a los 5 fallos: uno con más
+    // margen (solo inyectable por código) para llegar al tope del código.
+    const b = await boot(newDir(), { tracker: new FailureTracker(1000), pairing: { generate: () => "424242" } });
+    const attempt = async (code: string) => {
+      const client = await openClient(b.port);
+      cleanups.push(() => client.destroy());
+      client.sendJson({ type: "pair", code, client: "vitest", version: "0.3.0" });
+      const answer = await client.next();
+      client.destroy();
+      return answer;
+    };
+    const pairing = async () => JSON.parse((await get(b.panelPort, b.token, "api/status")).body).pairing;
+
+    const first = JSON.parse((await post(b.panelPort, b.token, "api/pair", {})).body);
+    for (let i = 0; i < PAIR_MAX_FAILURES - 1; i++) expect(await attempt("000000")).toEqual({ type: "error", error: "auth_failed" });
+    expect(await pairing()).toMatchObject({ active: true, gen: first.gen, end: null });
+    // Un código nuevo desde el panel: la cuenta vuelve a cero.
+    const second = JSON.parse((await post(b.panelPort, b.token, "api/pair", {})).body);
+    for (let i = 0; i < PAIR_MAX_FAILURES - 1; i++) await attempt("000000");
+    expect(await pairing()).toMatchObject({ active: true, gen: second.gen, end: null });
+    // El décimo intento malo con este código lo anula.
+    await attempt("000000");
+    expect(await pairing()).toMatchObject({ active: false, remainingMs: 0, gen: second.gen, end: "annulled" });
+    // Y el código correcto ya no sirve.
+    expect(await attempt("424242")).toEqual({ type: "error", error: "auth_failed", detail: "pairing_off" });
   });
 
   it("npm run pair (con su código de consola) también sube gen, para que el panel sepa", async () => {

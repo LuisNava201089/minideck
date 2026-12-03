@@ -178,6 +178,38 @@ describe("panel/store: guardar", () => {
     expect(JSON.parse(t.read()).profiles[0].name).toBe("A");
   });
 
+  it("la cola de guardado: con el primer rename en reintento (EBUSY), el segundo save con la misma rev no se intercala", async () => {
+    // renameWithRetry espera entre reintentos. Sin la cola, el segundo save
+    // entra en esa espera, ve la rev vieja, pisa el tmp y el archivo termina
+    // con su contenido aunque el primero diga ok.
+    let failOnce = true;
+    const t = setup(undefined, {
+      rename: (from, to) => {
+        if (failOnce) {
+          failOnce = false;
+          throw Object.assign(new Error("ocupado"), { code: "EBUSY" });
+        }
+        renameSync(from, to);
+      },
+    });
+    const { rev } = t.store.read();
+    const a = doc();
+    a.profiles[0]!.name = "Primero";
+    const b = doc();
+    b.profiles[0]!.name = "Segundo";
+    const first = t.store.save(a, rev, false);
+    const second = t.store.save(b, rev, false);
+    const [okFirst, errSecond] = await Promise.allSettled([first, second]);
+    expect(okFirst.status).toBe("fulfilled");
+    expect(errSecond.status).toBe("rejected");
+    expect((errSecond as PromiseRejectedResult).reason).toBeInstanceOf(SaveError);
+    expect(((errSecond as PromiseRejectedResult).reason as SaveError).code).toBe("conflict");
+    expect(failOnce).toBe(false);
+    expect(JSON.parse(t.read()).profiles[0].name).toBe("Primero");
+    // La rev devuelta es la del archivo que quedó en disco.
+    expect((okFirst as PromiseFulfilledResult<{ rev: string }>).value.rev).toBe(t.store.read().rev);
+  });
+
   it("guardar sobre un archivo roto lo reemplaza (y el roto queda en el respaldo)", async () => {
     const t = setup("{roto");
     const { rev } = t.store.read();

@@ -2,7 +2,8 @@ import type { AddressInfo, Server } from "node:net";
 import { hostname, networkInterfaces } from "node:os";
 import { resolve } from "node:path";
 import { ActionError, runAction } from "./actions.ts";
-import type { MicRunner, RunContext } from "./actions.ts";
+import type { MicRunner, RunContext, SpawnFn } from "./actions.ts";
+import type { FailureTracker } from "./auth.ts";
 import { BUTTONS_FILE, loadButtons, obsInputs, pressableButtons, usesMic, usesObs } from "./buttons.ts";
 import type { Action, Profile } from "./buttons.ts";
 import { CONFIG_FILE, loadOrCreateConfig } from "./config.ts";
@@ -62,6 +63,10 @@ export interface StartOptions {
   panelPort?: number;
   /** Cómo se abre el navegador. Default: el programa asociado del sistema. */
   openBrowser?: (url: string) => Promise<void>;
+  /** Cómo se lanzan los procesos de las acciones. Solo por código (pruebas): nunca desde config ni panel. */
+  spawn?: SpawnFn;
+  /** Contador de fallos por IP del deck. Solo por código (pruebas): nunca desde config ni panel. */
+  tracker?: FailureTracker;
 }
 
 /** El panel de un servidor arrancado con start(). Para pruebas y para run(). */
@@ -260,13 +265,18 @@ export function start(options: StartOptions): Server {
 
   const keyboard = options.platform.createKeyboard();
   const run = (action: Action, context: RunContext): Promise<void> =>
-    runAction(action, { keyboard, allowShell: config.allowShell, platform: options.platform, obs, mic }, context);
+    runAction(
+      action,
+      { keyboard, allowShell: config.allowShell, platform: options.platform, obs, mic, spawn: options.spawn },
+      context,
+    );
   /** Una multi a la vez en todo el proceso: las del iPad y las de Probar. */
   const multiLock: MultiLock = { running: false };
   /** Los botones en uso (cambian al guardar desde el panel). */
   let profiles: Profile[] = loaded.profiles;
   const server = createDeckServer({
     token: config.token,
+    tracker: options.tracker,
     host: options.hostName ?? hostname(),
     profiles,
     runAction: run,

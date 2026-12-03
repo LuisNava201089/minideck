@@ -220,11 +220,21 @@ Qué se puede hacer:
 - **Perfiles:** crear, renombrar (doble clic), ordenar (arrastrar) y borrar (siempre queda al menos uno).
 - **Botones:** crear, editar, duplicar, borrar, arrastrar para ordenar y "Mover a…" otro perfil o carpeta. La vista previa imita la grilla del iPad (horizontal o vertical). Campos: nombre, color, ícono (reservado) y el tipo de acción con su formulario: atajo (con **Grabar atajo**: aprietas la combinación), abrir (con **Examinar…**, el diálogo del sistema), web, multimedia, micrófono, OBS, multi-acción con pasos y esperas, carpeta y carpeta de escenas.
 - **Peligrosos en rojo:** `shell` y `admin: true`, también dentro de multis y carpetas. Con `allowShell` en `false` no se puede agregar ni cambiar un shell; los que ya estaban se conservan (se pueden mover, renombrar o borrar).
-- **Probar:** ejecuta el botón en el PC, validado antes con las mismas reglas del archivo. Si manda teclas hay una cuenta regresiva de 3 s para que cambies a la ventana de destino (si no, las teclas caerían en el panel). Una multi en prueba se puede detener y cuenta para "una multi a la vez", igual que las del iPad.
+- **Probar:** ejecuta el botón en el PC, validado antes con las mismas reglas del archivo. Si manda teclas (atajo o multimedia, solos o dentro de una multi) **el servidor** espera 3 s antes de ejecutar, para que cambies a la ventana de destino (si no, las teclas caerían en el panel); el navegador solo muestra la cuenta y su Cancelar la detiene en el servidor. Mientras una prueba espera o corre, otra responde 409. Una multi en prueba se puede detener y cuenta para "una multi a la vez", igual que las del iPad.
 - **Emparejar iPad:** muestra un código de 6 dígitos grande con su cuenta regresiva, sin reiniciar. Mismas reglas que `npm run pair`. El código no se escribe en la consola.
 - **Estado:** iPads conectados (solo la cantidad), OBS conectado y espejo activo.
 - **Guardar** valida con el mismo validador del arranque y escribe de forma atómica (archivo temporal con fsync y después un rename). Lo anterior queda en `buttons.local.bak.json` (ignorado por git; se pisa en cada guardado). Si el archivo cambió fuera del panel (otra pestaña o a mano), no guarda y pide recargar. Los iPads conectados reciben un `welcome` nuevo **sin desconectarse** y conservan el perfil y la carpeta que estaban viendo si siguen existiendo. Lo que estaba en curso (una multi) termina con la acción vieja.
 - Guardar reescribe el archivo con formato normalizado: campos que el validador no conoce se pierden.
+
+### Qué protege y qué no
+
+**Quien tiene la URL del panel (su token de sesión) tiene el control total de tu usuario en este PC.** Puede crear botones que aprieten cualquier atajo (Win+R, por ejemplo) y escriban tecla por tecla, abrir cualquier programa o archivo, y probarlos al instante. `allowShell` solo bloquea el tipo de botón `shell`: **no es un sandbox** y no impide nada de lo anterior. Lo que protege al panel es:
+
+- el token de sesión en la URL (32 bytes aleatorios, nuevo en cada arranque),
+- las guardias de `Host`, `Origin` y `Sec-Fetch-Site` (contra páginas web y DNS rebinding),
+- y que escucha **solo en `127.0.0.1`**.
+
+Si alguien más usa tu sesión de Windows, o la URL aparece en una captura, cierra MiniDeck: al volver a arrancar el token cambia.
 
 Seguridad (cualquier página web que abras en ese navegador podría intentar hablarle al panel):
 
@@ -346,6 +356,7 @@ npm run mutants     # Stryker sobre src/framing.ts, src/auth.ts, src/server.ts, 
 - `npm test` deja afuera `test/ataque/` y debe pasar entero en una corrida. Los ataques de `ataque-fin` y la carga mixta sobre los cupos van en `npm run test:ataque`: córrelo cuando toques `server.ts` o los cupos.
 - Ninguna prueba usa el ffmpeg real ni captura la pantalla: `test/fixtures/fake-ffmpeg.ts` hace de ffmpeg (cuadros falsos, basura, un cuadro gigante, o se muere; en H.264 reproduce `test/fixtures/sample.h264`, un patrón de prueba de 64x48). `test/screen-salidas.test.ts` comprueba que ninguna salida (de un cliente o del servidor) deja una captura viva.
 - Las pruebas del panel (`test/panel-*.test.ts`) no abren el navegador ni el diálogo de archivos y usan un puerto efímero. `panel-seguridad` cubre Host, Origin, Sec-Fetch-Site, token y métodos (403 en cada caso malo); `panel-integracion` revisa que ninguna respuesta lleve el token del iPad ni la clave de OBS.
+- Las pruebas que ejecutan acciones (`test/ataque/ataque-shell.test.ts` con `allowShell` encendido, por ejemplo) usan un `spawn` falso inyectado en `start()`: ningún comando se ejecuta de verdad.
 - Ninguna prueba toca el OBS real. Usan un OBS falso (`test/fake-obs.ts`) en un puerto efímero, y `test/setup/puerto-real.ts` hace fallar cualquier prueba que intente conectar al puerto 4455.
 
 ## Dependencias

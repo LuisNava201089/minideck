@@ -9,7 +9,7 @@ import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { ActionError } from "../actions.ts";
+import { ActionError, abortableSleep } from "../actions.ts";
 import { tokensEqual } from "../auth.ts";
 import { isFolder, parseDeck } from "../buttons.ts";
 import type { Action, DeckDocument } from "../buttons.ts";
@@ -20,6 +20,12 @@ import type { DeckSnapshot } from "./store.ts";
 export const PANEL_HOST = "127.0.0.1";
 /** Tope del cuerpo de un POST: 256 botones caben de sobra. */
 export const PANEL_MAX_BODY = 1024 * 1024;
+/**
+ * Probar algo que manda teclas espera esto EN EL SERVIDOR antes de ejecutar:
+ * es el tiempo para cambiar a la ventana de destino (si no, las teclas caen
+ * en el panel). El navegador solo muestra la cuenta.
+ */
+export const TEST_DELAY_MS = 3000;
 
 export interface PanelStatus {
   /** iPads autenticados ahora. Solo la cantidad: nada de IPs. */
@@ -51,6 +57,19 @@ export interface PanelOptions {
   /** Token de sesión. Por defecto, 32 bytes aleatorios nuevos. */
   token?: string;
   log?: (line: string) => void;
+  /** Espera de Probar con teclas. Solo las pruebas lo cambian. */
+  testDelayMs?: number;
+  /** Cómo se espera (rechaza si se aborta). Solo las pruebas lo cambian. */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+}
+
+/** Cómo terminó la última prueba (solo códigos: nunca mensajes ni rutas). */
+export interface TestResult {
+  seq: number;
+  ok: boolean;
+  error?: string;
+  step?: number;
+  total?: number;
 }
 
 export interface PanelServer {
@@ -181,6 +200,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+const KEY_ACTIONS: ReadonlySet<string> = new Set(["hotkey", "media"]);
+
+/** true si la acción manda teclas (hotkey o media), sola o como paso de una multi. */
+export function sendsKeys(action: Action): boolean {
+  if (action.type === "multi") return action.steps.some((step) => !("wait" in step) && KEY_ACTIONS.has(step.type));
+  return KEY_ACTIONS.has(action.type);
+}
+
+function resultOf(seq: number, err: unknown): TestResult {
+  const error = err instanceof ActionError ? err.code : "action_failed";
+  const at = err instanceof ActionError && err.step !== undefined ? { step: err.step, total: err.total } : {};
+  return { seq, ok: false, error, ...at };
+}
+
 /** Valida un botón suelto con el mismo validador de buttons.local.json. */
 function testableAction(raw: unknown): Action {
   let profiles;
@@ -199,8 +232,16 @@ export function createPanelServer(options: PanelOptions): PanelServer {
   // base64url: no se confunde con el token del iPad (hex) ni con nada que lo parezca.
   const token = options.token ?? randomBytes(32).toString("base64url");
   const log = options.log ?? (() => {});
-  /** La prueba en curso: una a la vez, y se puede detener. */
-  let testing: AbortController | null = null;
+  const testDelayMs = options.testDelayMs ?? TEST_DELAY_MS;
+  const sleep = options.sleep ?? abortableSleep;
+  /**
+   * La prueba pendiente (esperando sus 3 s) o en curso: una a la vez, y se
+   * puede detener. Se toma y se suelta sin await de por medio entre mirar y
+   * asignar, así dos pedidos juntos nunca entran los dos.
+   */
+  let testing: { controller: AbortController; seq: number } | null = null;
+  let testSeq = 0;
+  let lastTest: TestResult | null = null;
   let picking = false;
 
   // requireHostHeader: false para que un pedido sin Host reciba el mismo 403
@@ -280,7 +321,7 @@ export function createPanelServer(options: PanelOptions): PanelServer {
         return;
       }
       case "/api/status":
-        json(res, 200, backend.status());
+        json(res, 200, { ...backend.status(), test: { pending: testing !== null, seq: testSeq, last: lastTest } });
         return;
       default:
         // Un endpoint de cambios pedido por GET tampoco se atiende.
@@ -308,27 +349,28 @@ export function createPanelServer(options: PanelOptions): PanelServer {
       case "/api/test": {
         const action = testableAction(body.button);
         if (testing) {
-          json(res, 200, { ok: false, error: "busy" });
+          json(res, 409, { ok: false, error: "busy" });
           return;
         }
-        const controller = new AbortController();
-        testing = controller;
-        try {
-          await backend.test(action, controller.signal);
-          json(res, 200, { ok: true });
-        } catch (err) {
-          const code = err instanceof ActionError ? err.code : "action_failed";
-          const at = err instanceof ActionError && err.step !== undefined ? { step: err.step, total: err.total } : {};
-          json(res, 200, { ok: false, error: code, ...at });
-        } finally {
-          if (testing === controller) testing = null;
+        const current = { controller: new AbortController(), seq: ++testSeq };
+        testing = current;
+        if (sendsKeys(action)) {
+          // Al tiro: el navegador muestra la cuenta mientras el servidor espera.
+          json(res, 202, { ok: true, pending: true, seq: current.seq, delayMs: testDelayMs });
+          void runTest(current, action, true);
+          return;
         }
+        const result = await runTest(current, action, false);
+        // Lo que vale undefined no sale en el JSON.
+        json(res, 200, { ok: result.ok, error: result.error, step: result.step, total: result.total });
         return;
       }
-      case "/api/test/stop":
-        testing?.abort();
+      case "/api/test/stop": {
+        // Con seq, solo detiene esa prueba: un "Cancelar" viejo no corta la siguiente.
+        if (testing && (body.seq === undefined || body.seq === testing.seq)) testing.controller.abort();
         json(res, 200, { ok: true });
         return;
+      }
       case "/api/pair":
         json(res, 200, { ok: true, ...backend.newPairCode() });
         return;
@@ -356,6 +398,28 @@ export function createPanelServer(options: PanelOptions): PanelServer {
     }
   }
 
+  /** Ejecuta la prueba (tras la espera si manda teclas). Nunca rechaza. */
+  async function runTest(
+    current: { controller: AbortController; seq: number },
+    action: Action,
+    delayed: boolean,
+  ): Promise<TestResult> {
+    const signal = current.controller.signal;
+    let result: TestResult;
+    try {
+      if (delayed) await sleep(testDelayMs, signal);
+      // Detenida o con el panel cerrado justo cuando terminó la espera: no corre.
+      if (signal.aborted) throw new ActionError("cancelled", "prueba cancelada");
+      await backend.test(action, signal);
+      result = { seq: current.seq, ok: true };
+    } catch (err) {
+      result = resultOf(current.seq, err);
+    }
+    lastTest = result;
+    if (testing === current) testing = null;
+    return result;
+  }
+
   return {
     server,
     token,
@@ -370,7 +434,7 @@ export function createPanelServer(options: PanelOptions): PanelServer {
       });
     },
     close() {
-      testing?.abort();
+      testing?.controller.abort();
       server.close();
       server.closeAllConnections();
     },
