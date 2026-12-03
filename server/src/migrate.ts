@@ -41,7 +41,8 @@ import {
 import { join, resolve } from "node:path";
 import { parseConfig } from "./config.ts";
 import { CONFIG_FILE, MIGRATED_FILES, MIGRATING_DIR, assertOnlyMigratedFiles } from "./data-files.ts";
-import type { EntryKind, ListDir } from "./data-files.ts";
+import type { EntryKind, ListDir, NameKey } from "./data-files.ts";
+import { errorCode, safeMessage } from "./errors.ts";
 import { canonicalPath } from "./platform/data-dir.ts";
 import type { Platform } from "./platform/index.ts";
 
@@ -135,17 +136,18 @@ function step<T>(what: string, name: string, fn: () => T, after = ""): T {
     return fn();
   } catch (err) {
     if (err instanceof MigrateError) throw err;
-    const code = (err as NodeJS.ErrnoException).code ?? "error";
+    const code = errorCode(err) ?? "error";
     return fail(`No se pudo ${what} ${name} (${code}).${after ? ` ${after}` : ""}`);
   }
 }
 
-/** Errores propios del servidor (ya sin rutas): se muestran tal cual. */
+/** Errores propios del servidor (ya sin rutas) tal cual; de los de node, solo el código. */
 function ours<T>(fn: () => T, prefix = ""): T {
   try {
     return fn();
   } catch (err) {
-    return fail(`${prefix}${(err as Error).message}`);
+    if (err instanceof MigrateError) throw err;
+    return fail(`${prefix}${safeMessage(err)}`);
   }
 }
 
@@ -154,13 +156,13 @@ function safeKind(fs: MigrateFs, path: string, label: string): EntryKind | null 
 }
 
 /** Borra .migrando solo si es una carpeta de verdad con solo archivos migrables. */
-function removeStage(fs: MigrateFs, stage: string, kind: EntryKind): void {
+function removeStage(fs: MigrateFs, stage: string, kind: EntryKind, key: NameKey): void {
   if (kind !== "dir") {
     fail(`${MIGRATING_DIR} en la carpeta de datos no es una carpeta (es un archivo, un enlace o un junction): revísala a mano.`);
   }
   // El listado pasa por step: un error de node trae la ruta y aquí solo sale el código.
   const list: ListDir = (dir) => step("leer", MIGRATING_DIR, () => fs.list(dir));
-  ours(() => assertOnlyMigratedFiles(stage, list));
+  ours(() => assertOnlyMigratedFiles(stage, list, key));
   for (const entry of list(stage)) fs.removeFile(join(stage, entry.name));
   fs.removeDir(stage);
 }
@@ -190,7 +192,7 @@ export function migrate(options: MigrateOptions): MigrateResult {
   } catch (err) {
     if (err instanceof MigrateError) return { code: EXIT_MIGRATE_ERROR, message: err.message };
     // Un error inesperado de node puede traer rutas: solo el código.
-    const code = (err as NodeJS.ErrnoException).code ?? "error";
+    const code = errorCode(err) ?? "error";
     return { code: EXIT_MIGRATE_ERROR, message: `La migración falló (${code}). ${UNFINISHED}` };
   }
 }
@@ -234,7 +236,7 @@ function run(options: MigrateOptions): MigrateResult {
   }
   if (configKind && stageKind !== null) {
     // E2: config se mueve al último, así que la anterior terminó; solo falta limpiar.
-    step("borrar la carpeta de trabajo", MIGRATING_DIR, () => removeStage(fs, stage, stageKind));
+    step("borrar la carpeta de trabajo", MIGRATING_DIR, () => removeStage(fs, stage, stageKind, platform.fileNameKey));
     return { code: EXIT_MIGRATED, message: "La migración anterior ya había terminado: se borró su carpeta de trabajo." };
   }
 
@@ -262,7 +264,7 @@ function run(options: MigrateOptions): MigrateResult {
 
   // 5. Carpeta de datos: guarda de carpeta ajena y protección, antes de escribir dentro.
   ours(() => platform.preparePrivateDir(to, options.warn));
-  if (retry) step("borrar la carpeta de trabajo", MIGRATING_DIR, () => removeStage(fs, stage, stageKind));
+  if (retry) step("borrar la carpeta de trabajo", MIGRATING_DIR, () => removeStage(fs, stage, stageKind, platform.fileNameKey));
   step("crear la carpeta de trabajo", MIGRATING_DIR, () => fs.mkdir(stage));
 
   // 6. Escribir con fsync. config por writePrivateFile (ACL propia, sin herencia).
@@ -290,7 +292,7 @@ function run(options: MigrateOptions): MigrateResult {
   }
 
   // 9. Limpiar. Si falla, todo ya está en su lugar: el reintento es E2.
-  step("borrar la carpeta de trabajo", MIGRATING_DIR, () => removeStage(fs, stage, "dir"),
+  step("borrar la carpeta de trabajo", MIGRATING_DIR, () => removeStage(fs, stage, "dir", platform.fileNameKey),
     "Todo se copió, pero vuelve a correr la migración para terminar de limpiar.");
 
   return {

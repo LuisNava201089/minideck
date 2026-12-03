@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { linuxDataDir, sameOrInside } from "./data-dir.ts";
+import { exactCase, linuxDataDir, sameOrInside } from "./data-dir.ts";
 import type { Env } from "./data-dir.ts";
 import type { Platform } from "./index.ts";
 import { unsupportedMic } from "./mic.ts";
@@ -34,7 +34,8 @@ export function createLinuxPlatform(deps: LinuxDeps = {}): Platform {
       writeOwnerOnlyFile(file, data);
     },
     defaultDataDir: () => linuxDataDir(deps.env ?? process.env, deps.home ?? homedir()),
-    preparePrivateDir: (dir, warn) => ensureOwnerOnlyDir(dir, warn, deps.dirFs),
+    preparePrivateDir: (dir, warn) => ensureOwnerOnlyDir(dir, warn, exactCase, deps.dirFs),
+    fileNameKey: exactCase,
     isSameOrInside: (child, parent) => sameOrInside("posix", child, parent),
   };
 }

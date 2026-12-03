@@ -5,7 +5,7 @@ import { userInfo } from "node:os";
 import { basename, win32 } from "node:path";
 import { assertOnlyMiniDeckFiles } from "../data-files.ts";
 import type { EntryKind } from "../data-files.ts";
-import { sameOrInside, windowsDataDir } from "./data-dir.ts";
+import { foldCase, sameOrInside, windowsDataDir } from "./data-dir.ts";
 import type { Env } from "./data-dir.ts";
 import type { Platform } from "./index.ts";
 import { defaultSpawnPicker, runPicker } from "./pick-file.ts";
@@ -183,7 +183,7 @@ export function createWindowsPlatform(deps: WindowsDeps = {}): Platform {
         throw new Error("La carpeta de datos no es una carpeta (es un archivo, un enlace o un junction).");
       }
       // Antes de crear o proteger nada: una carpeta con cosas ajenas no se toca.
-      if (stat) assertOnlyMiniDeckFiles(dir, listEntries, win32.join);
+      if (stat) assertOnlyMiniDeckFiles(dir, listEntries, win32.join, foldCase);
       if (!stat) {
         try {
           mkdirSync(dir, { recursive: true });
@@ -202,6 +202,7 @@ export function createWindowsPlatform(deps: WindowsDeps = {}): Platform {
         );
       }
     },
+    fileNameKey: foldCase,
     isSameOrInside: (child, parent) => sameOrInside("win32", child, parent),
     pickFile() {
       const encoded = Buffer.from(PICK_FILE_SCRIPT, "utf16le").toString("base64");

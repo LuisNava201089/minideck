@@ -4,6 +4,7 @@
 // hacia OBSWebSocket#connect: nunca a un log, a un error ni a un cliente.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileStep } from "./errors.ts";
 import { EventSubscription, OBSWebSocket } from "obs-websocket-js/json";
 import { ActionError } from "./actions.ts";
 import { isObsName } from "./buttons.ts";
@@ -55,9 +56,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function loadObsConfig(dir: string): ObsConfig | null {
   const file = join(dir, OBS_FILE);
   if (!existsSync(file)) return null;
+  const text = fileStep("leer", OBS_FILE, () => readFileSync(file, "utf8"));
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(file, "utf8").replace(/^﻿/, ""));
+    raw = JSON.parse(text.replace(/^﻿/, ""));
   } catch {
     throw new Error(`${OBS_FILE} no es JSON válido`);
   }

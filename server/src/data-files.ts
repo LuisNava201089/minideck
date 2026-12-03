@@ -45,12 +45,17 @@ const BACKUPS = Array.from({ length: BUTTONS_BACKUP_MAX }, (_, i) => buttonsBack
  */
 export const MIGRATED_FILES: readonly string[] = [BUTTONS_FILE, OBS_FILE, PANEL_BACKUP_FILE, ...BACKUPS, CONFIG_FILE];
 
-const MIGRATED = new Set(MIGRATED_FILES);
-const ALLOWED = new Set([...MIGRATED_FILES, BUTTONS_TMP_FILE, PANEL_TMP_FILE]);
+const ALLOWED: readonly string[] = [...MIGRATED_FILES, BUTTONS_TMP_FILE, PANEL_TMP_FILE];
 
-/** true si `name` se copia en una migración (distingue mayúsculas). */
-export function isMigratedFile(name: string): boolean {
-  return MIGRATED.has(name);
+/**
+ * Cómo compara nombres el sistema (Platform.fileNameKey): dos nombres son el
+ * mismo si dan la misma clave. La guarda y la migración usan siempre esta.
+ */
+export type NameKey = (name: string) => string;
+
+function isListed(list: readonly string[], name: string, key: NameKey): boolean {
+  const wanted = key(name);
+  return list.some((listed) => key(listed) === wanted);
 }
 
 /** Tipo de una entrada de carpeta. "other": enlace, junction u otra cosa. */
@@ -68,20 +73,25 @@ const FOREIGN =
  * archivos de MiniDeck y la subcarpeta de migración, que a su vez solo puede
  * tener archivos migrables. `list` y `join` vienen de quien llama.
  */
-export function assertOnlyMiniDeckFiles(dir: string, list: ListDir, join: (a: string, b: string) => string): void {
+export function assertOnlyMiniDeckFiles(
+  dir: string,
+  list: ListDir,
+  join: (a: string, b: string) => string,
+  key: NameKey,
+): void {
   for (const entry of list(dir)) {
-    if (entry.name === MIGRATING_DIR) {
+    if (key(entry.name) === key(MIGRATING_DIR)) {
       if (entry.kind !== "dir") throw new Error(FOREIGN);
-      assertOnlyMigratedFiles(join(dir, entry.name), list);
+      assertOnlyMigratedFiles(join(dir, entry.name), list, key);
       continue;
     }
-    if (entry.kind !== "file" || !ALLOWED.has(entry.name)) throw new Error(FOREIGN);
+    if (entry.kind !== "file" || !isListed(ALLOWED, entry.name, key)) throw new Error(FOREIGN);
   }
 }
 
 /** Error si la subcarpeta de migración tiene algo que no sea un archivo migrable. */
-export function assertOnlyMigratedFiles(dir: string, list: ListDir): void {
+export function assertOnlyMigratedFiles(dir: string, list: ListDir, key: NameKey): void {
   for (const entry of list(dir)) {
-    if (entry.kind !== "file" || !MIGRATED.has(entry.name)) throw new Error(FOREIGN);
+    if (entry.kind !== "file" || !isListed(MIGRATED_FILES, entry.name, key)) throw new Error(FOREIGN);
   }
 }

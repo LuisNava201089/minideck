@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_FILE, migrationPending } from "./data-files.ts";
+import { fileStep } from "./errors.ts";
 import type { Platform } from "./platform/index.ts";
 import {
   SCREEN_DEFAULT_FPS,
@@ -152,11 +153,12 @@ export function loadOrCreateConfig(
       panel: true,
       panelPort: DEFAULT_PANEL_PORT,
     };
-    platform.writePrivateFile(file, JSON.stringify(config, null, 2) + "\n", warn);
+    fileStep("crear", CONFIG_FILE, () => platform.writePrivateFile(file, JSON.stringify(config, null, 2) + "\n", warn));
     return { config, created: true };
   }
 
-  return { config: parseConfig(readFileSync(file, "utf8")), created: false };
+  const text = fileStep("leer", CONFIG_FILE, () => readFileSync(file, "utf8"));
+  return { config: parseConfig(text), created: false };
 }
 
 /** Qué decir si hay una migración a medias en la carpeta de datos. */

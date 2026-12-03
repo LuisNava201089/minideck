@@ -297,11 +297,6 @@ describe("datos: guarda de carpeta ajena", () => {
       ["subcarpeta ajena", (dir) => mkdirSync(join(dir, "Documentos"))],
       ["ejemplo", (dir) => writeFileSync(join(dir, BUTTONS_EXAMPLE_FILE), "{}")],
       ["otro .local.json", (dir) => writeFileSync(join(dir, "algo.local.json"), "x")],
-      ["mayúsculas distintas", (dir) => {
-        // En Windows el nombre no distingue mayúsculas: se borra el otro antes.
-        rmSync(join(dir, CONFIG_FILE));
-        writeFileSync(join(dir, "Config.Local.Json"), "x");
-      }],
       ["nombre de la lista pero carpeta", (dir) => mkdirSync(join(dir, BUTTONS_FILE))],
       ["ajeno dentro de .migrando", (dir) => {
         mkdirSync(join(dir, MIGRATING_DIR));

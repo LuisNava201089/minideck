@@ -60,6 +60,8 @@ export interface Platform {
    * pueden restringir los permisos avisa por `warn` (sin la ruta) y sigue.
    */
   preparePrivateDir(dir: string, warn: (line: string) => void): void;
+  /** Clave para comparar nombres de archivo: iguales si el sistema los trata como el mismo. */
+  fileNameKey(name: string): string;
   /** true si `child` es `parent` o está dentro, con las reglas de rutas del sistema. Solo compara texto. */
   isSameOrInside(child: string, parent: string): boolean;
   /**

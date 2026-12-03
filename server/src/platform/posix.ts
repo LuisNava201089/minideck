@@ -1,7 +1,7 @@
 import { chmodSync, lstatSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { posix } from "node:path";
 import { assertOnlyMiniDeckFiles } from "../data-files.ts";
-import type { EntryKind } from "../data-files.ts";
+import type { EntryKind, NameKey } from "../data-files.ts";
 
 /** macOS y Linux: el archivo nace con modo 0600 (solo el dueño lee y escribe). */
 export function writeOwnerOnlyFile(file: string, data: string | Uint8Array): void {
@@ -43,7 +43,12 @@ function listEntries(fs: DirFs, dir: string): { name: string; kind: EntryKind }[
  * si existe se corrige el modo sin borrar nada. Error si no es absoluta o si
  * no es una carpeta de verdad (archivo o enlace).
  */
-export function ensureOwnerOnlyDir(dir: string, warn: (line: string) => void, fs: DirFs = realDirFs): void {
+export function ensureOwnerOnlyDir(
+  dir: string,
+  warn: (line: string) => void,
+  key: NameKey,
+  fs: DirFs = realDirFs,
+): void {
   if (!dir.startsWith("/")) throw new Error("La carpeta de datos debe ser una ruta absoluta.");
   if (posix.resolve(dir) === "/") throw new Error("La carpeta de datos no puede ser la raíz del disco.");
   let stat: ReturnType<DirFs["lstatSync"]> | null = null;
@@ -56,7 +61,7 @@ export function ensureOwnerOnlyDir(dir: string, warn: (line: string) => void, fs
     throw new Error("La carpeta de datos no es una carpeta (es un archivo o un enlace).");
   }
   // Antes de crear o cambiar permisos: una carpeta con cosas ajenas no se toca.
-  if (stat) assertOnlyMiniDeckFiles(dir, (d) => listEntries(fs, d), posix.join);
+  if (stat) assertOnlyMiniDeckFiles(dir, (d) => listEntries(fs, d), posix.join, key);
   if (!stat) {
     try {
       fs.mkdirSync(dir, { recursive: true, mode: OWNER_ONLY });

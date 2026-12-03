@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { macosDataDir, sameOrInside } from "./data-dir.ts";
+import { foldCase, macosDataDir, sameOrInside } from "./data-dir.ts";
 import type { Platform } from "./index.ts";
 import { unsupportedMic } from "./mic.ts";
 import { defaultSpawnPicker, runPicker } from "./pick-file.ts";
@@ -40,7 +40,8 @@ export function createMacosPlatform(deps: MacosDeps = {}): Platform {
       writeOwnerOnlyFile(file, data);
     },
     defaultDataDir: () => macosDataDir(deps.home ?? homedir()),
-    preparePrivateDir: (dir, warn) => ensureOwnerOnlyDir(dir, warn, deps.dirFs),
+    preparePrivateDir: (dir, warn) => ensureOwnerOnlyDir(dir, warn, foldCase, deps.dirFs),
+    fileNameKey: foldCase,
     isSameOrInside: (child, parent) => sameOrInside("posix", child, parent),
     async pickFile() {
       const path = await runPicker(deps.spawnPicker ?? defaultSpawnPicker, "/usr/bin/osascript", ["-e", PICK_FILE_SCRIPT]);

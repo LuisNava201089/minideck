@@ -36,6 +36,12 @@ export function linuxDataDir(env: Env, home: string): string {
   return posix.join(base, DATA_DIR_NAME.toLowerCase());
 }
 
+/** Clave de un nombre de archivo donde las mayúsculas no distinguen (Windows, macOS). */
+export const foldCase = (name: string): string => name.toLowerCase();
+
+/** Clave de un nombre de archivo donde sí distinguen (Linux). */
+export const exactCase = (name: string): string => name;
+
 /**
  * true si `child` es `parent` o está dentro, comparando solo texto con las
  * reglas de rutas de cada sistema. "server-datos" no está dentro de "server".

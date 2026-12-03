@@ -7,6 +7,7 @@ import {
   BUTTONS_TMP_FILE,
   buttonsBackupName,
 } from "./data-files.ts";
+import { fileStep } from "./errors.ts";
 import { MIC_OPS } from "./platform/mic.ts";
 import type { MicOp } from "./platform/mic.ts";
 
@@ -475,14 +476,15 @@ export function loadButtons(dir: string, appDir: string = dir): LoadedButtons {
   const file = join(dir, BUTTONS_FILE);
   let created = false;
   if (!existsSync(file)) {
-    copyFileSync(join(appDir, BUTTONS_EXAMPLE_FILE), file);
+    fileStep("crear", BUTTONS_FILE, () => copyFileSync(join(appDir, BUTTONS_EXAMPLE_FILE), file));
     created = true;
   }
 
+  const text = fileStep("leer", BUTTONS_FILE, () => readFileSync(file, "utf8"));
   let raw: unknown;
   try {
     // El Bloc de notas puede guardar con BOM y JSON.parse no lo acepta.
-    raw = JSON.parse(readFileSync(file, "utf8").replace(/^﻿/, ""));
+    raw = JSON.parse(text.replace(/^﻿/, ""));
   } catch {
     throw new Error(`${BUTTONS_FILE} no es JSON válido`);
   }
@@ -491,11 +493,14 @@ export function loadButtons(dir: string, appDir: string = dir): LoadedButtons {
     // Primero se valida todo: un archivo con errores no se toca.
     const migrated = migrateV1(raw);
     const profiles = parseDeck(migrated);
-    const backup = backupV1(file, dir);
-    // Escritura atómica: un corte a medias nunca deja el archivo truncado.
-    const tmp = join(dir, BUTTONS_TMP_FILE);
-    writeFileSync(tmp, JSON.stringify(migrated, null, 2) + "\n");
-    renameSync(tmp, file);
+    const backup = fileStep("actualizar", BUTTONS_FILE, () => {
+      const name = backupV1(file, dir);
+      // Escritura atómica: un corte a medias nunca deja el archivo truncado.
+      const tmp = join(dir, BUTTONS_TMP_FILE);
+      writeFileSync(tmp, JSON.stringify(migrated, null, 2) + "\n");
+      renameSync(tmp, file);
+      return name;
+    });
     return { profiles, created, backup };
   } catch (err) {
     throw new Error(`${BUTTONS_FILE}: ${(err as Error).message}`);

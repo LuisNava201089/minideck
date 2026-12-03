@@ -25,6 +25,7 @@ import type { Platform } from "./platform/index.ts";
 import { createPanelServer, sendsKeys } from "./panel/http.ts";
 import type { PanelServer } from "./panel/http.ts";
 import { DeckStore } from "./panel/store.ts";
+import { safeMessage } from "./errors.ts";
 import { ScreenHub } from "./screen.ts";
 import { createDeckServer, deckStats, replaceDeckProfiles } from "./server.ts";
 import type { MicFeed, MultiLock } from "./server.ts";
@@ -244,7 +245,7 @@ export function start(options: StartOptions): Server {
   try {
     obsConfig = loadObsConfig(options.dir);
   } catch (err) {
-    printError(`OBS apagado: ${(err as Error).message}`);
+    printError(`OBS apagado: ${safeMessage(err)}`);
   }
   const obs = obsConfig
     ? new ObsBridge({
@@ -346,7 +347,7 @@ export function start(options: StartOptions): Server {
     } else if (err.code === "EACCES") {
       printError(`Sin permiso para escuchar en el puerto ${port}. Prueba otro puerto.`);
     } else {
-      printError(`Error del servidor: ${err.code ?? err.message}`);
+      printError(`Error del servidor: ${safeMessage(err)}`);
     }
     exit(1);
   });
@@ -585,7 +586,7 @@ export function runMigrate(
     (result.code === EXIT_MIGRATE_ERROR ? printError : print)(result.message);
     return result.code;
   } catch (err) {
-    printError(`No se pudo migrar: ${(err as Error).message}`);
+    printError(`No se pudo migrar: ${safeMessage(err)}`);
     return EXIT_MIGRATE_ERROR;
   }
 }
@@ -605,29 +606,55 @@ export function otherInstallNotice(platform: Platform): string | null {
   return "Aviso: hay una instalación de MiniDeck con su propia configuración; los cambios hechos aquí (repo) no se aplican allá.";
 }
 
-// Solo cuando se ejecuta directo (npm start / npm run pair); al importarlo no arranca nada.
-if (import.meta.main) {
+export interface MainDeps {
+  platform: Platform;
+  appDir: string;
+  print: (line: string) => void;
+  printError: (line: string) => void;
+  exit: (code: number) => void;
+  /** Arranca el servidor. Las pruebas pasan un espía. */
+  run: (options: StartOptions) => unknown;
+  stdin?: StartOptions["stdin"];
+  /** Solo las pruebas lo cambian (para inyectar fallos en la migración). */
+  migrateFs?: MigrateFs;
+}
+
+/** Decide entre migrar (y salir) y arrancar el servidor. Ningún error sale con rutas. */
+export function main(argv: string[], deps: MainDeps): void {
+  const { platform, appDir: programDir, print, printError, exit } = deps;
   try {
-    const platform = currentPlatform();
-    const argv = process.argv.slice(2);
     if (wantsMigration(argv)) {
-      process.exit(runMigrate(argv, platform, APP_DIR, (line) => console.log(line), (line) => console.error(line)));
+      exit(runMigrate(argv, platform, programDir, print, printError, deps.migrateFs));
+      return;
     }
-    const { appDir, dataDir, installed } = resolveDirs(argv, platform, APP_DIR, (line) => console.error(line));
+    const { appDir, dataDir, installed } = resolveDirs(argv, platform, programDir, printError);
     if (!installed) {
       const notice = otherInstallNotice(platform);
-      if (notice) console.error(notice);
+      if (notice) printError(notice);
     }
-    run({
+    deps.run({
       dir: dataDir,
       appDir,
       platform,
-      pair: process.argv.includes("--pair"),
-      openPanel: process.argv.includes("--panel"),
-      stdin: process.stdin,
+      pair: argv.includes("--pair"),
+      openPanel: argv.includes("--panel"),
+      stdin: deps.stdin,
     });
   } catch (err) {
-    console.error(`No se pudo arrancar: ${(err as Error).message}`);
-    process.exit(1);
+    printError(`No se pudo arrancar: ${safeMessage(err)}`);
+    exit(1);
   }
+}
+
+// Solo cuando se ejecuta directo (npm start / npm run pair); al importarlo no arranca nada.
+if (import.meta.main) {
+  main(process.argv.slice(2), {
+    platform: currentPlatform(),
+    appDir: APP_DIR,
+    print: (line) => console.log(line),
+    printError: (line) => console.error(line),
+    exit: (code) => process.exit(code),
+    run,
+    stdin: process.stdin,
+  });
 }
