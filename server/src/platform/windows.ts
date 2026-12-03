@@ -3,6 +3,8 @@ import { writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { basename, win32 } from "node:path";
 import type { Platform } from "./index.ts";
+import { defaultSpawnPicker, runPicker } from "./pick-file.ts";
+import type { SpawnPicker } from "./pick-file.ts";
 import { createRobotKeyboard } from "./robot.ts";
 import type { RobotLoader } from "./robot.ts";
 import { createWindowsMic } from "./windows-mic.ts";
@@ -19,6 +21,8 @@ export type RunSync = (command: string, args: string[]) => RunResult;
 export interface WindowsDeps {
   loadRobot?: RobotLoader;
   runSync?: RunSync;
+  /** Lanza el diálogo de "Examinar…". Solo las pruebas lo cambian. */
+  spawnPicker?: SpawnPicker;
   /** Cuenta que conserva el acceso, como "EQUIPO\\usuario". */
   account?: string;
 }
@@ -47,6 +51,30 @@ const ELEVATE_SCRIPT =
   "$p = @{ FilePath = $env:MINIDECK_TARGET; Verb = 'RunAs' }; " +
   "if ($env:MINIDECK_DIR) { $p.WorkingDirectory = $env:MINIDECK_DIR }; " +
   "Start-Process @p";
+
+/**
+ * Diálogo "Abrir" de Windows. Una ventana dueña invisible y TopMost hace que
+ * aparezca encima del navegador. Los accesos directos (.lnk, .url) se
+ * devuelven tal cual: conservan sus argumentos. La ruta sale en UTF-8.
+ */
+export const PICK_FILE_SCRIPT = [
+  "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
+  "Add-Type -AssemblyName System.Windows.Forms",
+  "$owner = New-Object System.Windows.Forms.Form",
+  "$owner.TopMost = $true",
+  "$owner.ShowInTaskbar = $false",
+  "$owner.Opacity = 0",
+  "$owner.StartPosition = 'CenterScreen'",
+  "$owner.Show()",
+  "$owner.Activate()",
+  "$d = New-Object System.Windows.Forms.OpenFileDialog",
+  "$d.Title = 'MiniDeck: elegir programa o archivo'",
+  "$d.Filter = 'Programas y accesos directos|*.exe;*.lnk;*.url;*.bat;*.cmd|Todos los archivos|*.*'",
+  "$d.DereferenceLinks = $false",
+  "$r = $d.ShowDialog($owner)",
+  "$owner.Close()",
+  "if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.FileName) }",
+].join("; ");
 
 export function createWindowsPlatform(deps: WindowsDeps = {}): Platform {
   const runSync = deps.runSync ?? defaultRunSync;
@@ -112,6 +140,15 @@ export function createWindowsPlatform(deps: WindowsDeps = {}): Platform {
         );
       }
       writeFileSync(file, data);
+    },
+    pickFile() {
+      const encoded = Buffer.from(PICK_FILE_SCRIPT, "utf16le").toString("base64");
+      return runPicker(deps.spawnPicker ?? defaultSpawnPicker, system32("WindowsPowerShell", "v1.0", "powershell.exe"), [
+        "-NoProfile",
+        "-STA",
+        "-EncodedCommand",
+        encoded,
+      ]);
     },
   };
 }

@@ -46,6 +46,11 @@ export interface Platform {
    * contenido) y el archivo se escribe igual.
    */
   writePrivateFile(file: string, data: string, warn: (line: string) => void): void;
+  /**
+   * Abre el diálogo del sistema para elegir un programa o archivo (botón
+   * "Examinar…" del panel). null si se canceló. Ausente si no hay diálogo.
+   */
+  pickFile?(): Promise<string | null>;
 }
 
 /** `id` con los valores de process.platform. Lo desconocido se trata como Linux. */

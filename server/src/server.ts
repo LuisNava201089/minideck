@@ -3,7 +3,7 @@ import type { Server, Socket } from "node:net";
 import { FailureTracker, monotonicNow, tokensEqual } from "./auth.ts";
 import { ActionError } from "./actions.ts";
 import type { RunContext } from "./actions.ts";
-import { isObsName, legacyButtons, pressableButtons, sceneFolders, toPublicProfile } from "./buttons.ts";
+import { isObsName, legacyButtons, pressableButtons, sceneFolders, toPublicProfile, usesMic } from "./buttons.ts";
 import type { Action, Button, Profile } from "./buttons.ts";
 import type { MicState } from "./mic.ts";
 import type { ObsState } from "./obs.ts";
@@ -88,6 +88,16 @@ export interface DeckServerOptions {
   mic?: MicFeed;
   /** Espejo de pantalla. El servidor lo detiene al cerrarse. */
   screen?: ScreenFeed;
+  /**
+   * Candado de "una multi a la vez". Se comparte con el botón Probar del
+   * panel: dos multis mezclarían sus teclas aunque una venga del PC.
+   */
+  multiLock?: MultiLock;
+}
+
+/** Hay una multi corriendo (en todo el proceso). */
+export interface MultiLock {
+  running: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -160,6 +170,7 @@ export interface DeckCounters {
 interface Introspection {
   stats(): DeckStats;
   counters(): DeckCounters;
+  replace(profiles: Profile[]): number;
 }
 
 const introspectionByServer = new WeakMap<Server, Introspection>();
@@ -187,24 +198,58 @@ export function deckCounters(server: Server): DeckCounters {
   return introspect(server, "deckCounters").counters();
 }
 
+/**
+ * Cambia los botones en caliente (panel de configuración) y manda un welcome
+ * nuevo a cada cliente autenticado, sin desconectarlo. Lo que ya estaba en
+ * curso (una multi, una pulsación en cola) termina con la acción vieja.
+ * Devuelve a cuántos clientes se avisó.
+ */
+export function replaceDeckProfiles(server: Server, profiles: Profile[]): number {
+  return introspect(server, "replaceDeckProfiles").replace(profiles);
+}
+
+/** Lo que se deriva de los perfiles. Se reemplaza entero, de una vez. */
+interface DeckView {
+  buttons: Map<string, Button>;
+  publicButtons: ReturnType<typeof legacyButtons>;
+  publicProfiles: ReturnType<typeof toPublicProfile>[];
+  /** Carpetas obs-scenes: se presionan con { press, id, scene }. */
+  sceneFolderIds: Set<string>;
+  /** micState solo va si algún botón usa el micrófono. */
+  micInUse: boolean;
+}
+
+function deckView(profiles: Profile[]): DeckView {
+  const items = profiles.flatMap((profile) => profile.buttons);
+  return {
+    buttons: new Map(pressableButtons(items).map((button) => [button.id, button])),
+    publicButtons: legacyButtons(profiles),
+    publicProfiles: profiles.map(toPublicProfile),
+    sceneFolderIds: new Set(sceneFolders(items).map((folder) => folder.id)),
+    micInUse: usesMic(items),
+  };
+}
+
 export function createDeckServer(options: DeckServerOptions): Server {
   const tracker = options.tracker ?? new FailureTracker();
   const helloTimeoutMs = options.helloTimeoutMs ?? HELLO_TIMEOUT_MS;
   const idleTimeoutMs = options.idleTimeoutMs ?? IDLE_TIMEOUT_MS;
   const log = options.log ?? (() => {});
   const remoteAddressOf = options.remoteAddressOf ?? ((socket: Socket) => socket.remoteAddress);
-  const profiles = options.profiles ?? [{ id: "general", name: "General", buttons: options.buttons ?? [] }];
-  const buttons = new Map(
-    profiles.flatMap((profile) => pressableButtons(profile.buttons)).map((button) => [button.id, button]),
-  );
-  const publicButtons = legacyButtons(profiles);
-  const publicProfiles = profiles.map(toPublicProfile);
-  /** Carpetas obs-scenes: se presionan con { press, id, scene }. */
-  const sceneFolderIds = new Set(profiles.flatMap((profile) => sceneFolders(profile.buttons)).map((f) => f.id));
+  let view = deckView(options.profiles ?? [{ id: "general", name: "General", buttons: options.buttons ?? [] }]);
   /** OBS y micrófono van fuera de la cola de la conexión: si tardan, no frenan los atajos. */
   const isOffQueue = (action: Action): boolean => action.type === "obs" || action.type === "mic";
-  /** Solo una multi a la vez en todo el servidor: dos mezclarían sus teclas. */
-  let multiRunning = false;
+  /** Solo una multi a la vez en todo el proceso: dos mezclarían sus teclas. */
+  const multiLock: MultiLock = options.multiLock ?? { running: false };
+  /** El welcome y los estados que lo siguen, con los botones vigentes. */
+  const greeting = (): unknown[] => {
+    const messages: unknown[] = [
+      { type: "welcome", host: options.host, buttons: view.publicButtons, profiles: view.publicProfiles },
+    ];
+    if (options.obs) messages.push({ type: "obsState", ...options.obs.current() });
+    if (options.mic && view.micInUse) messages.push({ type: "micState", ...options.mic.current() });
+    return messages;
+  };
   /** Cuántas conexiones sin autenticar tiene abiertas cada IP. */
   const unauthByIp = new Map<string, number>();
   /** Sin autenticar, de la más vieja a la más nueva. */
@@ -236,7 +281,10 @@ export function createDeckServer(options: DeckServerOptions): Server {
     server.on("close", () => screen.stop());
   }
   if (options.mic) {
-    server.on("close", options.mic.subscribe((state) => broadcast({ type: "micState", ...state })));
+    const unsubscribe = options.mic.subscribe((state) => {
+      if (view.micInUse) broadcast({ type: "micState", ...state });
+    });
+    server.on("close", unsubscribe);
   }
   if (options.obs) {
     // Cada cambio va a todas las autenticadas. Una que se esté reconectando
@@ -258,6 +306,17 @@ export function createDeckServer(options: DeckServerOptions): Server {
       authed: authedConns.size,
       unauthByIp: Object.fromEntries(unauthByIp),
     }),
+    replace: (profiles) => {
+      // Síncrono: ningún frame se evalúa con la mitad vieja y la mitad nueva.
+      view = deckView(profiles);
+      let notified = 0;
+      for (const conn of authedConns) {
+        if (conn.closing || conn.gone()) continue;
+        for (const message of greeting()) conn.notify(message);
+        notified++;
+      }
+      return notified;
+    },
   });
   return server;
 
@@ -546,9 +605,7 @@ export function createDeckServer(options: DeckServerOptions): Server {
         tracker.recordSuccess(ip);
         parser.setMaxPayload(MAX_PAYLOAD);
         log(`${ip}: cliente autenticado`);
-        send({ type: "welcome", host: options.host, buttons: publicButtons, profiles: publicProfiles });
-        if (options.obs) send({ type: "obsState", ...options.obs.current() });
-        if (options.mic) send({ type: "micState", ...options.mic.current() });
+        for (const message of greeting()) send(message);
         return;
       }
 
@@ -664,7 +721,7 @@ export function createDeckServer(options: DeckServerOptions): Server {
         pressScene(id, rawScene);
         return;
       }
-      const button = buttons.get(id);
+      const button = view.buttons.get(id);
       if (!button) {
         send({ type: "result", id, ok: false, error: "unknown_button" });
         return;
@@ -678,23 +735,23 @@ export function createDeckServer(options: DeckServerOptions): Server {
         return;
       }
       // La multi corre fuera de la cola: los demás botones no esperan por ella.
-      if (multiRunning) {
+      if (multiLock.running) {
         send({ type: "result", id, ok: false, error: "busy" });
         return;
       }
-      multiRunning = true;
+      multiLock.running = true;
       void execute(button.id, button.action, {
         signal: gone.signal,
         onProgress: (progress) => send({ type: "progress", id, ...progress }),
       }).finally(() => {
-        multiRunning = false;
+        multiLock.running = false;
       });
     }
 
     /** Una escena de una carpeta obs-scenes. El nombre se valida antes de compararlo. */
     function pressScene(id: string, rawScene: unknown): void {
-      if (!sceneFolderIds.has(id)) {
-        send({ type: "result", id, ok: false, error: buttons.has(id) ? "bad_request" : "unknown_button" });
+      if (!view.sceneFolderIds.has(id)) {
+        send({ type: "result", id, ok: false, error: view.buttons.has(id) ? "bad_request" : "unknown_button" });
         return;
       }
       if (!isObsName(rawScene)) {

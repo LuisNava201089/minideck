@@ -3,7 +3,7 @@
   "testRunner": "vitest",
   "ignorePatterns": ["*.local.json", "*.bak.json"],
   "plugins": ["@stryker-mutator/vitest-runner"],
-  "mutate": ["src/framing.ts", "src/auth.ts", "src/server.ts", "src/pairing.ts"],
+  "mutate": ["src/framing.ts", "src/auth.ts", "src/server.ts", "src/pairing.ts", "src/panel/http.ts", "src/panel/store.ts"],
   "vitest": {
     "configFile": "vitest.config.ts",
     "related": false

@@ -1,11 +1,14 @@
 import type { AddressInfo, Server } from "node:net";
 import { hostname, networkInterfaces } from "node:os";
 import { resolve } from "node:path";
-import { runAction } from "./actions.ts";
+import { ActionError, runAction } from "./actions.ts";
+import type { MicRunner, RunContext } from "./actions.ts";
 import { BUTTONS_FILE, loadButtons, obsInputs, pressableButtons, usesMic, usesObs } from "./buttons.ts";
+import type { Action, Profile } from "./buttons.ts";
 import { CONFIG_FILE, loadOrCreateConfig } from "./config.ts";
 import { createInterface } from "node:readline";
 import { MicMonitor } from "./mic.ts";
+import type { MicState } from "./mic.ts";
 import { isPrivateIPv4 } from "./net.ts";
 import { OBS_FILE, ObsBridge, loadObsConfig } from "./obs.ts";
 import type { ObsBridgeOptions, ObsConfig } from "./obs.ts";
@@ -13,8 +16,12 @@ import { PAIR_CODE_TTL_MS, PAIR_MAX_FAILURES, PairingSession } from "./pairing.t
 import type { PairEnd } from "./pairing.ts";
 import { currentPlatform } from "./platform/index.ts";
 import type { Platform } from "./platform/index.ts";
+import { createPanelServer } from "./panel/http.ts";
+import type { PanelServer } from "./panel/http.ts";
+import { DeckStore } from "./panel/store.ts";
 import { ScreenHub } from "./screen.ts";
-import { createDeckServer } from "./server.ts";
+import { createDeckServer, deckStats, replaceDeckProfiles } from "./server.ts";
+import type { MicFeed, MultiLock } from "./server.ts";
 
 function lanAddresses(): string[] {
   const found: string[] = [];
@@ -49,11 +56,72 @@ export interface StartOptions {
   pairing?: ConstructorParameters<typeof PairingSession>[0];
   /** Ajustes del puente con OBS (las pruebas acortan los plazos). */
   obs?: Partial<Omit<ObsBridgeOptions, "config" | "inputs" | "log">>;
+  /** npm run panel: abre el navegador en el panel al arrancar. */
+  openPanel?: boolean;
+  /** Reemplaza el puerto del panel (las pruebas usan 0 = efímero). */
+  panelPort?: number;
+  /** Cómo se abre el navegador. Default: el programa asociado del sistema. */
+  openBrowser?: (url: string) => Promise<void>;
+}
+
+/** El panel de un servidor arrancado con start(). Para pruebas y para run(). */
+export interface PanelHandle {
+  panel: PanelServer;
+  /** Resuelve con la URL cuando escucha; null si no se pudo abrir. */
+  ready: Promise<string | null>;
+}
+
+const panels = new WeakMap<Server, PanelHandle>();
+
+/** El panel del servidor, o undefined si está apagado ("panel": false). */
+export function panelOf(server: Server): PanelHandle | undefined {
+  return panels.get(server);
+}
+
+/**
+ * El micrófono se crea recién cuando hace falta: al arrancar si hay botones
+ * mic, o cuando el panel guarda el primero (o lo prueba). Sin botones mic no
+ * se abre ningún proceso auxiliar.
+ */
+function lazyMic(create: () => MicMonitor): MicFeed & MicRunner & { start(): void; stop(): void } {
+  let monitor: MicMonitor | undefined;
+  let stopped = false;
+  const listeners = new Set<(state: MicState) => void>();
+  const ensure = (): MicMonitor | undefined => {
+    if (!monitor && !stopped) {
+      monitor = create();
+      monitor.subscribe((state) => {
+        for (const listener of [...listeners]) listener(state);
+      });
+    }
+    return monitor;
+  };
+  return {
+    current: () => monitor?.current() ?? { muted: null },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    run(op) {
+      const found = ensure();
+      if (!found) return Promise.reject(new ActionError("mic_unsupported", "el servidor se está cerrando"));
+      return found.run(op);
+    },
+    start: () => ensure()?.start(),
+    stop() {
+      stopped = true;
+      monitor?.stop();
+    },
+  };
 }
 
 /** Lo que se muestra cuando el código deja de valer. */
-function pairEndMessage(why: PairEnd, canRenew: boolean): string | null {
-  const next = canRenew ? " Enter = nuevo código." : " Reinicia con npm run pair para otro.";
+function pairEndMessage(why: PairEnd, canRenew: boolean, panel: boolean): string | null {
+  const next = canRenew
+    ? " Enter = nuevo código."
+    : panel
+      ? " Genera otro desde el panel."
+      : " Reinicia con npm run pair para otro.";
   switch (why) {
     case "used":
       return `Equipo emparejado. El código ya no vale.${next}`;
@@ -121,19 +189,25 @@ export function start(options: StartOptions): Server {
   // Enter = nuevo código, solo con una consola de verdad: sin TTY se ignora.
   const stdin = options.stdin;
   const canRenew = options.pair === true && stdin?.isTTY === true;
-  const pairing = options.pair
-    ? new PairingSession({
-        ...options.pairing,
-        onEnd: (why) => {
-          const line = pairEndMessage(why, canRenew);
-          if (line !== null) print(line);
-        },
-      })
-    : undefined;
+  // Siempre existe: el panel puede pedir un código sin reiniciar. Sin código
+  // vigente, todo `pair` responde pairing_off, igual que antes.
+  /** Para el panel: cuántos códigos generó y cómo terminó el último. */
+  const pairState: { gen: number; end: PairEnd | null } = { gen: 0, end: null };
+  const pairing = new PairingSession({
+    ...options.pairing,
+    onEnd: (why) => {
+      if (why !== "replaced") pairState.end = why;
+      const line = pairEndMessage(why, canRenew, config.panel);
+      if (line !== null) print(line);
+    },
+  });
   /** Muestra un código nuevo. El token nunca pasa por aquí. */
   const showNewCode = (): void => {
-    if (!pairing) return;
+    if (!options.pair) return;
     const code = pairing.newCode();
+    // El panel que muestre otro código ve que este lo reemplazó.
+    pairState.gen++;
+    pairState.end = null;
     print("----------------------------------------------------------------");
     print(`Código de emparejamiento: ${code}`);
     print(
@@ -164,13 +238,14 @@ export function start(options: StartOptions): Server {
     print(`Hay botones de OBS pero el módulo está apagado: crea ${OBS_FILE} (ver obs.example.json).`);
   }
 
-  // Micrófono: solo si algún botón lo usa.
-  const mic = usesMic(allItems)
-    ? new MicMonitor({
+  // Micrófono: se abre solo si algún botón lo usa (ahora o al guardar desde el panel).
+  const mic = lazyMic(
+    () =>
+      new MicMonitor({
         mic: options.platform.createMic(),
         log: (line) => print(`[${new Date().toISOString()}] ${line}`),
-      })
-    : undefined;
+      }),
+  );
 
   // Espejo de pantalla: no lanza nada hasta que un cliente lo pide.
   const screen = config.allowScreen
@@ -184,17 +259,23 @@ export function start(options: StartOptions): Server {
     : undefined;
 
   const keyboard = options.platform.createKeyboard();
+  const run = (action: Action, context: RunContext): Promise<void> =>
+    runAction(action, { keyboard, allowShell: config.allowShell, platform: options.platform, obs, mic }, context);
+  /** Una multi a la vez en todo el proceso: las del iPad y las de Probar. */
+  const multiLock: MultiLock = { running: false };
+  /** Los botones en uso (cambian al guardar desde el panel). */
+  let profiles: Profile[] = loaded.profiles;
   const server = createDeckServer({
     token: config.token,
     host: options.hostName ?? hostname(),
-    profiles: loaded.profiles,
-    runAction: (action, context) =>
-      runAction(action, { keyboard, allowShell: config.allowShell, platform: options.platform, obs, mic }, context),
+    profiles,
+    runAction: run,
     log: (line) => print(`[${new Date().toISOString()}] ${line}`),
     pairing,
     obs,
     mic,
     screen,
+    multiLock,
   });
   if (screen) {
     // El servidor ya corta la captura al cerrarse. Esto cubre las salidas que
@@ -204,7 +285,7 @@ export function start(options: StartOptions): Server {
     process.on("exit", killCaptures);
     server.on("close", () => process.off("exit", killCaptures));
   }
-  if (mic) server.on("close", () => mic.stop());
+  server.on("close", () => mic.stop());
   if (obs) {
     server.on("close", () => void obs.stop());
     obs.start();
@@ -221,7 +302,7 @@ export function start(options: StartOptions): Server {
       lines.close();
       pairing?.stop();
     });
-  } else if (pairing) {
+  } else {
     server.on("close", () => pairing.stop());
   }
 
@@ -232,6 +313,9 @@ export function start(options: StartOptions): Server {
       );
       if (options.pair) {
         printError("Si es MiniDeck que ya está corriendo, ciérralo y vuelve a correr npm run pair.");
+      }
+      if (options.openPanel && config.panel) {
+        printError("Si es MiniDeck que ya está corriendo, abre el panel con la URL que muestra su consola.");
       }
     } else if (err.code === "EACCES") {
       printError(`Sin permiso para escuchar en el puerto ${port}. Prueba otro puerto.`);
@@ -255,8 +339,98 @@ export function start(options: StartOptions): Server {
     );
     showNewCode();
     // Recién con el puerto abierto: si el arranque falla no queda un auxiliar.
-    mic?.start();
+    if (usesMic(allItems)) mic.start();
   });
+
+  if (config.panel) {
+    const store = new DeckStore({ dir: options.dir, inUse: () => profiles });
+    let testRunning = false;
+    const panel = createPanelServer({
+      log: (line) => print(`[${new Date().toISOString()}] ${line}`),
+      backend: {
+        allowShell: config.allowShell,
+        platform: options.platform.name,
+        readDeck: () => store.read(),
+        async saveDeck(doc, rev) {
+          const saved = await store.save(doc, rev, config.allowShell);
+          profiles = saved.profiles;
+          const items = profiles.flatMap((profile) => profile.buttons);
+          // Antes del welcome nuevo: así su obsState ya sigue los inputs nuevos.
+          obs?.setInputs(obsInputs(items));
+          if (usesMic(items)) mic.start();
+          if (!obs && usesObs(items)) {
+            print(`Hay botones de OBS pero el módulo está apagado: crea ${OBS_FILE} (ver obs.example.json).`);
+          }
+          const notified = replaceDeckProfiles(server, profiles);
+          print(
+            `[${new Date().toISOString()}] panel: botones guardados (${pressableButtons(items).length}); ` +
+              `avisado a ${notified} equipo(s)`,
+          );
+          return { rev: saved.rev, notified };
+        },
+        status: () => ({
+          clients: server.listening ? deckStats(server).authed : 0,
+          obs: { configured: obs !== undefined, connected: obs?.connected ?? false, scenes: obs?.current().scenes ?? [] },
+          screen: { active: (screen?.activeMonitors.length ?? 0) > 0, captures: screen?.activeMonitors.length ?? 0 },
+          pairing: { active: pairing.isActive(), remainingMs: pairing.remainingMs(), ...pairState },
+        }),
+        newPairCode() {
+          const code = pairing.newCode();
+          pairState.gen++;
+          pairState.end = null;
+          // El código se ve en el panel; en la consola solo el aviso.
+          print(`Código de emparejamiento nuevo desde el panel. Vale ${Math.round(PAIR_CODE_TTL_MS / 1000)} s.`);
+          return { code, ttlMs: pairing.remainingMs(), gen: pairState.gen };
+        },
+        async test(action, signal) {
+          // Igual que desde el iPad: una multi a la vez en todo el proceso.
+          const isMulti = action.type === "multi";
+          if (testRunning || (isMulti && multiLock.running)) throw new ActionError("busy", "ya hay una prueba en curso");
+          testRunning = true;
+          if (isMulti) multiLock.running = true;
+          try {
+            await run(action, {
+              signal,
+              onElevate: () => print(`[${new Date().toISOString()}] panel: un botón de prueba pide elevación (admin)`),
+            });
+          } finally {
+            testRunning = false;
+            if (isMulti) multiLock.running = false;
+          }
+        },
+        pickFile: options.platform.pickFile?.bind(options.platform),
+      },
+    });
+    const panelPort = options.panelPort ?? config.panelPort;
+    const ready = panel.listen(panelPort).then(
+      (url) => {
+        print("----------------------------------------------------------------");
+        print("Panel de configuración (solo en este equipo; no compartas la URL):");
+        print(`  ${url}`);
+        print("----------------------------------------------------------------");
+        if (options.openPanel) {
+          const open = options.openBrowser ?? ((target: string) => run({ type: "url", url: target }, {}));
+          // Recién con el deck escuchando: si su puerto está ocupado el proceso termina y no hay nada que abrir.
+          const go = (): void => {
+            open(url).catch(() => printError("No se pudo abrir el navegador: abre la URL de arriba a mano."));
+          };
+          if (server.listening) go();
+          else server.once("listening", go);
+        }
+        return url;
+      },
+      (err: NodeJS.ErrnoException) => {
+        printError(
+          err.code === "EADDRINUSE"
+            ? `El panel no pudo usar el puerto ${panelPort} (ocupado). Cambia "panelPort" en ${CONFIG_FILE}. MiniDeck sigue funcionando sin panel.`
+            : `El panel no pudo arrancar (${err.code ?? "error"}). MiniDeck sigue funcionando sin panel.`,
+        );
+        return null;
+      },
+    );
+    server.on("close", () => panel.close());
+    panels.set(server, { panel, ready });
+  }
 
   return server;
 }
@@ -285,6 +459,7 @@ if (import.meta.main) {
       dir: resolve(import.meta.dirname, ".."),
       platform: currentPlatform(),
       pair: process.argv.includes("--pair"),
+      openPanel: process.argv.includes("--panel"),
       stdin: process.stdin,
     });
   } catch (err) {

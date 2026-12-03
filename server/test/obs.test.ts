@@ -149,6 +149,7 @@ describe("obs.local.json", () => {
         platform: selectPlatform("linux"),
         port: 0,
         listenHost: "127.0.0.1",
+        panelPort: 0,
         print: (line) => out.push(line),
         printError: (line) => err.push(line),
         exit: () => {},

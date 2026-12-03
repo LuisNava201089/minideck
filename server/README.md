@@ -1,6 +1,6 @@
 # server
 
-Servidor de MiniDeck. Corre en el PC o Mac, autentica a la app del iPad por TCP en la red local y ejecuta los botones que ella presiona. También le manda un espejo de la pantalla (solo ver), ver [Espejo de pantalla](#espejo-de-pantalla).
+Servidor de MiniDeck. Corre en el PC o Mac, autentica a la app del iPad por TCP en la red local y ejecuta los botones que ella presiona. También le manda un espejo de la pantalla (solo ver), ver [Espejo de pantalla](#espejo-de-pantalla), y ofrece un [panel de configuración](#panel-de-configuración-npm-run-panel) en el navegador del propio equipo.
 
 Probado en Windows 11 con Node 26. El código contempla macOS, pero ahí aún no se ha probado.
 
@@ -32,6 +32,8 @@ Los dos archivos están ignorados por git. No los subas ni pegues su contenido e
 | `allowShell` | `false` | Solo con `true` (booleano) se permiten botones de tipo `shell`. |
 | `allowScreen` | `true` | Con `false` nadie puede pedir el espejo de pantalla. Debe ser `true` o `false`; otro valor es un error al arrancar. |
 | `screen` | `{ "fps": 15, "quality": 80, "ffmpegPath": "ffmpeg" }` | Ajustes del espejo: `fps` (1 a 30) y `quality` (1 a 100) del JPEG, y el ejecutable de ffmpeg (un nombre del PATH o una ruta). Todos opcionales. |
+| `panel` | `true` | Con `false` no se abre el [panel de configuración](#panel-de-configuración-npm-run-panel). Debe ser `true` o `false`. |
+| `panelPort` | `47801` | Puerto del panel, siempre en `127.0.0.1`. Distinto de `port` (si `port` es 47801, el panel usa 47802). |
 | `screen.h264` | `{ "width": 1440, "height": 1080, "fps": 30 }` | Espejo en H.264: caja de salida (lados pares, de 160 a 4096), `fps` (1 a 60) y, opcional, `bitrateKbps` (1000 a 30000). Sin `bitrateKbps` son 8000 hasta 30 fps y 12000 por encima. |
 
 Si el puerto está ocupado, el servidor lo dice y termina; cambia `port` o cierra el otro programa.
@@ -53,7 +55,7 @@ Además, el propio servidor corta cualquier conexión cuya IP de origen no sea p
 
 ## Editar los botones
 
-Edita `buttons.local.json` y reinicia el servidor. Si el archivo tiene un error, el servidor no arranca y dice qué botón está mal.
+Lo más cómodo es el [panel de configuración](#panel-de-configuración-npm-run-panel): los cambios llegan al iPad al guardar, sin reiniciar. También puedes editar `buttons.local.json` a mano y reiniciar el servidor; si el archivo tiene un error, el servidor no arranca y dice qué botón está mal.
 
 ```json
 {
@@ -80,6 +82,7 @@ Edita `buttons.local.json` y reinicia el servidor. Si el archivo tiene un error,
 | `id` | Único en todo el archivo. Solo minúsculas, números, `_` y `-` (1 a 64 caracteres). |
 | `label` | Texto del botón, 1 a 64 caracteres. |
 | `color` | `#RRGGBB`. |
+| `icon` | Opcional y reservado para un set de íconos futuro: minúsculas, números, `_` y `-` (1 a 64). Todavía no se manda al iPad. |
 | `action` | Uno de los tipos de abajo (las carpetas no llevan). |
 
 Tipos de `action`:
@@ -203,6 +206,37 @@ node tools/screen-fps.ts --codec h264             # H.264 a 1440x1080 y 30 fps: 
 node tools/screen-fps.ts --codec h264 --fps 60
 ```
 
+## Panel de configuración (`npm run panel`)
+
+```
+cd server
+npm run panel
+```
+
+Es el mismo servidor que `npm start`, y además abre el navegador en el panel. Con `npm start` el panel también se enciende: la consola muestra su URL (`http://127.0.0.1:47801/<token de sesión>/`). Si `npm start` ya está corriendo, no corras `npm run panel`: abre la URL de esa consola.
+
+Qué se puede hacer:
+
+- **Perfiles:** crear, renombrar (doble clic), ordenar (arrastrar) y borrar (siempre queda al menos uno).
+- **Botones:** crear, editar, duplicar, borrar, arrastrar para ordenar y "Mover a…" otro perfil o carpeta. La vista previa imita la grilla del iPad (horizontal o vertical). Campos: nombre, color, ícono (reservado) y el tipo de acción con su formulario: atajo (con **Grabar atajo**: aprietas la combinación), abrir (con **Examinar…**, el diálogo del sistema), web, multimedia, micrófono, OBS, multi-acción con pasos y esperas, carpeta y carpeta de escenas.
+- **Peligrosos en rojo:** `shell` y `admin: true`, también dentro de multis y carpetas. Con `allowShell` en `false` no se puede agregar ni cambiar un shell; los que ya estaban se conservan (se pueden mover, renombrar o borrar).
+- **Probar:** ejecuta el botón en el PC, validado antes con las mismas reglas del archivo. Si manda teclas hay una cuenta regresiva de 3 s para que cambies a la ventana de destino (si no, las teclas caerían en el panel). Una multi en prueba se puede detener y cuenta para "una multi a la vez", igual que las del iPad.
+- **Emparejar iPad:** muestra un código de 6 dígitos grande con su cuenta regresiva, sin reiniciar. Mismas reglas que `npm run pair`. El código no se escribe en la consola.
+- **Estado:** iPads conectados (solo la cantidad), OBS conectado y espejo activo.
+- **Guardar** valida con el mismo validador del arranque y escribe de forma atómica (archivo temporal con fsync y después un rename). Lo anterior queda en `buttons.local.bak.json` (ignorado por git; se pisa en cada guardado). Si el archivo cambió fuera del panel (otra pestaña o a mano), no guarda y pide recargar. Los iPads conectados reciben un `welcome` nuevo **sin desconectarse** y conservan el perfil y la carpeta que estaban viendo si siguen existiendo. Lo que estaba en curso (una multi) termina con la acción vieja.
+- Guardar reescribe el archivo con formato normalizado: campos que el validador no conoce se pierden.
+
+Seguridad (cualquier página web que abras en ese navegador podría intentar hablarle al panel):
+
+- Escucha **solo en `127.0.0.1`**, nunca en la red.
+- La URL lleva un **token de sesión** aleatorio de 32 bytes que cambia en cada arranque. Sin él, todo responde 403. No compartas la URL (tampoco en una captura de pantalla).
+- El header `Host` tiene que ser `127.0.0.1:<puerto>` o `localhost:<puerto>` (contra DNS rebinding); un `Origin` distinto al propio, o un `Sec-Fetch-Site` de otro sitio, es 403. No hay CORS.
+- Los cambios van solo por `POST` con JSON y `Origin` propio. Todo pedido malo recibe el mismo 403, sin pistas.
+- El token del iPad y la clave de OBS **nunca** salen hacia el navegador.
+- CSP estricta (sin scripts de terceros ni inline), sin iframes, sin caché.
+
+Si el puerto del panel está ocupado, la consola lo avisa y MiniDeck sigue funcionando sin panel; cambia `panelPort` en `config.local.json`.
+
 ## Emparejar el iPad (`npm run pair`)
 
 ```
@@ -216,7 +250,7 @@ Es el mismo servidor que `npm start`, con el emparejamiento habilitado. Al arran
 - Cuando el código se usa, vence o se anula, la consola lo avisa y el servidor **sigue funcionando igual que con `npm start`**. No hace falta reiniciarlo.
 - Tras **10 intentos fallidos en total** (sumando todas las IPs) el código se anula; con Enter sale otro.
 - Cada código incorrecto cuenta como un login fallido para el bloqueo por IP (5 fallos = 60 s).
-- El modo solo se activa al arrancar. Si `npm start` ya está corriendo, ciérralo (Ctrl+C) y corre `npm run pair`.
+- Con `npm start` también se puede emparejar sin reiniciar: botón **Emparejar iPad** del [panel](#panel-de-configuración-npm-run-panel).
 - El código y el token nunca se escriben en el log. El token viaja por la LAN sin cifrar, igual que en cada `hello`. Al usarse o vencer, el servidor suelta la referencia al código (en JS un string no se puede borrar de memoria; lo libera el recolector).
 
 ## Cerrar el servidor
@@ -306,11 +340,12 @@ TCP. Cada mensaje es un frame: `[1 byte tipo][4 bytes largo, big-endian][payload
 npm test            # vitest: framing, autenticación, acciones, plataforma, arranque, OBS (con un OBS falso), espejo (con un ffmpeg falso)
 npm run test:ataque # ataques y carga con sockets reales (test/ataque/): tardan minutos
 npm run typecheck   # tsc --noEmit
-npm run mutants     # Stryker sobre src/framing.ts, src/auth.ts, src/server.ts y src/pairing.ts
+npm run mutants     # Stryker sobre src/framing.ts, src/auth.ts, src/server.ts, src/pairing.ts y el panel (src/panel/*.ts)
 ```
 
 - `npm test` deja afuera `test/ataque/` y debe pasar entero en una corrida. Los ataques de `ataque-fin` y la carga mixta sobre los cupos van en `npm run test:ataque`: córrelo cuando toques `server.ts` o los cupos.
 - Ninguna prueba usa el ffmpeg real ni captura la pantalla: `test/fixtures/fake-ffmpeg.ts` hace de ffmpeg (cuadros falsos, basura, un cuadro gigante, o se muere; en H.264 reproduce `test/fixtures/sample.h264`, un patrón de prueba de 64x48). `test/screen-salidas.test.ts` comprueba que ninguna salida (de un cliente o del servidor) deja una captura viva.
+- Las pruebas del panel (`test/panel-*.test.ts`) no abren el navegador ni el diálogo de archivos y usan un puerto efímero. `panel-seguridad` cubre Host, Origin, Sec-Fetch-Site, token y métodos (403 en cada caso malo); `panel-integracion` revisa que ninguna respuesta lleve el token del iPad ni la clave de OBS.
 - Ninguna prueba toca el OBS real. Usan un OBS falso (`test/fake-obs.ts`) en un puerto efímero, y `test/setup/puerto-real.ts` hace fallar cualquier prueba que intente conectar al puerto 4455.
 
 ## Dependencias

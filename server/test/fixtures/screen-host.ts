@@ -35,6 +35,7 @@ const server = run({
   printError: () => {},
   port: 0,
   listenHost: "127.0.0.1",
+  panelPort: 0,
   hostName: "equipo-de-prueba",
 });
 

@@ -75,6 +75,12 @@ export class PairingSession {
     return true;
   }
 
+  /** Milisegundos que le quedan al código vigente; 0 si no hay. */
+  remainingMs(): number {
+    if (!this.isActive()) return 0;
+    return Math.max(0, this.expiresAt - this.now());
+  }
+
   /** Evalúa un intento. Si es correcto, el código se consume ahí mismo. */
   tryConsume(received: unknown): PairOutcome {
     if (!this.isActive()) return "off";

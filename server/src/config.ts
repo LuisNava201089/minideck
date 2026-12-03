@@ -18,6 +18,8 @@ import {
 import type { H264Settings } from "./screen.ts";
 
 export const DEFAULT_PORT = 47800;
+/** Panel de configuración: solo en 127.0.0.1. */
+export const DEFAULT_PANEL_PORT = 47801;
 export const CONFIG_FILE = "config.local.json";
 
 /** Ajustes del espejo de pantalla (`screen` en el archivo). */
@@ -52,6 +54,10 @@ export interface Config {
   /** Con false, nadie puede pedir el espejo de pantalla. */
   allowScreen: boolean;
   screen: ScreenConfig;
+  /** Con false no se abre el panel de configuración. */
+  panel: boolean;
+  /** Puerto del panel (siempre en 127.0.0.1). */
+  panelPort: number;
 }
 
 export interface LoadedConfig {
@@ -137,6 +143,8 @@ export function loadOrCreateConfig(
       allowShell: false,
       allowScreen: true,
       screen: { ...DEFAULT_SCREEN, h264: { ...DEFAULT_H264 } },
+      panel: true,
+      panelPort: DEFAULT_PANEL_PORT,
     };
     platform.writePrivateFile(file, JSON.stringify(config, null, 2) + "\n", warn);
     return { config, created: true };
@@ -175,5 +183,20 @@ export function loadOrCreateConfig(
     throw new Error(`${CONFIG_FILE}: "allowScreen" debe ser true o false`);
   }
 
-  return { config: { port, token, allowShell, allowScreen, screen: parseScreen(obj.screen) }, created: false };
+  // Igual que allowScreen: encendido salvo el booleano false.
+  const panel = obj.panel === undefined ? true : obj.panel;
+  if (typeof panel !== "boolean") {
+    throw new Error(`${CONFIG_FILE}: "panel" debe ser true o false`);
+  }
+  // Sin panelPort, uno que no choque con "port" (alguien pudo elegir el 47801 para el deck).
+  const fallbackPanelPort = port === DEFAULT_PANEL_PORT ? DEFAULT_PANEL_PORT + 1 : DEFAULT_PANEL_PORT;
+  const panelPort = obj.panelPort === undefined ? fallbackPanelPort : obj.panelPort;
+  if (!isValidPort(panelPort) || panelPort === port) {
+    throw new Error(`${CONFIG_FILE}: "panelPort" debe ser un entero entre 1 y 65535, distinto de "port"`);
+  }
+
+  return {
+    config: { port, token, allowShell, allowScreen, screen: parseScreen(obj.screen), panel, panelPort },
+    created: false,
+  };
 }

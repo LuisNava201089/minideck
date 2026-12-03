@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>MiniDeck · Panel</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="panel.css">
+  <script type="module" src="panel.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <span>MiniDeck</span><span class="brand-sub">Panel</span>
+    </div>
+    <div class="status" aria-live="polite">
+      <span class="pill" id="st-clients"><b class="dot"></b><span>iPads…</span></span>
+      <span class="pill" id="st-obs"><b class="dot"></b><span>OBS…</span></span>
+      <span class="pill" id="st-screen"><b class="dot"></b><span>Espejo…</span></span>
+    </div>
+    <div class="top-actions">
+      <button id="btn-pair" class="btn">Emparejar iPad</button>
+      <span class="sep" aria-hidden="true"></span>
+      <span id="dirty" class="dirty" hidden>Cambios sin guardar</span>
+      <button id="btn-discard" class="btn ghost" disabled>Descartar</button>
+      <button id="btn-save" class="btn primary" disabled title="Ctrl + S">Guardar</button>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" hidden></div>
+
+  <main class="layout">
+    <aside class="profiles panel-box">
+      <div class="box-head">
+        <h2>Perfiles</h2>
+        <button id="btn-add-profile" class="icon-btn" title="Nuevo perfil" aria-label="Nuevo perfil"></button>
+      </div>
+      <ul id="profile-list" class="profile-list"></ul>
+      <p class="hint">Arrastra para ordenar. Doble clic para renombrar.</p>
+    </aside>
+
+    <section class="stage">
+      <div class="stage-head">
+        <nav id="crumbs" class="crumbs" aria-label="Ubicación"></nav>
+        <div class="seg" role="group" aria-label="Orientación del iPad">
+          <button data-orient="landscape" class="on">Horizontal</button>
+          <button data-orient="portrait">Vertical</button>
+        </div>
+      </div>
+      <div class="ipad-wrap">
+        <div id="ipad" class="ipad landscape">
+          <div class="ipad-screen">
+            <div id="ipad-tabs" class="ipad-tabs"></div>
+            <div id="ipad-folder" class="ipad-folder" hidden></div>
+            <div id="grid" class="grid"></div>
+          </div>
+        </div>
+      </div>
+      <p class="hint center">Clic para editar · arrastra para ordenar · doble clic en una carpeta para entrar</p>
+    </section>
+
+    <aside id="editor" class="editor panel-box"></aside>
+  </main>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+  <div id="modal-root"></div>
+</body>
+</html>

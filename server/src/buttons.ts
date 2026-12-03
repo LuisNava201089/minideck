@@ -59,6 +59,8 @@ export interface Button {
   id: string;
   label: string;
   color: string;
+  /** Reservado para un set de íconos futuro. No se manda al cliente. */
+  icon?: string;
   action: Action;
 }
 
@@ -67,6 +69,8 @@ export interface Folder {
   id: string;
   label: string;
   color: string;
+  /** Reservado para un set de íconos futuro. No se manda al cliente. */
+  icon?: string;
   type: "folder";
   buttons: DeckItem[];
   /**
@@ -121,6 +125,8 @@ export interface PublicProfile {
 
 const ID_RE = /^[a-z0-9_-]{1,64}$/;
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+/** Nombre de un ícono del set (todavía no existe): mismo formato que un id. */
+const ICON_RE = /^[a-z0-9_-]{1,64}$/;
 const MAX_BUTTONS = 256;
 export const MAX_PROFILES = 16;
 /** Carpetas dentro de carpetas: como mucho tres niveles bajo el perfil. */
@@ -332,10 +338,11 @@ interface Header {
   id: string;
   label: string;
   color: string;
+  icon?: string;
 }
 
 function parseHeader(item: Record<string, unknown>, where: string, seen: Set<string>): Header {
-  const { id, label, color } = item;
+  const { id, label, color, icon } = item;
   if (typeof id !== "string" || !ID_RE.test(id)) {
     throw new Error(`${where}: "id" debe cumplir ${ID_RE.source}`);
   }
@@ -348,7 +355,11 @@ function parseHeader(item: Record<string, unknown>, where: string, seen: Set<str
   if (typeof color !== "string" || !COLOR_RE.test(color)) {
     throw new Error(`${where}: "color" debe ser #RRGGBB`);
   }
-  return { id, label, color };
+  if (icon === undefined) return { id, label, color };
+  if (typeof icon !== "string" || !ICON_RE.test(icon)) {
+    throw new Error(`${where}: "icon" debe cumplir ${ICON_RE.source}`);
+  }
+  return { id, label, color, icon };
 }
 
 /**
@@ -575,4 +586,54 @@ export function legacyButtons(profiles: Profile[]): PublicButton[] {
 /** Todos los botones presionables, incluidos los que están dentro de carpetas. */
 export function pressableButtons(items: DeckItem[]): Button[] {
   return items.flatMap((item) => (isFolder(item) ? pressableButtons(item.buttons) : [item]));
+}
+
+/** Un botón o carpeta tal como va en buttons.local.json. */
+export function serializeItem(item: DeckItem): Record<string, unknown> {
+  const header: Record<string, unknown> = { id: item.id, label: item.label, color: item.color };
+  if (item.icon !== undefined) header.icon = item.icon;
+  if (isFolder(item)) {
+    if (item.source === "obs-scenes") return { ...header, type: "obs-scenes" };
+    return { ...header, type: "folder", buttons: item.buttons.map(serializeItem) };
+  }
+  return { ...header, action: item.action };
+}
+
+export interface DeckDocument {
+  version: 2;
+  profiles: { id: string; name: string; buttons: Record<string, unknown>[] }[];
+}
+
+/** El documento v2 de unos perfiles ya validados: parseDeck(serializeDeck(p)) da p. */
+export function serializeDeck(profiles: Profile[]): DeckDocument {
+  return {
+    version: 2,
+    profiles: profiles.map((profile) => ({
+      id: profile.id,
+      name: profile.name,
+      buttons: profile.buttons.map(serializeItem),
+    })),
+  };
+}
+
+/** Huella (id + acción) de cada botón que ejecuta algún shell, directo o en una multi. */
+function shellFingerprints(profiles: Profile[]): Map<string, string> {
+  const found = new Map<string, string>();
+  for (const profile of profiles) {
+    for (const button of pressableButtons(profile.buttons)) {
+      if (simpleActions(button).some((action) => action.type === "shell")) {
+        found.set(`${button.id} ${JSON.stringify(button.action)}`, button.id);
+      }
+    }
+  }
+  return found;
+}
+
+/**
+ * Ids de los botones con shell que `after` agrega o cambia respecto de
+ * `before`. Mover, renombrar, recolorear o borrar uno que ya existía no cuenta.
+ */
+export function addedShellButtons(before: Profile[], after: Profile[]): string[] {
+  const known = shellFingerprints(before);
+  return [...shellFingerprints(after)].filter(([print]) => !known.has(print)).map(([, id]) => id);
 }

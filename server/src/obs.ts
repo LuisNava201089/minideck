@@ -157,7 +157,8 @@ function sceneNames(list: unknown): string[] {
 
 export class ObsBridge {
   private readonly config: ObsConfig;
-  private readonly inputs: string[];
+  /** Cambia con setInputs (al guardar desde el panel). */
+  private inputs: string[];
   private readonly log: (line: string) => void;
   private readonly createSocket: () => ObsSocket;
   private readonly random: () => number;
@@ -253,6 +254,24 @@ export class ObsBridge {
   subscribe(listener: (state: ObsState) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /**
+   * Cambia los inputs que se siguen (botones mute-toggle nuevos o borrados)
+   * sin reconectar. Los nuevos se consultan a OBS y llegan en un obsState.
+   */
+  setInputs(inputs: string[]): void {
+    const before = new Set(this.inputs.map((ref) => this.resolveInput(ref)));
+    this.inputs = [...new Set(inputs)];
+    for (const name of [...this.mutes.keys()]) if (!this.tracks(name)) this.mutes.delete(name);
+    if (this.phase === "connected") {
+      const epoch = this.epoch;
+      for (const ref of this.inputs) {
+        const name = this.resolveInput(ref);
+        if (name !== undefined && !before.has(name)) void this.refreshOneMute(epoch, name);
+      }
+    }
+    this.emit();
   }
 
   /** Ejecuta una acción de OBS. Lanza ActionError con un código seguro para el cliente. */
