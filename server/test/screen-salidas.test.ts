@@ -92,7 +92,7 @@ describe("salidas de la conexión: el ffmpeg muere", () => {
     await expectNoOrphan(r, pid);
     // Los demás siguen vivos.
     others[0]!.sendJson({ type: "ping" });
-    expect(await others[0]!.nextJsonOfType("pong")).toEqual({ type: "pong" });
+    expect(await others[0]!.nextJsonOfType("pong")).toMatchObject({ type: "pong" });
   });
 
   it("reap: el socket ya murió pero su close no llegó; una conexión nueva lo cosecha", async () => {
@@ -186,7 +186,7 @@ describe("anfitrión real: ninguna salida deja un ffmpeg huérfano", { timeout: 
     host.send("sigint1");
     // El anfitrión sigue atendiendo: el ping vuelve después de la orden.
     host.client.sendJson({ type: "ping" });
-    expect(await host.client.nextJsonOfType("pong")).toEqual({ type: "pong" });
+    expect(await host.client.nextJsonOfType("pong")).toMatchObject({ type: "pong" });
     await sleep(300);
     expect(host.child.exitCode).toBeNull();
     expect(pidAlive(host.pid)).toBe(true);

@@ -85,6 +85,26 @@ struct ScreenMonitor: Equatable {
     let height: Int
 }
 
+/// Cómo viaja la imagen del espejo.
+enum ScreenCodec: String, Equatable {
+    case jpeg
+    case h264
+}
+
+/// Lo que se pide con `screen start` para recibir H.264: la caja máxima de la
+/// imagen (el servidor respeta el aspecto del monitor) y, si se quiere, los fps.
+struct ScreenVideoRequest: Equatable {
+    let width: Int
+    let height: Int
+    var fps: Int?
+
+    init(width: Int, height: Int, fps: Int? = nil) {
+        self.width = width
+        self.height = height
+        self.fps = fps
+    }
+}
+
 /// Estado del espejo de pantalla para esta conexión (mensaje screenState).
 struct ScreenState: Equatable {
     var active: Bool
@@ -95,6 +115,12 @@ struct ScreenState: Equatable {
     var fps: Int
     /// Código de error del servidor (o local, como `offline`).
     var error: String?
+    /// Un servidor anterior no lo manda: JPEG.
+    var codec: ScreenCodec = .jpeg
+    /// kbit/s del H.264; 0 con JPEG.
+    var bitrate: Int = 0
+    /// Se pidió H.264 y el servidor manda JPEG: el motivo (`h264_unavailable`, `h264_stalled`).
+    var fallback: String?
 
     static func inactive(error: String? = nil) -> ScreenState {
         return ScreenState(active: false, monitor: nil, width: 0, height: 0, fps: 0, error: error)
@@ -119,7 +145,8 @@ enum ServerMessage: Equatable {
     /// Monitores disponibles; `error` si no se pudieron listar.
     case screenList(monitors: [ScreenMonitor], error: String?)
     case screenState(ScreenState)
-    case pong
+    /// `serverTime`: reloj del servidor en ms (el mismo de los frames de vídeo); nil con un servidor anterior.
+    case pong(serverTime: Int?)
     /// `detail` aclara algunos errores (p. ej. `pairing_off`).
     case error(String, detail: String?)
     /// Respuesta a `pair`: el token para guardar en el Keychain. Nunca se loguea.
@@ -145,6 +172,7 @@ enum Messages {
     static let maxMonitors = 16
     static let maxMonitorName = 64
     static let maxScreenSide = 16_384
+    static let maxBitrateKbps = 1_000_000
     /// Separa carpeta y escena en la clave de una escena. Los ids del servidor
     /// son [a-z0-9_-], así que nunca lo contienen.
     static let sceneSeparator: Character = "\u{1F}"
@@ -180,10 +208,21 @@ enum Messages {
 
     static let ping: [String: Any] = ["type": "ping"]
 
-    /// Pide el espejo de un monitor. fps y calidad los decide el servidor.
-    static func screenStart(monitor: Int) -> [String: Any] {
-        return ["type": "screen", "action": "start", "monitor": monitor]
+    /// Pide el espejo de un monitor. Sin `video` llega en JPEG, y fps y calidad
+    /// los decide el servidor; con `video`, en H.264 dentro de esa caja.
+    static func screenStart(monitor: Int, video: ScreenVideoRequest? = nil) -> [String: Any] {
+        var message: [String: Any] = ["type": "screen", "action": "start", "monitor": monitor]
+        if let video = video {
+            message["codec"] = ScreenCodec.h264.rawValue
+            message["width"] = video.width
+            message["height"] = video.height
+            if let fps = video.fps { message["fps"] = fps }
+        }
+        return message
     }
+
+    /// El decodificador perdió el hilo: el servidor no manda nada más hasta el próximo keyframe.
+    static let screenResync: [String: Any] = ["type": "screen", "action": "resync"]
 
     static let screenStop: [String: Any] = ["type": "screen", "action": "stop"]
 
@@ -224,7 +263,7 @@ enum Messages {
         case "screenState":
             return .screenState(screenState(in: dict))
         case "pong":
-            return .pong
+            return .pong(serverTime: int(dict["t"], in: 0...Int(UInt32.max)))
         case "error":
             return .error(dict["error"] as? String ?? "", detail: dict["detail"] as? String)
         case "paired":
@@ -277,7 +316,10 @@ enum Messages {
                            width: int(dict["width"], in: 0...maxScreenSide) ?? 0,
                            height: int(dict["height"], in: 0...maxScreenSide) ?? 0,
                            fps: int(dict["fps"], in: 0...240) ?? 0,
-                           error: dict["error"] as? String)
+                           error: dict["error"] as? String,
+                           codec: (dict["codec"] as? String).flatMap { ScreenCodec(rawValue: $0) } ?? .jpeg,
+                           bitrate: int(dict["bitrate"], in: 0...maxBitrateKbps) ?? 0,
+                           fallback: (dict["fallback"] as? String).map { String($0.prefix(maxMonitorName)) })
     }
 
     /// Campos que faltan o vienen mal se toman como "apagado"; nunca falla.
@@ -350,6 +392,15 @@ enum Messages {
         case "bad_request": return "Petición inválida"
         case "offline": return "Sin conexión"
         default: return "No se pudo espejar la pantalla"
+        }
+    }
+
+    /// Por qué el servidor manda JPEG aunque se pidió H.264.
+    static func screenFallbackText(_ code: String?) -> String {
+        switch code {
+        case "h264_unavailable": return "El equipo no pudo codificar H.264 (NVENC ocupado o ausente): se usa JPEG"
+        case "h264_stalled": return "El codificador H.264 del equipo se trabó: se usa JPEG"
+        default: return "El equipo no pudo mandar H.264: se usa JPEG"
         }
     }
 

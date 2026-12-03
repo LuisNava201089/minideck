@@ -11,6 +11,8 @@ enum FrameCodec {
     static let jsonType: UInt8 = 0x01
     /// Una imagen JPEG completa (espejo de pantalla). Solo la manda el servidor.
     static let imageType: UInt8 = 0x02
+    /// Una unidad de acceso H.264 del espejo (ver H264.parse). Solo la manda el servidor.
+    static let videoType: UInt8 = 0x03
     static let headerSize = 5
     /// Mismo tope que el servidor: 1 MB.
     static let maxPayload = 1024 * 1024
@@ -48,8 +50,9 @@ struct Frame: Equatable {
 /// El tipo y el largo se validan con la cabecera, antes de esperar el payload,
 /// así un largo absurdo corta sin acumular 1 MB de basura.
 ///
-/// Por defecto solo acepta JSON. Con `acceptsImages` también el tipo 0x02
-/// (la conexión principal, que puede recibir el espejo de pantalla).
+/// Por defecto solo acepta JSON. Con `acceptsImages` también los tipos 0x02
+/// (JPEG) y 0x03 (H.264): la conexión principal, que puede recibir el espejo
+/// de pantalla.
 final class FrameParser {
     private var buffer = Data()
     /// Bytes del principio de `buffer` que ya se entregaron. Se sueltan en el
@@ -91,7 +94,8 @@ final class FrameParser {
         // Índices relativos a startIndex: un Data puede no empezar en 0.
         let s = buffer.startIndex + consumed
         let type = buffer[s]
-        guard type == FrameCodec.jsonType || (acceptsImages && type == FrameCodec.imageType) else {
+        guard type == FrameCodec.jsonType
+                || (acceptsImages && (type == FrameCodec.imageType || type == FrameCodec.videoType)) else {
             return try fail(.badType(type))
         }
         guard available >= FrameCodec.headerSize else { return nil }

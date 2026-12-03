@@ -54,6 +54,13 @@ protocol DeckScreenDelegate: AnyObject {
     func connection(_ connection: DeckConnection, screenDidChange state: ConnectionState)
     func connection(_ connection: DeckConnection, didReceive monitors: [ScreenMonitor], error: String?)
     func connection(_ connection: DeckConnection, didReceive screen: ScreenState)
+    /// Diferencia estimada entre el reloj del servidor y el local, en ms
+    /// (servidor − local), medida con un ping. Sirve para estimar la latencia del vídeo.
+    func connection(_ connection: DeckConnection, didEstimateServerClockOffset offsetMs: Double)
+}
+
+extension DeckScreenDelegate {
+    func connection(_ connection: DeckConnection, didEstimateServerClockOffset offsetMs: Double) {}
 }
 
 /// Conexión con el servidor y máquina de estados de reconexión.
@@ -109,6 +116,10 @@ final class DeckConnection {
     /// Recibe cada JPEG en `queue` (no en el hilo principal): decodificar ahí
     /// trabaría la UI. Solo se toca en `queue`.
     private var screenFrameHandler: ((Data) -> Void)?
+    /// Igual, para el payload de cada frame de vídeo (0x03).
+    private var screenVideoHandler: ((Data) -> Void)?
+    /// Cuándo salió cada ping que todavía no tiene su pong (según `clock`).
+    private var pingSentAt: [TimeInterval] = []
     private var attempt = 0
     private var manualOnce = false
     private var isForeground = true
@@ -196,9 +207,20 @@ final class DeckConnection {
         queue.async { [weak self] in self?.screenFrameHandler = handler }
     }
 
-    /// Pide el espejo de `monitor` (o cambia de monitor si ya había uno).
-    func startScreen(monitor: Int) {
-        queue.async { [weak self] in self?.doStartScreen(monitor: monitor) }
+    /// Quién recibe el payload de cada frame de vídeo H.264. Se llama en la cola de la conexión.
+    func setScreenVideoHandler(_ handler: ((Data) -> Void)?) {
+        queue.async { [weak self] in self?.screenVideoHandler = handler }
+    }
+
+    /// Pide el espejo de `monitor` (o cambia de monitor o de formato si ya había
+    /// uno). Con `video` se pide H.264; sin él, JPEG.
+    func startScreen(monitor: Int, video: ScreenVideoRequest? = nil) {
+        queue.async { [weak self] in self?.doStartScreen(monitor: monitor, video: video) }
+    }
+
+    /// El decodificador falló: pide que el vídeo se retome en un keyframe.
+    func resyncScreen() {
+        queue.async { [weak self] in self?.doResyncScreen() }
     }
 
     /// Deja de recibir el espejo. Los cuadros que ya venían en camino se descartan.
@@ -338,6 +360,7 @@ final class DeckConnection {
         transport = nil
         pendingHello = nil
         screenWanted = false
+        pingSentAt = []
         cancelTimers()
         failAllPresses("Conexión perdida")
     }
@@ -374,6 +397,10 @@ final class DeckConnection {
                 if frame.type == FrameCodec.imageType {
                     // Solo si se pidió y sigue pedido: tras un stop pueden llegar rezagados.
                     if screenWanted, case .connected = state { screenFrameHandler?(frame.payload) }
+                    continue
+                }
+                if frame.type == FrameCodec.videoType {
+                    if screenWanted, case .connected = state { screenVideoHandler?(frame.payload) }
                     continue
                 }
                 guard let message = try? Messages.decode(frame.payload) else { continue }
@@ -431,8 +458,9 @@ final class DeckConnection {
             // llegar después de un start nuevo: ese no apaga nada.
             if !screen.active, screen.error != nil { screenWanted = false }
             deliverScreen(screen)
-        case .pong:
+        case .pong(let serverTime):
             pongTimer?.cancel(); pongTimer = nil
+            estimateClock(serverTime: serverTime)
         case .error(let code, _):
             switch code {
             case "auth_failed":
@@ -487,13 +515,41 @@ final class DeckConnection {
         return true
     }
 
-    private func doStartScreen(monitor: Int) {
-        guard sendIfConnected(Messages.screenStart(monitor: monitor)) else {
+    private func doStartScreen(monitor: Int, video: ScreenVideoRequest?) {
+        guard sendIfConnected(Messages.screenStart(monitor: monitor, video: video)) else {
             screenWanted = false
             deliverScreen(.inactive(error: "offline"))
             return
         }
         screenWanted = true
+        // Con vídeo se muestra la latencia: hace falta una medida fresca del reloj del servidor.
+        if video != nil { sendClockProbe() }
+    }
+
+    private func doResyncScreen() {
+        guard screenWanted else { return }
+        _ = sendIfConnected(Messages.screenResync)
+    }
+
+    /// Un ping suelto, sin plazo de respuesta: solo para medir el reloj.
+    private func sendClockProbe() {
+        if sendIfConnected(Messages.ping) {
+            pingSentAt.append(clock.now)
+        }
+    }
+
+    /// Los pongs llegan en el orden de los pings: este es del más viejo sin responder.
+    private func estimateClock(serverTime: Int?) {
+        guard !pingSentAt.isEmpty else { return }
+        let sentAt = pingSentAt.removeFirst()
+        guard let serverTime = serverTime, case .connected = state else { return }
+        // El servidor leyó su reloj más o menos a mitad del viaje de ida y vuelta.
+        let midpoint = (sentAt + clock.now) / 2
+        let offsetMs = Double(serverTime) - midpoint * 1000
+        deliver { [weak self] in
+            guard let self = self else { return }
+            self.screenDelegate?.connection(self, didEstimateServerClockOffset: offsetMs)
+        }
     }
 
     private func doStopScreen() {
@@ -530,6 +586,7 @@ final class DeckConnection {
         guard gen == generation, case .connected = state, let transport = transport else { return }
         if let frame = try? FrameCodec.encode(json: Messages.ping) {
             transport.send(frame)
+            pingSentAt.append(clock.now)
         }
         if pongTimer == nil {
             pongTimer = clock.schedule(after: timing.pongTimeout) { [weak self] in

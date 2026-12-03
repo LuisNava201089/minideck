@@ -14,7 +14,7 @@ import { createMacosPlatform } from "../src/platform/macos.ts";
 import { ScreenError } from "../src/platform/screen.ts";
 import type { ScreenBackend } from "../src/platform/screen.ts";
 import { createWindowsPlatform } from "../src/platform/windows.ts";
-import { createWindowsScreen, mjpegQscale, parseProbe } from "../src/platform/windows-screen.ts";
+import { createWindowsScreen, h264Level, mjpegQscale, parseProbe } from "../src/platform/windows-screen.ts";
 import type { ProbeResult } from "../src/platform/windows-screen.ts";
 import { JpegSplitter, jpegSize, parseScreenRequest } from "../src/screen.ts";
 import { fakeJpeg, readFakeJpeg } from "./fixtures/fake-jpeg.ts";
@@ -348,7 +348,7 @@ describe("config: allowScreen y screen", () => {
     expect(config.allowScreen).toBe(true);
     const written = JSON.parse(readFileSync(join(dir, CONFIG_FILE), "utf8")) as Record<string, unknown>;
     expect(written.allowScreen).toBe(true);
-    expect(written.screen).toEqual({ fps: 15, quality: 80, ffmpegPath: "ffmpeg" });
+    expect(written.screen).toEqual({ fps: 15, quality: 80, ffmpegPath: "ffmpeg", h264: { width: 1440, height: 1080, fps: 30 } });
   });
 
   it("sin el campo allowScreen: true; con false: false", () => {
@@ -434,7 +434,7 @@ describe("espejo: protocolo con sockets reales", () => {
 
     for (let i = 0; i < 15; i++) {
       client.sendJson({ type: "ping" });
-      expect(await client.nextJsonOfType("pong")).toEqual({ type: "pong" });
+      expect(await client.nextJsonOfType("pong")).toMatchObject({ type: "pong" });
       client.sendJson({ type: "press", id: "copiar" });
       expect(await client.nextJsonOfType("result")).toEqual({ type: "result", id: "copiar", ok: true });
       await sleep(10);
@@ -459,7 +459,7 @@ describe("espejo: protocolo con sockets reales", () => {
     await untilJpegs(watcher, 10);
 
     other.sendJson({ type: "ping" });
-    expect(await other.nextJsonOfType("pong")).toEqual({ type: "pong" });
+    expect(await other.nextJsonOfType("pong")).toMatchObject({ type: "pong" });
     expect(other.jpegCount).toBe(0);
     expect(other.events.filter((e) => e.kind === "json" && e.msg.type === "screenState")).toEqual([]);
     expect(other.jsonCount).toBe(2); // welcome + pong
@@ -597,7 +597,7 @@ describe("espejo: cliente lento", () => {
     for (let i = 0; i < 3; i++) {
       const sentAt = performance.now();
       slow.sendJson({ type: "ping" });
-      expect(await slow.nextJsonOfType("pong")).toEqual({ type: "pong" });
+      expect(await slow.nextJsonOfType("pong")).toMatchObject({ type: "pong" });
       pongs.push(Math.round(performance.now() - sentAt));
       await sleep(800);
     }
@@ -647,7 +647,7 @@ describe("espejo: ffmpeg falso", () => {
     });
     expect(rig.hub.activePids).toEqual([]);
     client.sendJson({ type: "ping" });
-    expect(await client.nextJsonOfType("pong")).toEqual({ type: "pong" });
+    expect(await client.nextJsonOfType("pong")).toMatchObject({ type: "pong" });
 
     client.sendJson({ type: "screen", action: "start" });
     expect(await client.nextJsonWhere((m) => m.type === "screenState" && m.error !== undefined)).toMatchObject({
@@ -784,7 +784,7 @@ describe("espejo: adversarial", () => {
     expect(client.maxJpegSize).toBeLessThanOrEqual(MAX_PAYLOAD);
     expect(client.jpegs.every((j) => j.seq >= 1)).toBe(true); // el 0 era el gigante
     client.sendJson({ type: "ping" });
-    expect(await client.nextJsonOfType("pong")).toEqual({ type: "pong" });
+    expect(await client.nextJsonOfType("pong")).toMatchObject({ type: "pong" });
   });
 
   it("ffmpeg que escribe basura: no llega ningún JPEG y el servidor sigue respondiendo", async () => {
@@ -794,7 +794,7 @@ describe("espejo: adversarial", () => {
     await sleep(300);
     for (let i = 0; i < 3; i++) {
       client.sendJson({ type: "ping" });
-      expect(await client.nextJsonOfType("pong")).toEqual({ type: "pong" });
+      expect(await client.nextJsonOfType("pong")).toMatchObject({ type: "pong" });
     }
     expect(client.jpegCount).toBe(0);
     expect(rig.hub.activePids).toHaveLength(1);
@@ -850,3 +850,240 @@ describe("espejo: adversarial", () => {
   });
 });
 
+
+// ---------------------------------------------------------------- H.264: config y comando
+
+describe("config: screen.h264", () => {
+  const tempDirs: string[] = [];
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  const platform = createWindowsPlatform({
+    account: "EQUIPO-DE-PRUEBA\\usuario-de-prueba",
+    runSync: () => ({ status: 0 }),
+    loadRobot: () => {
+      throw new Error("las pruebas no usan el teclado real");
+    },
+  });
+  const load = (h264: unknown) => {
+    const dir = mkdtempSync(join(tmpdir(), "minideck-h264-"));
+    tempDirs.push(dir);
+    writeFileSync(join(dir, CONFIG_FILE), JSON.stringify({ token: newToken(), screen: { h264 } }));
+    return loadOrCreateConfig(dir, platform).config.screen.h264;
+  };
+
+  it("sin screen.h264 salen los valores por defecto (1440x1080 a 30 fps, sin bitrate fijo)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "minideck-h264-"));
+    tempDirs.push(dir);
+    writeFileSync(join(dir, CONFIG_FILE), JSON.stringify({ token: newToken() }));
+    expect(loadOrCreateConfig(dir, platform).config.screen.h264).toEqual({ width: 1440, height: 1080, fps: 30 });
+  });
+
+  it("valores buenos, incluidos los extremos, se aceptan; los que faltan se completan", () => {
+    expect(load({ width: 160, height: 4096, fps: 1, bitrateKbps: 1000 })).toEqual({
+      width: 160,
+      height: 4096,
+      fps: 1,
+      bitrateKbps: 1000,
+    });
+    expect(load({ fps: 60, bitrateKbps: 30000 })).toEqual({ width: 1440, height: 1080, fps: 60, bitrateKbps: 30000 });
+    expect(load({})).toEqual({ width: 1440, height: 1080, fps: 30 });
+  });
+
+  it("width y height: impares, fuera de 160..4096, no enteros o de otro tipo => error que nombra el campo", () => {
+    for (const name of ["width", "height"]) {
+      for (const value of [159, 158, 4098, 1441, 1080.5, "1440", null, 0, -2]) {
+        expect(() => load({ [name]: value }), `${name}=${String(value)}`).toThrow(new RegExp(`screen\\.h264\\.${name}`));
+      }
+    }
+  });
+
+  it("fps fuera de 1..60, no entero o de otro tipo => error que nombra screen.h264.fps", () => {
+    for (const fps of [0, 61, 29.5, "30", null]) expect(() => load({ fps }), String(fps)).toThrow(/screen\.h264\.fps/);
+  });
+
+  it("bitrateKbps fuera de 1000..30000, no entero o de otro tipo => error que nombra screen.h264.bitrateKbps", () => {
+    for (const bitrateKbps of [999, 30001, 8000.5, "8000", null, 0]) {
+      expect(() => load({ bitrateKbps }), String(bitrateKbps)).toThrow(/screen\.h264\.bitrateKbps/);
+    }
+  });
+
+  it("screen.h264 que no es un objeto (texto, lista, null, número) => error que nombra screen.h264", () => {
+    for (const value of ["x", [], null, 7, true]) expect(() => load(value), JSON.stringify(value)).toThrow(/screen\.h264/);
+  });
+
+  it("el error no incluye el valor recibido", () => {
+    let message = "";
+    try {
+      load({ width: "VALOR-SECRETO" });
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect(message).toMatch(/screen\.h264\.width/);
+    expect(message).not.toContain("VALOR-SECRETO");
+  });
+});
+
+describe("windows-screen: h264Level", () => {
+  const table: [number, number, number, number, string | null][] = [
+    // ancho, alto, fps, kbps, nivel
+    [1440, 1080, 30, 8000, "4.0"],
+    [1920, 1080, 30, 8000, "4.0"], // 8160 MB x 30 = 244800: justo dentro
+    [1920, 1080, 30, 20000, "4.0"], // el tope de bitrate del 4.0 es inclusive
+    [1920, 1080, 30, 20001, "4.2"], // pasa el bitrate: sube a 4.2
+    [1440, 1080, 60, 12000, "4.2"],
+    [1920, 1080, 60, 12000, "4.2"], // 8160 x 60 = 489600 <= 522240
+    [1920, 1088, 60, 12000, "4.2"], // 8160 MB
+    [2048, 1152, 60, 12000, null], // 9216 MB: pasa de 4.2
+    [2560, 1440, 30, 8000, null], // 14400 MB
+    [3840, 2160, 30, 8000, null],
+    [160, 160, 1, 1000, "4.0"],
+  ];
+  for (const [w, h, fps, kbps, level] of table) {
+    it(`${w}x${h} a ${fps} fps y ${kbps} kbps => ${level ?? "sin -level"}`, () => {
+      expect(h264Level(w, h, fps, kbps)).toBe(level);
+    });
+  }
+
+  it("a 1440x1080, 31 fps pasa del 4.0 por macrobloques por segundo y cae en 4.2", () => {
+    // 90 x 68 = 6120 MB; 6120 x 31 = 189720 (cabe en 4.0). 1920x1080 a 31: 252960 > 245760.
+    expect(h264Level(1440, 1080, 31, 8000)).toBe("4.0");
+    expect(h264Level(1920, 1080, 31, 8000)).toBe("4.2");
+  });
+
+  it("macrobloques por cuadro: pasar de 8192 sale del 4.0 y de 8704 sale del 4.2", () => {
+    // 4096x2048 = 256x128 = 32768 MB.
+    expect(h264Level(4096, 2048, 1, 1000)).toBeNull();
+    // 2048x1024 = 128x64 = 8192 MB: aún 4.0 a 30 fps? 8192 x 30 = 245760: justo.
+    expect(h264Level(2048, 1024, 30, 8000)).toBe("4.0");
+    expect(h264Level(2048, 1024, 31, 8000)).toBe("4.2");
+  });
+
+  it("los lados que no son múltiplos de 16 se redondean hacia arriba", () => {
+    // 1090 de alto = 69 filas de MB, no 68.
+    expect(Math.ceil(1090 / 16)).toBe(69);
+    expect(h264Level(2048, 1090, 30, 8000)).toBeNull(); // 128 x 69 = 8832 MB: pasa de 8704
+  });
+});
+
+describe("windows-screen: captureCommand H.264", () => {
+  const backend = createWindowsScreen({ ffmpegPath: "ffmpeg", run: () => Promise.resolve({ outcome: "ok", stderr: "" }) });
+  const h264 = (over: Partial<Parameters<typeof backend.captureCommand>[0]> = {}) =>
+    backend.captureCommand({
+      monitor: 1,
+      fps: 30,
+      quality: 80,
+      codec: "h264",
+      bitrateKbps: 8000,
+      maxWidth: 1440,
+      maxHeight: 1080,
+      ...over,
+    });
+  const after = (args: string[], flag: string): string => args[args.indexOf(flag) + 1] as string;
+
+  it("usa h264_nvenc, sin B-frames, un IDR por segundo (-g = fps), AUD y salida Annex-B por stdout", () => {
+    const { command, args } = h264();
+    expect(command).toBe("ffmpeg");
+    expect(after(args, "-c:v")).toBe("h264_nvenc");
+    expect(after(args, "-bf")).toBe("0");
+    expect(after(args, "-g")).toBe("30");
+    expect(after(args, "-aud")).toBe("1");
+    expect(after(args, "-forced-idr")).toBe("1");
+    expect(after(args, "-f")).toBe("lavfi"); // el primero es la entrada
+    expect(args.slice(-3)).toEqual(["-f", "h264", "-"]);
+    expect(args).toContain("ddagrab=output_idx=1:framerate=30");
+    expect(args).not.toContain("mjpeg");
+    for (const arg of args) expect(typeof arg).toBe("string");
+  });
+
+  it("-g sigue a los fps", () => {
+    expect(after(h264({ fps: 60 }).args, "-g")).toBe("60");
+    expect(after(h264({ fps: 24 }).args, "-g")).toBe("24");
+  });
+
+  it("-level 4.0 a 1440x1080@30 y 4.2 a 60 fps", () => {
+    expect(after(h264().args, "-level")).toBe("4.0");
+    expect(after(h264({ fps: 60, bitrateKbps: 12000 }).args, "-level")).toBe("4.2");
+  });
+
+  it("sin -level si la caja pasa de lo que cubre el 4.2", () => {
+    expect(h264({ maxWidth: 2560, maxHeight: 1440 }).args).not.toContain("-level");
+  });
+
+  it("bitrate y maxrate salen del pedido; sin bitrate, 8000k", () => {
+    const { args } = h264({ bitrateKbps: 12000, fps: 60 });
+    expect(after(args, "-b:v")).toBe("12000k");
+    expect(after(args, "-maxrate")).toBe("12000k");
+    expect(after(args, "-bufsize")).toBe("3000k");
+    const { args: sinBitrate } = h264({ bitrateKbps: undefined });
+    expect(after(sinBitrate, "-b:v")).toBe("8000k");
+  });
+
+  it("la escala usa la caja pedida, nunca agranda y deja lados pares", () => {
+    const { args } = h264({ maxWidth: 800, maxHeight: 600 });
+    const vf = after(args, "-vf");
+    expect(vf).toContain("min(800,iw)");
+    expect(vf).toContain("min(600,ih)");
+    expect(vf).toContain("force_divisible_by=2");
+    expect(vf).toContain("format=nv12");
+  });
+
+  it("el comando JPEG no cambió: mjpeg por image2pipe, sin opciones de H.264", () => {
+    const { args } = backend.captureCommand({ monitor: 0, fps: 15, quality: 80, maxWidth: 1024, maxHeight: 768 });
+    expect(after(args, "-c:v")).toBe("mjpeg");
+    expect(args.slice(-3)).toEqual(["-f", "image2pipe", "-"]);
+    for (const flag of ["-bf", "-g", "-aud", "-forced-idr", "-level", "-b:v", "h264_nvenc"]) {
+      expect(args, flag).not.toContain(flag);
+    }
+    // codec "jpeg" explícito es lo mismo.
+    const explicit = backend.captureCommand({ monitor: 0, fps: 15, quality: 80, codec: "jpeg", maxWidth: 1024, maxHeight: 768 });
+    expect(explicit.args).toEqual(args);
+  });
+});
+
+describe("parseScreenRequest: H.264", () => {
+  it("sin codec o con jpeg: no aparece codec en el pedido", () => {
+    expect(parseScreenRequest({ codec: "jpeg" })).toEqual({ monitor: 0 });
+    expect(parseScreenRequest({})).toEqual({ monitor: 0 });
+  });
+
+  it("codec h264 válido", () => {
+    expect(parseScreenRequest({ codec: "h264" })).toEqual({ monitor: 0, codec: "h264" });
+  });
+
+  it("codec desconocido o de otro tipo: null", () => {
+    for (const codec of ["H264", "hevc", "", null, 264, true, {}, []]) {
+      expect(parseScreenRequest({ codec }), JSON.stringify(codec)).toBeNull();
+    }
+  });
+
+  it("width y height se acotan a 160..4096 y a par", () => {
+    expect(parseScreenRequest({ codec: "h264", width: 100, height: 99999 })).toMatchObject({ width: 160, height: 4096 });
+    expect(parseScreenRequest({ codec: "h264", width: 1441, height: 1079 })).toMatchObject({ width: 1440, height: 1078 });
+    expect(parseScreenRequest({ codec: "h264", width: 1440.6 })).toMatchObject({ width: 1440 }); // 1441 -> par
+    expect(parseScreenRequest({ codec: "h264", width: 4095 })).toMatchObject({ width: 4094 });
+    expect(parseScreenRequest({ codec: "h264", width: 161 })).toMatchObject({ width: 160 });
+    expect(parseScreenRequest({ codec: "h264", width: 160, height: 4096 })).toMatchObject({ width: 160, height: 4096 });
+  });
+
+  it("width o height de otro tipo (o no finitos): null", () => {
+    for (const bad of ["1440", null, Number.NaN, Number.POSITIVE_INFINITY, {}, [], true]) {
+      expect(parseScreenRequest({ codec: "h264", width: bad }), `width ${String(bad)}`).toBeNull();
+      expect(parseScreenRequest({ codec: "h264", height: bad }), `height ${String(bad)}`).toBeNull();
+    }
+  });
+
+  it("con jpeg, width y height se ignoran (pero siguen validándose de tipo)", () => {
+    expect(parseScreenRequest({ width: 500, height: 400 })).toEqual({ monitor: 0 });
+    expect(parseScreenRequest({ width: "500" })).toBeNull();
+  });
+
+  it("fps: hasta 60 con h264 y hasta 30 con jpeg", () => {
+    expect(parseScreenRequest({ codec: "h264", fps: 60 })?.fps).toBe(60);
+    expect(parseScreenRequest({ codec: "h264", fps: 999 })?.fps).toBe(60);
+    expect(parseScreenRequest({ codec: "h264", fps: 0 })?.fps).toBe(1);
+    expect(parseScreenRequest({ codec: "jpeg", fps: 60 })?.fps).toBe(30);
+    expect(parseScreenRequest({ fps: 60 })?.fps).toBe(30);
+  });
+});

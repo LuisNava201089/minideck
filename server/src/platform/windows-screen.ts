@@ -41,6 +41,19 @@ export function mjpegQscale(quality: number): number {
   return Math.round(31 - ((clamped - 1) * 29) / 99);
 }
 
+/**
+ * Nivel de H.264 que alcanza para ese tamaño, fps y bitrate, entre los que
+ * decodifica por hardware un iPad con A7 (4.0 y 4.2). null: lo elige el
+ * codificador (el tamaño pedido pasa de lo que cubre el 4.2).
+ */
+export function h264Level(width: number, height: number, fps: number, bitrateKbps: number): string | null {
+  const macroblocks = Math.ceil(width / 16) * Math.ceil(height / 16);
+  const perSecond = macroblocks * fps;
+  if (macroblocks <= 8192 && perSecond <= 245_760 && bitrateKbps <= 20_000) return "4.0";
+  if (macroblocks <= 8704 && perSecond <= 522_240) return "4.2";
+  return null;
+}
+
 /** La resolución que ffmpeg informa para la entrada ("Stream #0:0: Video: …, 2560x1440"). */
 export function parseProbe(stderr: string): { width: number; height: number } | null {
   const found = /Stream #0:0[^\n]*Video:[^\n]*?\b(\d{2,5})x(\d{2,5})\b/.exec(stderr);
@@ -91,10 +104,79 @@ export function createWindowsScreen(deps: WindowsScreenDeps): ScreenBackend {
     },
     captureCommand(request: CaptureRequest) {
       const { monitor, fps, maxWidth, maxHeight } = request;
-      // min(): la imagen nunca se agranda. Lados pares: lo exige el JPEG 4:2:0.
+      // min(): la imagen nunca se agranda. Lados pares: lo exige el 4:2:0.
       const scale =
         `scale=w='min(${maxWidth},iw)':h='min(${maxHeight},ih)'` +
         ":force_original_aspect_ratio=decrease:force_divisible_by=2";
+      if (request.codec === "h264") {
+        const kbps = request.bitrateKbps ?? 8000;
+        const level = h264Level(maxWidth, maxHeight, fps, kbps);
+        return {
+          command: deps.ffmpegPath,
+          args: [
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-i",
+            `ddagrab=output_idx=${monitor}:framerate=${fps}`,
+            "-vf",
+            // La escala va en CPU: scale_d3d11 no acepta las texturas de ddagrab.
+            // BT.709 de rango limitado, que es lo que asume el decodificador.
+            `hwdownload,format=bgra,${scale}:out_color_matrix=bt709:out_range=tv,format=nv12`,
+            "-c:v",
+            "h264_nvenc",
+            "-preset",
+            "p3",
+            "-tune",
+            "ull",
+            "-profile:v",
+            "high",
+            ...(level ? ["-level", level] : []),
+            // Baja latencia: sin B-frames ni cuadros retenidos.
+            "-bf",
+            "0",
+            "-zerolatency",
+            "1",
+            // Un IDR por segundo: es lo que espera quien se suma o perdió un cuadro.
+            "-g",
+            String(fps),
+            "-forced-idr",
+            "1",
+            "-strict_gop",
+            "1",
+            // VBR con tope: una pantalla quieta gasta mucho menos que el bitrate
+            // pedido (CBR lo rellenaría con NALs de relleno).
+            "-rc",
+            "vbr",
+            "-b:v",
+            `${kbps}k`,
+            "-maxrate",
+            `${kbps}k`,
+            // Buffer de un cuarto de segundo: acota el tamaño de cada IDR.
+            "-bufsize",
+            `${Math.round(kbps / 4)}k`,
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-color_range",
+            "tv",
+            // Un AUD por cuadro: con él se corta el stream en unidades de acceso.
+            "-aud",
+            "1",
+            "-flush_packets",
+            "1",
+            "-f",
+            "h264",
+            "-",
+          ],
+        };
+      }
       return {
         command: deps.ffmpegPath,
         args: [

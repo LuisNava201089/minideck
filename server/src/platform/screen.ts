@@ -32,11 +32,18 @@ export interface Monitor {
   height: number;
 }
 
+/** Cómo viaja la imagen: JPEGs sueltos o un stream H.264. */
+export type ScreenCodec = "jpeg" | "h264";
+
 export interface CaptureRequest {
   monitor: number;
   fps: number;
-  /** 1 (peor) a 100 (mejor). */
+  /** 1 (peor) a 100 (mejor). Solo JPEG. */
   quality: number;
+  /** Por defecto JPEG. */
+  codec?: ScreenCodec;
+  /** Bitrate del H.264, en kbit/s. */
+  bitrateKbps?: number;
   /** La imagen se achica hasta caber aquí, sin deformarse. Nunca se agranda. */
   maxWidth: number;
   maxHeight: number;
@@ -52,8 +59,10 @@ export interface ScreenBackend {
   /** Sondea los monitores que se pueden capturar. Falla con ScreenError. */
   listMonitors(): Promise<Monitor[]>;
   /**
-   * Cómo lanzar la captura: el programa debe escribir JPEGs completos, uno
-   * tras otro, por su salida estándar. Lanza ScreenError si no se puede.
+   * Cómo lanzar la captura. Con JPEG el programa debe escribir JPEGs
+   * completos, uno tras otro, por su salida estándar. Con H.264, un stream
+   * Annex-B con un AUD al principio de cada cuadro, sin B-frames, un IDR por
+   * segundo y SPS/PPS en cada IDR. Lanza ScreenError si no se puede.
    */
   captureCommand(request: CaptureRequest): CaptureCommand;
 }

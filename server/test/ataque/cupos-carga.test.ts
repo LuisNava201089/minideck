@@ -39,7 +39,7 @@ async function authed(open: () => Promise<Client> = () => openClient(h.port)): P
 
 async function expectAlive(client: Client): Promise<void> {
   client.sendJson({ type: "ping" });
-  expect(await client.next()).toEqual({ type: "pong" });
+  expect(await client.next()).toMatchObject({ type: "pong" });
 }
 
 function connections(): Promise<number> {

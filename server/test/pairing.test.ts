@@ -168,7 +168,7 @@ describe("pair en el servidor", () => {
     c.sendJson(hello(h.token));
     expect((await c.next())?.type).toBe("welcome");
     c.sendJson({ type: "ping" });
-    expect(await c.next()).toEqual({ type: "pong" });
+    expect(await c.next()).toMatchObject({ type: "pong" });
     c.destroy();
     expect(logs.join("\n")).toContain("emparejamiento correcto");
     expect(logs.join("\n")).not.toContain(h.token);

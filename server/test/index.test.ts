@@ -205,7 +205,7 @@ async function worksNormally(port: number, token: string): Promise<void> {
   const welcome = await c.next();
   expect(welcome?.type).toBe("welcome");
   c.sendJson({ type: "ping" });
-  expect(await c.next()).toEqual({ type: "pong" });
+  expect(await c.next()).toMatchObject({ type: "pong" });
   c.destroy();
   await c.closed;
 }

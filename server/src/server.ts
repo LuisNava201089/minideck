@@ -7,11 +7,11 @@ import { isObsName, legacyButtons, pressableButtons, sceneFolders, toPublicProfi
 import type { Action, Button, Profile } from "./buttons.ts";
 import type { MicState } from "./mic.ts";
 import type { ObsState } from "./obs.ts";
-import { FRAME_JPEG, FRAME_JSON, FrameParser, MAX_PAYLOAD, encodeFrame, encodeJson } from "./framing.ts";
+import { FRAME_H264, FRAME_JPEG, FRAME_JSON, FrameParser, MAX_PAYLOAD, encodeFrame, encodeJson } from "./framing.ts";
 import { isPrivateIPv4, toIPv4 } from "./net.ts";
 import type { PairingSession } from "./pairing.ts";
 import type { Monitor } from "./platform/screen.ts";
-import { inactiveScreen, parseScreenRequest, screenErrorCode } from "./screen.ts";
+import { inactiveScreen, parseScreenRequest, screenClock, screenErrorCode } from "./screen.ts";
 import type { ScreenRequest, ScreenSink } from "./screen.ts";
 
 export const HELLO_TIMEOUT_MS = 3000;
@@ -60,6 +60,8 @@ export interface ScreenFeed {
   subscribe(sink: ScreenSink, request: ScreenRequest): void;
   /** Idempotente. Si era el último de ese monitor, mata la captura. */
   unsubscribe(sink: ScreenSink): void;
+  /** El cliente perdió el hilo del H.264: no recibe nada hasta el próximo keyframe. */
+  resync(sink: ScreenSink): void;
   /** Mata todas las capturas. Idempotente. */
   stop(): void;
 }
@@ -419,6 +421,10 @@ export function createDeckServer(options: DeckServerOptions): Server {
      * JPEG en espera por conexión. Mientras ese no salga (o haya cualquier otra
      * cosa pendiente en el socket), los que llegan se descartan: un cliente
      * lento ve menos fps, nunca imágenes viejas ni memoria que crece.
+     *
+     * El H.264 no admite descartar un cuadro suelto: aquí se manda todo lo que
+     * llega, y el hub deja de mandar (hasta el próximo keyframe) cuando
+     * backlog() pasa de su tope. Así lo pendiente tampoco crece sin límite.
      */
     const screenSink: ScreenSink = {
       frame(jpeg) {
@@ -428,6 +434,12 @@ export function createDeckServer(options: DeckServerOptions): Server {
           frameInFlight = false;
         });
       },
+      video(payload) {
+        if (closed || socket.destroyed) return;
+        socket.write(encodeFrame(FRAME_H264, payload));
+      },
+      // Una conexión muerta no acepta nada: que el hub no le mande.
+      backlog: () => (closed || socket.destroyed ? Number.POSITIVE_INFINITY : socket.writableLength),
       state: (state) => send({ type: "screenState", ...state }),
     };
 
@@ -551,7 +563,8 @@ export function createDeckServer(options: DeckServerOptions): Server {
 
       switch (msg.type) {
         case "ping":
-          send({ type: "pong" });
+          // `t`: el mismo reloj de los frames de vídeo, para que el cliente estime la latencia.
+          send({ type: "pong", t: screenClock() });
           return;
         case "press":
           handlePress(msg.id, msg.scene);
@@ -595,7 +608,8 @@ export function createDeckServer(options: DeckServerOptions): Server {
 
     /**
      * Espejo de pantalla. `list` responde `screenList`; `start` y `stop`
-     * responden `screenState`. Los JPEG solo van a quien mandó `start`.
+     * responden `screenState`; `resync` no responde. Las imágenes solo van a
+     * quien mandó `start`.
      */
     function handleScreen(msg: Record<string, unknown>): void {
       const screen = options.screen;
@@ -627,6 +641,9 @@ export function createDeckServer(options: DeckServerOptions): Server {
           screen.subscribe(screenSink, request);
           return;
         }
+        case "resync":
+          screen.resync(screenSink);
+          return;
         case "stop":
           screen.unsubscribe(screenSink);
           send({ type: "screenState", ...inactiveScreen() });

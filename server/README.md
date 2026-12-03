@@ -31,7 +31,8 @@ Los dos archivos están ignorados por git. No los subas ni pegues su contenido e
 | `token` | (generado) | Secreto que debe mandar el cliente. |
 | `allowShell` | `false` | Solo con `true` (booleano) se permiten botones de tipo `shell`. |
 | `allowScreen` | `true` | Con `false` nadie puede pedir el espejo de pantalla. Debe ser `true` o `false`; otro valor es un error al arrancar. |
-| `screen` | `{ "fps": 15, "quality": 80, "ffmpegPath": "ffmpeg" }` | Ajustes del espejo: `fps` (1 a 30), `quality` del JPEG (1 a 100) y el ejecutable de ffmpeg (un nombre del PATH o una ruta). Todos opcionales. |
+| `screen` | `{ "fps": 15, "quality": 80, "ffmpegPath": "ffmpeg" }` | Ajustes del espejo: `fps` (1 a 30) y `quality` (1 a 100) del JPEG, y el ejecutable de ffmpeg (un nombre del PATH o una ruta). Todos opcionales. |
+| `screen.h264` | `{ "width": 1440, "height": 1080, "fps": 30 }` | Espejo en H.264: caja de salida (lados pares, de 160 a 4096), `fps` (1 a 60) y, opcional, `bitrateKbps` (1000 a 30000). Sin `bitrateKbps` son 8000 hasta 30 fps y 12000 por encima. |
 
 Si el puerto está ocupado, el servidor lo dice y termina; cambia `port` o cierra el otro programa.
 
@@ -176,17 +177,21 @@ La pestaña **Pantalla** del iPad muestra un monitor del PC. Es solo para ver: n
 **Requisito: [ffmpeg](https://ffmpeg.org/) en el PATH** (o su ruta en `screen.ffmpegPath`), con el filtro `ddagrab` (ffmpeg 6 o superior). El servidor no lo instala. Sin ffmpeg el iPad muestra "Falta ffmpeg en el equipo" y todo lo demás sigue funcionando.
 
 - **Solo Windows por ahora.** En macOS el servidor responde `screen_unsupported`.
-- La imagen se achica hasta caber en 1024x768 sin deformarse (un monitor 16:9 llega como 1024x576) y viaja como JPEG, a 15 cuadros por segundo salvo que cambies `screen.fps`.
-- **Un solo ffmpeg por monitor**, aunque lo miren varios iPads. Arranca con el primero que lo pide y se cierra cuando el último deja de mirar o se desconecta. Al cerrar el servidor (doble Ctrl+C, error fatal, cerrar la consola) se matan todas las capturas.
+- **H.264 (lo que pide la app actual):** la imagen se achica hasta caber en 1440x1080 sin deformarse (un monitor 4:3 de 2048x1536 llega entero a 1440x1080) y viaja como vídeo H.264 a 30 cuadros por segundo. Lo codifica la tarjeta gráfica con **NVENC** (`h264_nvenc`, tarjetas NVIDIA): perfil High, sin B-frames, un keyframe por segundo y bitrate variable con tope (8 Mbit/s a 30 fps; una pantalla quieta gasta bastante menos). Para 60 fps pon `"screen": { "h264": { "fps": 60 } }`.
+- **JPEG (respaldo y apps anteriores):** la imagen se achica hasta caber en 1024x768 (un monitor 16:9 llega como 1024x576), a 15 cuadros por segundo salvo que cambies `screen.fps`.
+- **Respaldo automático:** si NVENC no abre (no hay tarjeta NVIDIA, driver viejo, todas las sesiones ocupadas) o deja de entregar keyframes, el servidor pasa a esos clientes a JPEG y el iPad lo dice en pantalla. Al tocar **Iniciar** otra vez se vuelve a intentar H.264.
+- **Un solo ffmpeg por monitor y formato**, aunque lo miren varios iPads (uno en JPEG y otro en H.264, o dos en H.264 con distinto tamaño, sí son dos procesos). Arranca con el primero que lo pide y se cierra cuando el último deja de mirar o se desconecta. Al cerrar el servidor (doble Ctrl+C, error fatal, cerrar la consola) se matan todas las capturas.
 - **Monitores:** ffmpeg no sabe listarlos, así que el servidor prueba las salidas 0, 1, 2… hasta la primera que falla (unos 0,3 s por monitor) y recuerda el resultado. Se llaman "Pantalla 1", "Pantalla 2"… El botón **Actualizar monitores** del iPad vuelve a probar; úsalo después de conectar un monitor o instalar uno virtual.
-- **Cliente lento:** el servidor nunca junta imágenes para un cliente. Si la anterior todavía no salió, la nueva se descarta para ese cliente: ve menos cuadros por segundo, nunca imágenes atrasadas.
-- `fps` y `quality` los fija quien arranca la captura de un monitor; el que se suma después recibe los mismos.
+- **Cliente lento:** el servidor nunca junta imágenes para un cliente. En JPEG, si la anterior todavía no salió, la nueva se descarta para ese cliente: ve menos cuadros por segundo, nunca imágenes atrasadas. En H.264 no se puede saltar un cuadro suelto: si a un cliente se le junta más de un cuarto de segundo de vídeo, se le corta y retoma en el keyframe siguiente (una pausa de hasta 1 s en vez de imagen rota).
+- `fps` y `quality` del JPEG los fija quien arranca la captura de un monitor; el que se suma después recibe los mismos.
 
 Límites conocidos:
 
 - `ddagrab` solo ve los monitores de la **primera tarjeta gráfica**. En un equipo con dos, los conectados a la otra no aparecen.
 - La captura **se corta sola** con el aviso de UAC, la pantalla de bloqueo, un cambio de resolución o un juego en pantalla completa exclusiva. El iPad avisa y hay que tocar **Iniciar** otra vez; el servidor no la relanza.
 - El contenido protegido (DRM) sale en negro.
+- El H.264 va en 4:2:0 y, si el monitor es más grande que la caja, escalado: el texto muy fino se ve algo más blando que en el monitor. Subir `screen.h264.width`/`height` da más nitidez solo si el iPad puede decodificar ese tamaño (si no puede, baja solo a 1280x960 y después a JPEG).
+- El H.264 necesita una tarjeta NVIDIA; en otro equipo siempre se usa el respaldo JPEG.
 - **La imagen viaja sin cifrar por la LAN**, igual que el token: cualquiera que tenga el token puede ver la pantalla. Si no lo quieres, pon `"allowScreen": false`.
 
 Para medir en tu equipo cuántos cuadros entrega la captura (sin servidor ni iPad, y sin guardar ninguna imagen):
@@ -194,6 +199,8 @@ Para medir en tu equipo cuántos cuadros entrega la captura (sin servidor ni iPa
 ```
 node tools/screen-fps.ts                          # monitor 0, 5 segundos
 node tools/screen-fps.ts --monitor 1 --seconds 10
+node tools/screen-fps.ts --codec h264             # H.264 a 1440x1080 y 30 fps: fps y kbit/s reales
+node tools/screen-fps.ts --codec h264 --fps 60
 ```
 
 ## Emparejar el iPad (`npm run pair`)
@@ -239,7 +246,7 @@ Opciones: `--host <ip>` (default `127.0.0.1`) y `--port <n>` (default: el de `co
 
 ## Protocolo
 
-TCP. Cada mensaje es un frame: `[1 byte tipo][4 bytes largo, big-endian][payload]`. Hay dos tipos: `0x01` (JSON en UTF-8) y `0x02` (una imagen JPEG completa del espejo de pantalla, solo del servidor al cliente). Un frame de más de 1 MB, de tipo desconocido, o un `0x02` mandado por el cliente, corta la conexión.
+TCP. Cada mensaje es un frame: `[1 byte tipo][4 bytes largo, big-endian][payload]`. Hay tres tipos: `0x01` (JSON en UTF-8), `0x02` (una imagen JPEG completa del espejo de pantalla) y `0x03` (un cuadro H.264 del espejo); los dos últimos solo van del servidor al cliente. Un frame de más de 1 MB, de tipo desconocido, o un `0x02`/`0x03` mandado por el cliente, corta la conexión.
 
 | Cliente envía | Servidor responde |
 |---|---|
@@ -247,9 +254,11 @@ TCP. Cada mensaje es un frame: `[1 byte tipo][4 bytes largo, big-endian][payload
 | `{"type":"press","id":"copiar"}` | `{"type":"result","id":"copiar","ok":true}` o `{"type":"result","id":"…","ok":false,"error":"…"}` |
 | `{"type":"press","id":"<multi>"}` | varios `{"type":"progress","id":"…","step":2,"total":3,"waitMs":0}` y al final el `result`; si falla, con `step` y `total` |
 | `{"type":"press","id":"<carpeta obs-scenes>","scene":"Juego"}` | `{"type":"result","id":"…","scene":"Juego","ok":true}` (o con `error`) |
-| `{"type":"ping"}` | `{"type":"pong"}` |
+| `{"type":"ping"}` | `{"type":"pong","t":123456}` (`t`: reloj del servidor en ms, el mismo de los frames `0x03`) |
 | `{"type":"screen","action":"list","refresh":false}` | `{"type":"screenList","monitors":[{"index":0,"name":"Pantalla 1","width":2560,"height":1440}]}`; si falla, `monitors` vacío y `error` |
 | `{"type":"screen","action":"start","monitor":0,"fps":15,"quality":80}` | `{"type":"screenState","active":true,"monitor":0,"width":1024,"height":576,"fps":15,"quality":80}` y después frames `0x02`; si falla, `active:false` y `error` |
+| `{"type":"screen","action":"start","monitor":0,"codec":"h264","width":1440,"height":1080}` | `{"type":"screenState","active":true,"monitor":0,"width":1440,"height":1080,"fps":30,"quality":80,"codec":"h264","bitrate":8000}` y después frames `0x03`; si no se puede codificar, un `screenState` con `"codec":"jpeg","fallback":"…"` y frames `0x02` |
+| `{"type":"screen","action":"resync"}` | nada; el vídeo se corta para ese cliente y retoma en el keyframe siguiente |
 | `{"type":"screen","action":"stop"}` | `{"type":"screenState","active":false,"monitor":null,"width":0,"height":0,"fps":0,"quality":0}` |
 | `{"type":"pair","code":"123456","client":"…","version":"0.3.0"}` (antes de autenticar) | `{"type":"paired","token":"…","host":"…"}`, o `{"type":"error","error":"auth_failed"}` y cierre; fuera del modo emparejamiento (o código vencido/usado/anulado), `{"type":"error","error":"auth_failed","detail":"pairing_off"}` y cierre |
 
@@ -282,6 +291,12 @@ TCP. Cada mensaje es un frame: `[1 byte tipo][4 bytes largo, big-endian][payload
   - `list` con `refresh: true` vuelve a sondear los monitores; sin él responde la lista recordada. Nunca hay dos sondeos a la vez.
   - Si la captura muere, sus clientes reciben `screenState` con `active:false` y `error`. Errores: `screen_disabled` (`allowScreen` en `false`), `screen_unsupported`, `ffmpeg_missing`, `capture_failed`, `no_monitor`, `capture_stopped` (el servidor se está cerrando) y `bad_request`.
   - Control de flujo: como mucho un JPEG en espera por conexión. Un JPEG de más de 1 MB no se manda.
+  - **H.264** (`codec: "h264"` en `start`; sin `codec` es JPEG, como siempre):
+    - `width` y `height` son la caja máxima (se acotan a 160–4096 y a un número par; por defecto los de `screen.h264`) y `fps` va de 1 a 60. La imagen respeta el aspecto del monitor: su tamaño real viene en el SPS, y `width`/`height` del `screenState` son la caja.
+    - Frame `0x03`: `[1 byte flags][4 bytes reloj del servidor en ms, big-endian][unidad de acceso en Annex-B]`. El bit 0 de `flags` marca un keyframe, que siempre trae SPS, PPS y un IDR. Perfil High, nivel 4.0 (4.2 a 60 fps), sin B-frames.
+    - Un cliente nuevo, uno que mandó `resync` y uno atrasado no reciben nada hasta el próximo keyframe (hay uno por segundo): nunca llega un cuadro P suelto. Una unidad de más de 1 MB se pierde y todos esperan el keyframe siguiente.
+    - Si hay alguien esperando y el codificador no entrega un keyframe en 2 s (5 s recién lanzado), se lo relanza una vez; si tampoco, esos clientes pasan a JPEG con `fallback: "h264_stalled"`. Si el codificador muere sin haber entregado nada, pasan a JPEG con `fallback: "h264_unavailable"`.
+    - Latencia: el cliente puede estimar el desfase de relojes con un `ping` (`t` del `pong` menos el punto medio entre envío y llegada) y restarlo del reloj de cada frame. No incluye la captura ni la codificación (más un cuadro: una unidad se da por completa cuando empieza la siguiente).
   - El cliente sigue mandando `ping` cada 10 s aunque esté recibiendo imágenes.
 - Errores de `press`: `unknown_button`, `bad_request`, `shell_disabled`, `bad_action`, `action_failed`, `not_found`, `admin_unsupported`, `busy`, `cancelled` y los de [OBS](#botones-de-obs).
 
@@ -295,7 +310,7 @@ npm run mutants     # Stryker sobre src/framing.ts, src/auth.ts, src/server.ts y
 ```
 
 - `npm test` deja afuera `test/ataque/` y debe pasar entero en una corrida. Los ataques de `ataque-fin` y la carga mixta sobre los cupos van en `npm run test:ataque`: córrelo cuando toques `server.ts` o los cupos.
-- Ninguna prueba usa el ffmpeg real ni captura la pantalla: `test/fixtures/fake-ffmpeg.ts` hace de ffmpeg (cuadros falsos, basura, un cuadro gigante, o se muere). `test/screen-salidas.test.ts` comprueba que ninguna salida (de un cliente o del servidor) deja una captura viva.
+- Ninguna prueba usa el ffmpeg real ni captura la pantalla: `test/fixtures/fake-ffmpeg.ts` hace de ffmpeg (cuadros falsos, basura, un cuadro gigante, o se muere; en H.264 reproduce `test/fixtures/sample.h264`, un patrón de prueba de 64x48). `test/screen-salidas.test.ts` comprueba que ninguna salida (de un cliente o del servidor) deja una captura viva.
 - Ninguna prueba toca el OBS real. Usan un OBS falso (`test/fake-obs.ts`) en un puerto efímero, y `test/setup/puerto-real.ts` hace fallar cualquier prueba que intente conectar al puerto 4455.
 
 ## Dependencias

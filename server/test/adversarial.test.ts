@@ -95,7 +95,7 @@ describe("adversarial: conexiones simultáneas desde la misma IP", () => {
     await expectBothSlotsFree();
     for (const client of authed) {
       client.sendJson({ type: "ping" });
-      expect(await client.next()).toEqual({ type: "pong" });
+      expect(await client.next()).toMatchObject({ type: "pong" });
       client.destroy();
     }
     await Promise.all(authed.map((client) => client.closed));

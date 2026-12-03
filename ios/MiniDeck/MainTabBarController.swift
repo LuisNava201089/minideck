@@ -52,6 +52,11 @@ final class MainTabBarController: UITabBarController, UITabBarControllerDelegate
         idleTimer.activate()
     }
 
+    /// La pestaña Pantalla oculta la barra de estado en pantalla completa.
+    override var childForStatusBarHidden: UIViewController? {
+        return selectedViewController
+    }
+
     override var preferredStatusBarStyle: UIStatusBarStyle {
         return .lightContent
     }

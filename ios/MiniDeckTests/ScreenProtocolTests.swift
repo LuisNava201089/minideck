@@ -108,9 +108,10 @@ final class ScreenProtocolTests: XCTestCase {
 
     func testUnknownTypeFailsEvenWithAcceptsImages() throws {
         let parser = FrameParser(acceptsImages: true)
-        parser.push(try FrameCodec.encode(payload: Data([1]), type: 0x03))
+        // 0x03 ya es el vídeo H.264: el tipo desconocido es otro.
+        parser.push(try FrameCodec.encode(payload: Data([1]), type: 0x04))
         XCTAssertThrowsError(try parser.nextFrame()) { error in
-            XCTAssertEqual(error as? FrameError, FrameError.badType(0x03))
+            XCTAssertEqual(error as? FrameError, FrameError.badType(0x04))
         }
     }
 
@@ -294,6 +295,198 @@ final class ScreenProtocolTests: XCTestCase {
         XCTAssertEqual(yes["refresh"] as? Bool, true)
         let no = Messages.screenList(refresh: false)
         XCTAssertEqual(no["refresh"] as? Bool, false)
+    }
+
+    // MARK: - Frames de vídeo (0x03)
+
+    func testDefaultParserRejectsVideoFrame() throws {
+        let parser = FrameParser()
+        parser.push(H264Fixture.frame(H264Fixture.keyframe()))
+        XCTAssertThrowsError(try parser.nextFrame()) { error in
+            XCTAssertEqual(error as? FrameError, FrameError.badType(0x03))
+        }
+    }
+
+    func testVideoFrameAcceptedWithAcceptsImages() throws {
+        let parser = FrameParser(acceptsImages: true)
+        let payload = H264Fixture.keyframe()
+        parser.push(H264Fixture.frame(payload))
+        let frame = try parser.nextFrame()
+        XCTAssertEqual(frame?.type, FrameCodec.videoType)
+        XCTAssertEqual(frame?.payload, payload)
+        XCTAssertNil(try parser.nextFrame())
+        XCTAssertEqual(parser.bufferedCount, 0)
+    }
+
+    func testVideoTypeConstantIsThree() {
+        XCTAssertEqual(FrameCodec.videoType, 0x03)
+    }
+
+    func testVideoJsonAndImageInOneChunkKeepOrder() throws {
+        let parser = FrameParser(acceptsImages: true)
+        let json = Data("{\"type\":\"pong\"}".utf8)
+        let video1 = H264Fixture.keyframe(time: 1)
+        let image = bytes(120, seed: 4)
+        let video2 = H264Fixture.pFrame(time: 2)
+        var stream = Data()
+        stream.append(H264Fixture.frame(video1))
+        stream.append(try FrameCodec.encode(payload: json, type: FrameCodec.jsonType))
+        stream.append(try FrameCodec.encode(payload: image, type: FrameCodec.imageType))
+        stream.append(H264Fixture.frame(video2))
+        parser.push(stream)
+        var got: [Frame] = []
+        while let frame = try parser.nextFrame() {
+            got.append(frame)
+        }
+        XCTAssertEqual(got, [
+            Frame(type: FrameCodec.videoType, payload: video1),
+            Frame(type: FrameCodec.jsonType, payload: json),
+            Frame(type: FrameCodec.imageType, payload: image),
+            Frame(type: FrameCodec.videoType, payload: video2)
+        ])
+    }
+
+    func testVideoFrameByteByByteArrivesOnce() throws {
+        let parser = FrameParser(acceptsImages: true)
+        let payload = H264Fixture.keyframe()
+        let whole = H264Fixture.frame(payload)
+        var got: [Frame] = []
+        for i in 0..<whole.count {
+            parser.push(whole.subdata(in: i..<(i + 1)))
+            while let frame = try parser.nextFrame() {
+                got.append(frame)
+            }
+        }
+        XCTAssertEqual(got, [Frame(type: FrameCodec.videoType, payload: payload)])
+    }
+
+    func testVideoFrameOverOneMegabyteFailsFromHeader() {
+        let parser = FrameParser(acceptsImages: true)
+        parser.push(Data([0x03, 0x00, 0x10, 0x00, 0x01]))
+        XCTAssertThrowsError(try parser.nextFrame()) { error in
+            XCTAssertEqual(error as? FrameError, FrameError.oversize(FrameCodec.maxPayload + 1))
+        }
+    }
+
+    // MARK: - screen start / resync con vídeo
+
+    func testScreenStartWithVideoShape() {
+        let message = Messages.screenStart(monitor: 1, video: ScreenVideoRequest(width: 1440, height: 1080))
+        XCTAssertEqual(message.count, 6)
+        XCTAssertEqual(message["type"] as? String, "screen")
+        XCTAssertEqual(message["action"] as? String, "start")
+        XCTAssertEqual(message["monitor"] as? Int, 1)
+        XCTAssertEqual(message["codec"] as? String, "h264")
+        XCTAssertEqual(message["width"] as? Int, 1440)
+        XCTAssertEqual(message["height"] as? Int, 1080)
+        XCTAssertNil(message["fps"])
+    }
+
+    func testScreenStartWithVideoAndFpsHasSevenKeys() {
+        let message = Messages.screenStart(monitor: 0, video: ScreenVideoRequest(width: 1280, height: 960, fps: 30))
+        XCTAssertEqual(message.count, 7)
+        XCTAssertEqual(message["fps"] as? Int, 30)
+        XCTAssertEqual(message["codec"] as? String, "h264")
+    }
+
+    func testScreenStartWithoutVideoStillHasThreeKeys() {
+        let message = Messages.screenStart(monitor: 2, video: nil)
+        XCTAssertEqual(message.count, 3)
+        XCTAssertNil(message["codec"])
+        XCTAssertNil(message["width"])
+        XCTAssertNil(message["height"])
+    }
+
+    func testScreenVideoRequestDefaultsToNoFps() {
+        XCTAssertNil(ScreenVideoRequest(width: 1, height: 2).fps)
+    }
+
+    func testScreenResyncShape() {
+        let message = Messages.screenResync
+        XCTAssertEqual(message.count, 2)
+        XCTAssertEqual(message["type"] as? String, "screen")
+        XCTAssertEqual(message["action"] as? String, "resync")
+    }
+
+    func testScreenCodecRawValues() {
+        XCTAssertEqual(ScreenCodec.h264.rawValue, "h264")
+        XCTAssertEqual(ScreenCodec.jpeg.rawValue, "jpeg")
+    }
+
+    // MARK: - screenState con códec
+
+    func testScreenStateWithH264AndBitrate() throws {
+        let state = try screenState("""
+        {"type":"screenState","active":true,"monitor":0,"width":1440,"height":1080,"fps":30,"codec":"h264","bitrate":6000}
+        """)
+        XCTAssertEqual(state, ScreenState(active: true, monitor: 0, width: 1440, height: 1080, fps: 30,
+                                          error: nil, codec: .h264, bitrate: 6000, fallback: nil))
+    }
+
+    func testScreenStateUnknownOrMissingCodecIsJpeg() throws {
+        XCTAssertEqual(try screenState("{\"type\":\"screenState\",\"active\":true,\"codec\":\"vp9\"}").codec, .jpeg)
+        XCTAssertEqual(try screenState("{\"type\":\"screenState\",\"active\":true,\"codec\":5}").codec, .jpeg)
+        XCTAssertEqual(try screenState("{\"type\":\"screenState\",\"active\":true}").codec, .jpeg)
+        XCTAssertEqual(try screenState("{\"type\":\"screenState\",\"active\":true}").bitrate, 0)
+    }
+
+    func testScreenStateBitrateOutOfRangeIsZero() throws {
+        for value in ["-1", "1000001", "1.5", "true", "\"9\""] {
+            let state = try screenState("{\"type\":\"screenState\",\"active\":true,\"codec\":\"h264\",\"bitrate\":\(value)}")
+            XCTAssertEqual(state.bitrate, 0, "bitrate \(value)")
+        }
+    }
+
+    func testScreenStateKeepsFallback() throws {
+        let state = try screenState("{\"type\":\"screenState\",\"active\":true,\"fallback\":\"h264_unavailable\"}")
+        XCTAssertEqual(state.fallback, "h264_unavailable")
+        XCTAssertEqual(state.codec, .jpeg)
+        XCTAssertNil(try screenState("{\"type\":\"screenState\",\"active\":true,\"fallback\":7}").fallback)
+        XCTAssertNil(try screenState("{\"type\":\"screenState\",\"active\":true}").fallback)
+    }
+
+    func testScreenStateFallbackIsTrimmed() throws {
+        let long = String(repeating: "x", count: 200)
+        let state = try screenState("{\"type\":\"screenState\",\"active\":true,\"fallback\":\"\(long)\"}")
+        XCTAssertEqual(state.fallback?.count, Messages.maxMonitorName)
+    }
+
+    func testInactiveStateDefaultsNewFields() {
+        let state = ScreenState.inactive()
+        XCTAssertEqual(state.codec, .jpeg)
+        XCTAssertEqual(state.bitrate, 0)
+        XCTAssertNil(state.fallback)
+    }
+
+    // MARK: - pong con reloj del servidor
+
+    func testPongWithServerTime() throws {
+        XCTAssertEqual(try decode("{\"type\":\"pong\",\"t\":12345}"), ServerMessage.pong(serverTime: 12345))
+        XCTAssertEqual(try decode("{\"type\":\"pong\",\"t\":0}"), ServerMessage.pong(serverTime: 0))
+        XCTAssertEqual(try decode("{\"type\":\"pong\",\"t\":4294967295}"), ServerMessage.pong(serverTime: 4_294_967_295))
+    }
+
+    func testPongWithoutServerTime() throws {
+        XCTAssertEqual(try decode("{\"type\":\"pong\"}"), ServerMessage.pong(serverTime: nil))
+    }
+
+    func testPongWithInvalidServerTimeIsNil() throws {
+        for value in ["1.5", "-1", "true", "false", "\"5\"", "null", "4294967296", "[1]"] {
+            XCTAssertEqual(try decode("{\"type\":\"pong\",\"t\":\(value)}"), ServerMessage.pong(serverTime: nil), "t \(value)")
+        }
+    }
+
+    // MARK: - Aviso de respaldo
+
+    func testScreenFallbackTexts() {
+        let generic = Messages.screenFallbackText("algo_raro")
+        let unavailable = Messages.screenFallbackText("h264_unavailable")
+        let stalled = Messages.screenFallbackText("h264_stalled")
+        XCTAssertNotEqual(unavailable, generic)
+        XCTAssertNotEqual(stalled, generic)
+        XCTAssertNotEqual(unavailable, stalled)
+        XCTAssertEqual(Messages.screenFallbackText(nil), generic)
+        XCTAssertFalse(generic.isEmpty)
     }
 
     // MARK: - Textos de error

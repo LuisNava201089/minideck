@@ -361,7 +361,7 @@ describe("mic: servidor", () => {
     expect(broken).toContainEqual({ type: "result", id: "mic-pc", ok: false, error: "no_mic" });
     expect(broken).toContainEqual({ type: "micState", muted: null });
     client.sendJson({ type: "ping" });
-    expect(await client.next()).toEqual({ type: "pong" });
+    expect(await client.next()).toMatchObject({ type: "pong" });
     client.destroy();
     monitor.stop();
     await h.close();

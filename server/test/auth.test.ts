@@ -340,7 +340,7 @@ describe("servidor: autenticación", () => {
     expect((await client.next())?.type).toBe("welcome");
     await sleep(250);
     client.sendJson({ type: "ping" });
-    expect(await client.next()).toEqual({ type: "pong" });
+    expect(await client.next()).toMatchObject({ type: "pong" });
     client.destroy();
     await client.closed;
   });
@@ -461,7 +461,7 @@ describe("servidor: autenticación", () => {
     const body = Buffer.alloc(1024 * 1024, 0x20);
     body.write('{"type":"ping"}');
     client.sendRaw(Buffer.concat([Buffer.from([0x01, 0x00, 0x10, 0x00, 0x00]), body]));
-    expect(await client.next()).toEqual({ type: "pong" });
+    expect(await client.next()).toMatchObject({ type: "pong" });
 
     client.sendRaw(Buffer.from([0x01, 0x00, 0x10, 0x00, 0x01])); // 1 MB + 1
     expect(await client.next()).toEqual({ type: "error", error: "bad_frame" });
@@ -499,7 +499,7 @@ describe("servidor: mensajes", () => {
       ]),
     );
     expect((await joined.next())?.type).toBe("welcome");
-    expect(await joined.next()).toEqual({ type: "pong" });
+    expect(await joined.next()).toMatchObject({ type: "pong" });
     expect(await joined.next()).toEqual({ type: "result", id: "copiar", ok: true });
     expect(h.ran).toEqual([{ type: "hotkey", keys: ["ctrl", "c"] }]);
     joined.destroy();
@@ -545,7 +545,7 @@ describe("servidor: mensajes", () => {
     expect(await client.next()).toEqual({ type: "error", error: "bad_message" });
 
     client.sendJson({ type: "ping" });
-    expect(await client.next()).toEqual({ type: "pong" });
+    expect(await client.next()).toMatchObject({ type: "pong" });
     client.destroy();
     await client.closed;
   });

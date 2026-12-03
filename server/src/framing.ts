@@ -3,6 +3,11 @@
 export const FRAME_JSON = 0x01;
 /** Una imagen JPEG completa (espejo de pantalla). Solo viaja del servidor al cliente. */
 export const FRAME_JPEG = 0x02;
+/**
+ * Una unidad de acceso H.264 del espejo: [1 byte flags][4 bytes reloj del
+ * servidor en ms, big-endian][Annex-B]. Solo viaja del servidor al cliente.
+ */
+export const FRAME_H264 = 0x03;
 export const HEADER_SIZE = 5;
 export const MAX_PAYLOAD = 1024 * 1024; // 1 MB
 

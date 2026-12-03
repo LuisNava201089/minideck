@@ -2,25 +2,47 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Platform } from "./platform/index.ts";
-import { SCREEN_DEFAULT_FPS, SCREEN_DEFAULT_QUALITY, SCREEN_MAX_FPS } from "./screen.ts";
+import {
+  SCREEN_DEFAULT_FPS,
+  SCREEN_DEFAULT_QUALITY,
+  SCREEN_H264_FPS,
+  SCREEN_H264_HEIGHT,
+  SCREEN_H264_MAX_FPS,
+  SCREEN_H264_MAX_KBPS,
+  SCREEN_H264_MAX_SIDE,
+  SCREEN_H264_MIN_KBPS,
+  SCREEN_H264_MIN_SIDE,
+  SCREEN_H264_WIDTH,
+  SCREEN_MAX_FPS,
+} from "./screen.ts";
+import type { H264Settings } from "./screen.ts";
 
 export const DEFAULT_PORT = 47800;
 export const CONFIG_FILE = "config.local.json";
 
 /** Ajustes del espejo de pantalla (`screen` en el archivo). */
 export interface ScreenConfig {
-  /** Cuadros por segundo que se piden a la captura. */
+  /** Cuadros por segundo del JPEG. */
   fps: number;
   /** Calidad del JPEG, de 1 a 100. */
   quality: number;
   /** Ejecutable de ffmpeg: un nombre del PATH o una ruta. Nunca se loguea. */
   ffmpegPath: string;
+  /** Espejo en H.264: caja de salida, fps y bitrate (sin él, 8000 kbit/s hasta 30 fps y 12000 por encima). */
+  h264: H264Settings;
 }
+
+export const DEFAULT_H264: H264Settings = {
+  width: SCREEN_H264_WIDTH,
+  height: SCREEN_H264_HEIGHT,
+  fps: SCREEN_H264_FPS,
+};
 
 export const DEFAULT_SCREEN: ScreenConfig = {
   fps: SCREEN_DEFAULT_FPS,
   quality: SCREEN_DEFAULT_QUALITY,
   ffmpegPath: "ffmpeg",
+  h264: { ...DEFAULT_H264 },
 };
 
 export interface Config {
@@ -42,9 +64,39 @@ function isIntBetween(value: unknown, min: number, max: number): value is number
   return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
 }
 
+/** Valida `screen.h264`. */
+function parseH264(raw: unknown): H264Settings {
+  if (raw === undefined) return { ...DEFAULT_H264 };
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error(`${CONFIG_FILE}: "screen.h264" debe ser un objeto`);
+  }
+  const { width = DEFAULT_H264.width, height = DEFAULT_H264.height, fps = DEFAULT_H264.fps, bitrateKbps } =
+    raw as Record<string, unknown>;
+  for (const [name, side] of [["width", width], ["height", height]] as const) {
+    if (!isIntBetween(side, SCREEN_H264_MIN_SIDE, SCREEN_H264_MAX_SIDE) || side % 2 !== 0) {
+      throw new Error(
+        `${CONFIG_FILE}: "screen.h264.${name}" debe ser un entero par entre ${SCREEN_H264_MIN_SIDE} y ${SCREEN_H264_MAX_SIDE}`,
+      );
+    }
+  }
+  if (!isIntBetween(fps, 1, SCREEN_H264_MAX_FPS)) {
+    throw new Error(`${CONFIG_FILE}: "screen.h264.fps" debe ser un entero entre 1 y ${SCREEN_H264_MAX_FPS}`);
+  }
+  const settings: H264Settings = { width: width as number, height: height as number, fps };
+  if (bitrateKbps !== undefined) {
+    if (!isIntBetween(bitrateKbps, SCREEN_H264_MIN_KBPS, SCREEN_H264_MAX_KBPS)) {
+      throw new Error(
+        `${CONFIG_FILE}: "screen.h264.bitrateKbps" debe ser un entero entre ${SCREEN_H264_MIN_KBPS} y ${SCREEN_H264_MAX_KBPS}`,
+      );
+    }
+    settings.bitrateKbps = bitrateKbps;
+  }
+  return settings;
+}
+
 /** Valida `screen`. Los errores nombran el campo, nunca su contenido. */
 function parseScreen(raw: unknown): ScreenConfig {
-  if (raw === undefined) return { ...DEFAULT_SCREEN };
+  if (raw === undefined) return { ...DEFAULT_SCREEN, h264: { ...DEFAULT_H264 } };
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     throw new Error(`${CONFIG_FILE}: "screen" debe ser un objeto`);
   }
@@ -59,7 +111,7 @@ function parseScreen(raw: unknown): ScreenConfig {
   if (typeof ffmpegPath !== "string" || ffmpegPath.length === 0 || ffmpegPath.length > 1024) {
     throw new Error(`${CONFIG_FILE}: "screen.ffmpegPath" debe ser un texto (nombre o ruta de ffmpeg)`);
   }
-  return { fps, quality, ffmpegPath };
+  return { fps, quality, ffmpegPath, h264: parseH264((raw as Record<string, unknown>).h264) };
 }
 
 function isValidPort(value: unknown): value is number {
@@ -84,7 +136,7 @@ export function loadOrCreateConfig(
       token: randomBytes(32).toString("hex"),
       allowShell: false,
       allowScreen: true,
-      screen: { ...DEFAULT_SCREEN },
+      screen: { ...DEFAULT_SCREEN, h264: { ...DEFAULT_H264 } },
     };
     platform.writePrivateFile(file, JSON.stringify(config, null, 2) + "\n", warn);
     return { config, created: true };

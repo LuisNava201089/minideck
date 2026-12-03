@@ -178,6 +178,7 @@ export function start(options: StartOptions): Server {
         backend: options.platform.createScreen({ ffmpegPath: config.screen.ffmpegPath }),
         fps: config.screen.fps,
         quality: config.screen.quality,
+        h264: config.screen.h264,
         log: (line) => print(`[${new Date().toISOString()}] ${line}`),
       })
     : undefined;

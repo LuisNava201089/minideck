@@ -4,12 +4,13 @@ import { spawn as nodeSpawn } from "node:child_process";
 import { connect } from "node:net";
 import type { Socket } from "node:net";
 import { join } from "node:path";
-import { FRAME_JPEG, FRAME_JSON, FrameParser, MAX_PAYLOAD, encodeJson } from "../src/framing.ts";
+import { FRAME_H264, FRAME_JPEG, FRAME_JSON, FrameParser, MAX_PAYLOAD, encodeJson } from "../src/framing.ts";
 import { ScreenError } from "../src/platform/screen.ts";
 import type { CaptureRequest, Monitor, ScreenBackend } from "../src/platform/screen.ts";
 import { ScreenHub } from "../src/screen.ts";
 import type { ScreenHubOptions, SpawnCapture } from "../src/screen.ts";
-import type { DeckServerOptions } from "../src/server.ts";
+import { H264_FLAG_KEYFRAME, H264_HEADER_SIZE } from "../src/screen.ts";
+import type { DeckServerOptions, ScreenFeed } from "../src/server.ts";
 import { hello, startServer } from "./helpers.ts";
 import type { Harness } from "./helpers.ts";
 import { readFakeJpeg } from "./fixtures/fake-jpeg.ts";
@@ -24,8 +25,12 @@ export const TWO_MONITORS: Monitor[] = [
 ];
 
 export interface FakeBackendOptions {
-  /** Modo del ffmpeg falso (default frames); puede variar por monitor. */
+  /** Modo del ffmpeg falso con JPEG (default frames); puede variar por monitor. */
   mode?: string | ((monitor: number) => string);
+  /** Modo del ffmpeg falso cuando el pedido es H.264 (default play): ver fake-ffmpeg.ts. */
+  h264Mode?: string;
+  /** Bytes de relleno que el falso agrega a cada unidad H.264. */
+  bloat?: number;
   /** Tamaño en bytes de cada JPEG falso. */
   size?: number;
   /** Fuerza los fps del falso (default: los del pedido). */
@@ -62,9 +67,16 @@ export function fakeBackend(options: FakeBackendOptions = {}): FakeBackend {
     captureCommand(request: CaptureRequest) {
       const n = backend.captureCalls++;
       if (options.missing) return { command: MISSING_EXECUTABLE, args: [] };
-      const mode = typeof options.mode === "function" ? options.mode(request.monitor) : (options.mode ?? "frames");
+      const h264 = request.codec === "h264";
+      const mode = h264
+        ? (options.h264Mode ?? "play")
+        : typeof options.mode === "function"
+          ? options.mode(request.monitor)
+          : (options.mode ?? "frames");
       const args = [
         FAKE_FFMPEG,
+        "--codec",
+        h264 ? "h264" : "jpeg",
         "--mode",
         mode,
         "--monitor",
@@ -74,6 +86,7 @@ export function fakeBackend(options: FakeBackendOptions = {}): FakeBackend {
         "--size",
         String(options.size ?? 2048),
       ];
+      if (h264 && options.bloat) args.push("--bloat", String(options.bloat));
       if (options.pidDir) args.push("--pidfile", join(options.pidDir, `ffmpeg-${n}.pid`));
       args.push(...(options.extraArgs ?? []));
       return { command: process.execPath, args };
@@ -106,7 +119,19 @@ export interface JpegInfo {
   size: number;
 }
 
-export type ScreenEvent = { kind: "json"; msg: Record<string, unknown> } | { kind: "jpeg"; info: JpegInfo | null };
+/** Un frame 0x03 ya abierto. */
+export interface VideoFrame {
+  keyframe: boolean;
+  /** Reloj del servidor, en ms. */
+  timestamp: number;
+  /** La unidad de acceso Annex-B, sin la cabecera de 5 bytes. */
+  data: Buffer;
+}
+
+export type ScreenEvent =
+  | { kind: "json"; msg: Record<string, unknown> }
+  | { kind: "jpeg"; info: JpegInfo | null }
+  | { kind: "video"; frame: VideoFrame };
 
 export interface ScreenClient {
   socket: Socket;
@@ -120,7 +145,12 @@ export interface ScreenClient {
   nextJsonWhere(pred: (msg: Record<string, unknown>) => boolean): Promise<Record<string, unknown> | null>;
   /** Siguiente JPEG completo, o null si se cerró. */
   nextJpeg(): Promise<Buffer | null>;
-  /** Todo lo recibido, en el orden en que llegó (JSON y JPEG mezclados). */
+  /** Siguiente frame de vídeo H.264, o null si se cerró. */
+  nextVideo(): Promise<VideoFrame | null>;
+  /** Cada frame 0x03 recibido, en orden. */
+  videos: VideoFrame[];
+  readonly videoCount: number;
+  /** Todo lo recibido, en el orden en que llegó (JSON, JPEG y vídeo mezclados). */
   events: ScreenEvent[];
   /** Metadatos de cada JPEG recibido. */
   jpegs: JpegInfo[];
@@ -145,11 +175,14 @@ const JPEG_QUEUE_CAP = 500;
 export function openScreenClient(port: number): Promise<ScreenClient> {
   return new Promise((resolve, reject) => {
     const socket = connect({ host: "127.0.0.1", port });
-    const parser = new FrameParser(MAX_PAYLOAD, [FRAME_JSON, FRAME_JPEG]);
+    const parser = new FrameParser(MAX_PAYLOAD, [FRAME_JSON, FRAME_JPEG, FRAME_H264]);
     const jsonQueue: Record<string, unknown>[] = [];
     const jpegQueue: Buffer[] = [];
     const jsonWaiters: { pred: (msg: Record<string, unknown>) => boolean; done: (m: Record<string, unknown> | null) => void }[] = [];
     const jpegWaiters: ((jpeg: Buffer | null) => void)[] = [];
+    const videoQueue: VideoFrame[] = [];
+    const videoWaiters: ((frame: VideoFrame | null) => void)[] = [];
+    const videos: VideoFrame[] = [];
     const events: ScreenEvent[] = [];
     const jpegs: JpegInfo[] = [];
     let jsonCount = 0;
@@ -165,6 +198,7 @@ export function openScreenClient(port: number): Promise<ScreenClient> {
         clearInterval(timer);
         for (const waiter of jsonWaiters.splice(0)) waiter.done(null);
         for (const waiter of jpegWaiters.splice(0)) waiter(null);
+        for (const waiter of videoWaiters.splice(0)) waiter(null);
         done();
       });
     });
@@ -184,6 +218,17 @@ export function openScreenClient(port: number): Promise<ScreenClient> {
             jpegQueue.push(frame.payload);
             if (jpegQueue.length > JPEG_QUEUE_CAP) jpegQueue.shift();
           }
+        } else if (frame.type === FRAME_H264) {
+          const video: VideoFrame = {
+            keyframe: ((frame.payload[0] as number) & H264_FLAG_KEYFRAME) !== 0,
+            timestamp: frame.payload.readUInt32BE(1),
+            data: frame.payload.subarray(H264_HEADER_SIZE),
+          };
+          videos.push(video);
+          events.push({ kind: "video", frame: video });
+          const waiter = videoWaiters.shift();
+          if (waiter) waiter(video);
+          else videoQueue.push(video);
         } else {
           const msg = JSON.parse(frame.payload.toString("utf8")) as Record<string, unknown>;
           jsonCount++;
@@ -228,6 +273,16 @@ export function openScreenClient(port: number): Promise<ScreenClient> {
           if (queued) return Promise.resolve(queued);
           if (ended) return Promise.resolve(null);
           return new Promise((done) => jpegWaiters.push(done));
+        },
+        nextVideo: () => {
+          const queued = videoQueue.shift();
+          if (queued) return Promise.resolve(queued);
+          if (ended) return Promise.resolve(null);
+          return new Promise((done) => videoWaiters.push(done));
+        },
+        videos,
+        get videoCount() {
+          return videos.length;
         },
         events,
         jpegs,
@@ -288,13 +343,15 @@ export interface RigOptions {
   backend?: FakeBackendOptions;
   hub?: Partial<ScreenHubOptions>;
   server?: Partial<DeckServerOptions>;
+  /** Lo que el servidor ve como espejo en lugar del hub (para observar a los sinks). */
+  wrap?: (hub: ScreenHub) => ScreenFeed;
 }
 
 export async function startRig(options: RigOptions = {}): Promise<Rig> {
   const backend = fakeBackend(options.backend);
   const spawned: number[] = [];
   const hub = new ScreenHub({ backend, spawn: trackedSpawn(spawned), ...options.hub });
-  const harness = await startServer({ screen: hub, ...options.server });
+  const harness = await startServer({ screen: options.wrap ? options.wrap(hub) : hub, ...options.server });
   const clients: ScreenClient[] = [];
   return {
     harness,
