@@ -29,6 +29,11 @@ export function uniqueId(base: string, taken: Set<string>): string;
 export function collectIds(doc: RawDoc): Set<string>;
 export function cloneWithNewIds<T extends RawItem>(item: T, taken: Set<string>): T;
 export function itemKind(item: RawItem): "button" | "folder" | "scenes";
+export interface IconDefaults {
+  [type: string]: string | Record<string, string>;
+}
+export function defaultIconName(item: RawItem, defaults: IconDefaults): string | null;
+export function iconProblem(item: RawItem, names: Set<string>): string | null;
 export function dangerReasons(item: RawItem): string[];
 export function hasShell(item: RawItem): boolean;
 export function sendsKeys(item: RawItem): boolean;

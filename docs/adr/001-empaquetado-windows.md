@@ -29,6 +29,7 @@ Límites que no cambian:
   - `MiniDeck.exe`: bandeja en C#, que además lanza a node.
   - `runtime\node.exe`: node oficial y firmado, versión exacta fijada. Versión y SHA256 son **constantes en el script de build**, versionadas en el repo; el build no baja SHASUMS256 en cada corrida y falla si el hash no coincide.
   - `app\…`: copia por **lista blanca** (`src/`, `package.json`, `package-lock.json`, ejemplos) más `npm ci --omit=dev`.
+  - `icons\…`: el set de íconos de la raíz del repo (`icons/index.json`, los `*.svg` y su `LICENSE`), por la misma lista blanca. Va junto a `app\`, en la misma posición relativa que `icons/` tiene respecto de `server/` en el repo: el servidor lo busca en `../icons` desde su carpeta y no arranca si falta o si un SVG no pasa la validación.
 - **Datos** en `%APPDATA%\MiniDeck\`: la carpeta entera queda restringida con icacls (primero el permiso propio, después quitar la herencia, el mismo orden que hoy), y `config.local.json` se sigue escribiendo con `writePrivateFile`.
 - **Logs** en `%LOCALAPPDATA%\MiniDeck\logs\`, con rotación por tamaño y redacción de cualquier cosa con forma de token (hex de 64, base64url de 43, todo lo que siga a `127.0.0.1:<panelPort>/`). En modo bandeja no se imprime el token del primer arranque: se empareja por código desde el panel.
 - **Bandeja ↔ node:** líneas JSON por stdin/stdout (abrir panel, emparejar, salir). La URL del panel solo viaja por ese pipe y vive en memoria. Si stdin se cierra, node cierra limpio.
@@ -135,7 +136,7 @@ Una tarea por sesión, en este orden. El verificador independiente revisa solo e
 | S4 | Logger con rotación y redacción, y canal `--tray` por stdin/stdout | Streams falsos; ffmpeg falso; ningún token en los logs; sin capturas vivas al salir ni al cerrar stdin | — |
 | | **VERIFICADOR B** (S4): token, logs, cierre | | |
 | S5 | Bandeja C#: mutex, pipe, Job con breakaway, lanzar node | Compilar con `csc`; modo autoprueba sin ícono contra un node falso | Ícono y menús; Salir sin procesos sueltos; segunda instancia; abrir OBS desde el iPad y Salir: OBS sigue abierto; con el espejo activo, matar node: ffmpeg desaparece |
-| S6 | Script de build con node fijado (versión y SHA256 constantes) | Contenido de `dist/` sin `*.local.*`, `test/`, `.stryker-tmp/` ni dependencias de desarrollo; robotjs carga con el node incluido | Permitir la descarga de node |
+| S6 | Script de build con node fijado (versión y SHA256 constantes). La lista blanca incluye `server/` **e** `icons/` (índice, SVG y `LICENSE`) | Contenido de `dist/` sin `*.local.*`, `test/`, `.stryker-tmp/` ni dependencias de desarrollo; `icons/` completo junto a `app\` y el servidor arranca desde `dist/`; robotjs carga con el node incluido | Permitir la descarga de node |
 | S7 | Instalador Inno + firewall | Instalar, usar y desinstalar en Windows Sandbox; `netsh … show rule verbose`; los NO SÉ del firewall | Instalar en el PC, migrar, el iPad conecta sin volver a emparejar; repetir las pruebas de S5 con lo instalado |
 | | **VERIFICADOR C** (paquete completo): firewall, permisos, token, datos tras desinstalar | | |
 | S8 | Documentación: instalación, ffmpeg, red pública, SmartScreen, logs, licencias de terceros | — | Leerla y retirar `MiniDeck.bat` |

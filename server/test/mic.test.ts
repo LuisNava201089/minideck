@@ -98,9 +98,9 @@ const items = (action: unknown) => parseDeck(deck(action))[0]!.buttons;
 
 describe("mic: botones y acción", () => {
   it("valida op, marca el botón sin mandar la acción y detecta el uso dentro de una multi", () => {
-    for (const op of ["toggle", "mute", "unmute"]) {
+    for (const [op, icon] of [["toggle", "mic"], ["mute", "mic-off"], ["unmute", "mic"]]) {
       const parsed = items({ type: "mic", op });
-      expect(toPublic(parsed[0]!)).toEqual({ id: "mic-pc", label: "Mic PC", color: "#475569", mic: true });
+      expect(toPublic(parsed[0]!)).toEqual({ id: "mic-pc", label: "Mic PC", color: "#475569", icon, mic: true });
       expect(usesMic(parsed)).toBe(true);
     }
     expect(() => items({ type: "mic", op: "explotar" })).toThrow(/mic "op"/);

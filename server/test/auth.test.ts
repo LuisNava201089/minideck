@@ -261,8 +261,8 @@ describe("servidor: autenticación", () => {
           id: "general",
           name: "General",
           buttons: [
-            { id: "copiar", label: "Copiar", color: "#112233" },
-            { id: "consola", label: "Consola", color: "#445566" },
+            { id: "copiar", label: "Copiar", color: "#112233", icon: "keyboard" },
+            { id: "consola", label: "Consola", color: "#445566", icon: "square-terminal" },
           ],
         },
       ],

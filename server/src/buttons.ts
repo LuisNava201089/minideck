@@ -8,6 +8,7 @@ import {
   buttonsBackupName,
 } from "./data-files.ts";
 import { fileStep } from "./errors.ts";
+import { ICON_NAME_RE, isKnownIcon, resolveIcon } from "./icons.ts";
 import { MIC_OPS } from "./platform/mic.ts";
 import type { MicOp } from "./platform/mic.ts";
 
@@ -82,7 +83,11 @@ export interface Button {
   id: string;
   label: string;
   color: string;
-  /** Reservado para un set de íconos futuro. No se manda al cliente. */
+  /**
+   * Nombre de un ícono de icons/index.json. Sin él, el cliente recibe el ícono
+   * por defecto de la acción. Un nombre que no está en el set se tolera al leer
+   * el archivo (el cliente recibe el por defecto) pero nunca se puede guardar.
+   */
   icon?: string;
   action: Action;
 }
@@ -92,7 +97,7 @@ export interface Folder {
   id: string;
   label: string;
   color: string;
-  /** Reservado para un set de íconos futuro. No se manda al cliente. */
+  /** Igual que en Button. */
   icon?: string;
   type: "folder";
   buttons: DeckItem[];
@@ -123,6 +128,8 @@ export interface PublicButton {
   id: string;
   label: string;
   color: string;
+  /** Ícono ya resuelto: el elegido o el por defecto de la acción. Siempre está en el set. */
+  icon: string;
   type?: "folder" | "multi";
   /** Solo en carpetas especiales. */
   source?: "obs-scenes";
@@ -148,8 +155,12 @@ export interface PublicProfile {
 
 const ID_RE = /^[a-z0-9_-]{1,64}$/;
 const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
-/** Nombre de un ícono del set (todavía no existe): mismo formato que un id. */
-const ICON_RE = /^[a-z0-9_-]{1,64}$/;
+/**
+ * Qué hacer con un "icon" que tiene buen formato pero no está en el set:
+ * "strict" (guardar, probar) lo rechaza; "lenient" (leer el archivo) lo deja
+ * pasar y el cliente recibe el ícono por defecto.
+ */
+export type IconMode = "strict" | "lenient";
 const MAX_BUTTONS = 256;
 export const MAX_PROFILES = 16;
 /** Carpetas dentro de carpetas: como mucho tres niveles bajo el perfil. */
@@ -373,7 +384,7 @@ interface Header {
   icon?: string;
 }
 
-function parseHeader(item: Record<string, unknown>, where: string, seen: Set<string>): Header {
+function parseHeader(item: Record<string, unknown>, where: string, seen: Set<string>, icons: IconMode): Header {
   const { id, label, color, icon } = item;
   if (typeof id !== "string" || !ID_RE.test(id)) {
     throw new Error(`${where}: "id" debe cumplir ${ID_RE.source}`);
@@ -388,8 +399,11 @@ function parseHeader(item: Record<string, unknown>, where: string, seen: Set<str
     throw new Error(`${where}: "color" debe ser #RRGGBB`);
   }
   if (icon === undefined) return { id, label, color };
-  if (typeof icon !== "string" || !ICON_RE.test(icon)) {
-    throw new Error(`${where}: "icon" debe cumplir ${ICON_RE.source}`);
+  if (typeof icon !== "string" || !ICON_NAME_RE.test(icon)) {
+    throw new Error(`${where}: "icon" debe cumplir ${ICON_NAME_RE.source}`);
+  }
+  if (icons === "strict" && !isKnownIcon(icon)) {
+    throw new Error(`${where}: "icon" no es un ícono del set; elige uno de la lista o "Por defecto"`);
   }
   return { id, label, color, icon };
 }
@@ -398,11 +412,11 @@ function parseHeader(item: Record<string, unknown>, where: string, seen: Set<str
  * Lista de botones y carpetas. `seen` es compartido por todo el archivo: el
  * cliente presiona por id, así que no pueden repetirse entre perfiles.
  */
-function parseItems(raw: unknown[], prefix: string, depth: number, seen: Set<string>): DeckItem[] {
+function parseItems(raw: unknown[], prefix: string, depth: number, seen: Set<string>, icons: IconMode): DeckItem[] {
   return raw.map((item: unknown, index: number): DeckItem => {
     const where = `${prefix}botón #${index + 1}`;
     if (!isRecord(item)) throw new Error(`${where}: debe ser un objeto`);
-    const header = parseHeader(item, where, seen);
+    const header = parseHeader(item, where, seen, icons);
     if (seen.size > MAX_BUTTONS) throw new Error(`máximo ${MAX_BUTTONS} botones`);
 
     if (item.type === undefined) return { ...header, action: parseAction(item.action, where) };
@@ -421,22 +435,25 @@ function parseItems(raw: unknown[], prefix: string, depth: number, seen: Set<str
     if (depth >= MAX_FOLDER_DEPTH) {
       throw new Error(`${where}: máximo ${MAX_FOLDER_DEPTH} niveles de carpetas`);
     }
-    return { ...header, type: "folder", buttons: parseItems(item.buttons, `${where} > `, depth + 1, seen) };
+    return { ...header, type: "folder", buttons: parseItems(item.buttons, `${where} > `, depth + 1, seen, icons) };
   });
 }
 
 /** Valida el formato de la versión 1 (lista plana). Lanza Error con el motivo. */
-export function parseButtons(raw: unknown): Button[] {
+export function parseButtons(raw: unknown, icons: IconMode = "strict"): Button[] {
   if (!isRecord(raw) || !Array.isArray(raw.buttons)) {
     throw new Error('se esperaba un objeto con la lista "buttons"');
   }
-  const items = parseItems(raw.buttons, "", 0, new Set());
+  const items = parseItems(raw.buttons, "", 0, new Set(), icons);
   if (items.some(isFolder)) throw new Error("las carpetas requieren la versión 2");
   return items as Button[];
 }
 
-/** Valida el formato de la versión 2 (perfiles). Lanza Error con el motivo. */
-export function parseDeck(raw: unknown): Profile[] {
+/**
+ * Valida el formato de la versión 2 (perfiles). Lanza Error con el motivo.
+ * Es estricto con los íconos salvo que se pida "lenient" (solo al leer el archivo).
+ */
+export function parseDeck(raw: unknown, icons: IconMode = "strict"): Profile[] {
   if (!isRecord(raw) || raw.version !== 2 || !Array.isArray(raw.profiles)) {
     throw new Error('se esperaba { "version": 2, "profiles": [...] }');
   }
@@ -458,13 +475,13 @@ export function parseDeck(raw: unknown): Profile[] {
       throw new Error(`${where}: "name" debe tener entre 1 y 64 caracteres`);
     }
     if (!Array.isArray(buttons)) throw new Error(`${where}: falta la lista "buttons"`);
-    return { id, name, buttons: parseItems(buttons, `${where}, `, 0, seen) };
+    return { id, name, buttons: parseItems(buttons, `${where}, `, 0, seen, icons) };
   });
 }
 
 /** Documento v2 equivalente a un v1 ya validado: su lista pasa al perfil "General". */
 export function migrateV1(raw: unknown): unknown {
-  parseButtons(raw);
+  parseButtons(raw, "lenient");
   const { buttons } = raw as { buttons: unknown[] };
   return { version: 2, profiles: [{ id: "general", name: "General", buttons }] };
 }
@@ -493,6 +510,8 @@ export interface LoadedButtons {
   created: boolean;
   /** Nombre del respaldo, solo cuando se acaba de migrar desde la versión 1. */
   backup?: string;
+  /** Ids de los botones y carpetas con un "icon" que no está en el set (usan el por defecto). */
+  unknownIcons: string[];
 }
 
 /**
@@ -517,10 +536,13 @@ export function loadButtons(dir: string, appDir: string = dir): LoadedButtons {
     throw new Error(`${BUTTONS_FILE} no es JSON válido`);
   }
   try {
-    if (!isV1(raw)) return { profiles: parseDeck(raw), created };
+    if (!isV1(raw)) {
+      const profiles = parseDeck(raw, "lenient");
+      return { profiles, created, unknownIcons: unknownIconIds(profiles) };
+    }
     // Primero se valida todo: un archivo con errores no se toca.
     const migrated = migrateV1(raw);
-    const profiles = parseDeck(migrated);
+    const profiles = parseDeck(migrated, "lenient");
     const backup = fileStep("actualizar", BUTTONS_FILE, () => {
       const name = backupV1(file, dir);
       // Escritura atómica: un corte a medias nunca deja el archivo truncado.
@@ -529,7 +551,7 @@ export function loadButtons(dir: string, appDir: string = dir): LoadedButtons {
       renameSync(tmp, file);
       return name;
     });
-    return { profiles, created, backup };
+    return { profiles, created, backup, unknownIcons: unknownIconIds(profiles) };
   } catch (err) {
     throw new Error(`${BUTTONS_FILE}: ${(err as Error).message}`);
   }
@@ -560,8 +582,18 @@ function obsHint(action: ObsAction): Pick<PublicButton, "obs" | "scene" | "input
   }
 }
 
+/** Botones y carpetas, a cualquier profundidad, cuyo "icon" no está en el set. */
+export function unknownIconIds(profiles: Profile[]): string[] {
+  const walk = (items: DeckItem[]): string[] =>
+    items.flatMap((item) => [
+      ...(item.icon !== undefined && !isKnownIcon(item.icon) ? [item.id] : []),
+      ...(isFolder(item) ? walk(item.buttons) : []),
+    ]);
+  return profiles.flatMap((profile) => walk(profile.buttons));
+}
+
 export function toPublic(item: DeckItem): PublicButton {
-  const header = { id: item.id, label: item.label, color: item.color };
+  const header = { id: item.id, label: item.label, color: item.color, icon: resolveIcon(item) };
   if (isFolder(item)) {
     if (item.source === "obs-scenes") return { ...header, type: "folder", source: "obs-scenes", buttons: [] };
     return { ...header, type: "folder", buttons: item.buttons.map(toPublic) };
@@ -618,7 +650,7 @@ export function toPublicProfile(profile: Profile): PublicProfile {
  * La lista `buttons` del welcome, para builds que no conocen los perfiles: los
  * del primer perfil, sin carpetas (no podrían abrirlas) y sin campos nuevos.
  */
-export function legacyButtons(profiles: Profile[]): PublicButton[] {
+export function legacyButtons(profiles: Profile[]): Pick<PublicButton, "id" | "label" | "color">[] {
   return (profiles[0]?.buttons ?? [])
     .filter((item) => !isFolder(item))
     .map((item) => ({ id: item.id, label: item.label, color: item.color }));

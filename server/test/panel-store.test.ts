@@ -64,7 +64,7 @@ describe("panel/store: leer", () => {
 
   it("serializeDeck es el inverso de parseDeck (también carpetas obs-scenes e íconos)", () => {
     const withIcon = doc();
-    (withIcon.profiles[0]!.buttons[0] as Record<string, unknown>).icon = "copiar";
+    (withIcon.profiles[0]!.buttons[0] as Record<string, unknown>).icon = "copy";
     for (const raw of [EXAMPLE, withIcon]) {
       const profiles = parseDeck(raw);
       expect(parseDeck(serializeDeck(profiles))).toEqual(profiles);
@@ -263,13 +263,13 @@ describe("panel/store: el validador rechaza configs inválidas sin tocar el arch
     expect(existsSync(join(t.dir, PANEL_BACKUP_FILE))).toBe(false);
   });
 
-  it("3 niveles de carpetas e icon válido sí pasan; el icon no viaja al iPad", async () => {
+  it("3 niveles de carpetas e icon del set sí pasan; el iPad recibe ese icon", async () => {
     const t = setup();
-    const ok = { version: 2, profiles: [{ id: "a", name: "A", buttons: [nest(3), { ...btn("x"), icon: "mic_1-b" }] }] };
+    const ok = { version: 2, profiles: [{ id: "a", name: "A", buttons: [nest(3), { ...btn("x"), icon: "gamepad-2" }] }] };
     const saved = await t.store.save(ok, t.store.read().rev, false);
     const item = saved.profiles[0]!.buttons[1]!;
-    expect(item.icon).toBe("mic_1-b");
-    expect(toPublic(item)).not.toHaveProperty("icon");
+    expect(item.icon).toBe("gamepad-2");
+    expect(toPublic(item).icon).toBe("gamepad-2");
   });
 });
 

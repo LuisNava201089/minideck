@@ -177,12 +177,12 @@ describe("botones de OBS (buttons.local.json)", () => {
       { id: "escenas", label: "Escenas", color: "#DC2626", type: "obs-scenes" },
     ]);
     expect(toPublicProfile(profiles[0]!).buttons).toEqual([
-      { id: "tx", label: "Tx", color: "#DC2626", obs: "stream" },
-      { id: "rec", label: "Rec", color: "#DC2626", obs: "record" },
-      { id: "pau", label: "Pausa", color: "#DC2626", obs: "pause" },
-      { id: "mic", label: "Mic", color: "#DC2626", obs: "mute", input: "@mic1" },
-      { id: "juego", label: "Juego", color: "#DC2626", obs: "scene", scene: "Juego" },
-      { id: "escenas", label: "Escenas", color: "#DC2626", type: "folder", source: "obs-scenes", buttons: [] },
+      { id: "tx", label: "Tx", color: "#DC2626", icon: "radio", obs: "stream" },
+      { id: "rec", label: "Rec", color: "#DC2626", icon: "circle-dot", obs: "record" },
+      { id: "pau", label: "Pausa", color: "#DC2626", icon: "pause", obs: "pause" },
+      { id: "mic", label: "Mic", color: "#DC2626", icon: "mic-off", obs: "mute", input: "@mic1" },
+      { id: "juego", label: "Juego", color: "#DC2626", icon: "clapperboard", obs: "scene", scene: "Juego" },
+      { id: "escenas", label: "Escenas", color: "#DC2626", icon: "clapperboard", type: "folder", source: "obs-scenes", buttons: [] },
     ]);
     expect(obsInputs(profiles[0]!.buttons)).toEqual(["@mic1"]);
     expect(usesObs(profiles[0]!.buttons)).toBe(true);

@@ -116,7 +116,7 @@ export class DeckStore {
       return { doc: serializeDeck(this.inUse()), rev, error: `${BUTTONS_FILE} no es JSON válido` };
     }
     try {
-      const profiles = parseDeck(raw);
+      const profiles = parseDeck(raw, "lenient");
       return { doc: serializeDeck(profiles), rev, profiles };
     } catch (err) {
       return { doc: serializeDeck(this.inUse()), rev, error: `${BUTTONS_FILE}: ${(err as Error).message}` };
@@ -141,7 +141,7 @@ export class DeckStore {
     }
     let profiles: Profile[];
     try {
-      profiles = parseDeck(raw);
+      profiles = parseDeck(raw, "strict");
     } catch (err) {
       throw new SaveError("invalid", (err as Error).message);
     }

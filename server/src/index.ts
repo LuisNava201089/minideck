@@ -26,6 +26,7 @@ import { createPanelServer, sendsKeys } from "./panel/http.ts";
 import type { PanelServer } from "./panel/http.ts";
 import { DeckStore } from "./panel/store.ts";
 import { safeMessage } from "./errors.ts";
+import { iconSet } from "./icons.ts";
 import { ScreenHub } from "./screen.ts";
 import { createDeckServer, deckStats, replaceDeckProfiles } from "./server.ts";
 import type { MicFeed, MultiLock } from "./server.ts";
@@ -187,6 +188,8 @@ export function start(options: StartOptions): Server {
   const exit = options.exit ?? ((code: number) => process.exit(code));
 
   const { config, created } = loadOrCreateConfig(options.dir, options.platform, print);
+  // Antes que los botones: un set de íconos roto o con algo que no es trazo simple no arranca.
+  iconSet();
   const loaded = loadButtons(options.dir, options.appDir ?? options.dir);
   const port = options.port ?? config.port;
 
@@ -205,6 +208,9 @@ export function start(options: StartOptions): Server {
   }
   if (loaded.backup) {
     print(`${BUTTONS_FILE} se migró a la versión 2. El original quedó en ${loaded.backup}.`);
+  }
+  for (const id of new Set(loaded.unknownIcons)) {
+    print(`Aviso: el botón "${id}" tiene un ícono que no está en el set; se usa el de por defecto. Corrígelo en el panel.`);
   }
 
   // Enter = nuevo código, solo con una consola de verdad: sin TTY se ignora.

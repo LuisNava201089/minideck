@@ -270,10 +270,10 @@ describe("acciones: runAction con teclado falso", () => {
 });
 
 describe("compatibilidad", () => {
-  it("el iPad nunca recibe el tipo: un botón text llega como id, etiqueta y color (también en la lista vieja)", () => {
+  it("el iPad nunca recibe el tipo: un botón text llega como id, etiqueta, color e ícono (en la lista vieja, sin ícono)", () => {
     const [profile] = parseDeck(deckWith(text("/equipo-experto ")));
     const item = profile!.buttons[0]!;
-    expect(toPublic(item)).toEqual({ id: "b", label: "B", color: "#000000" });
+    expect(toPublic(item)).toEqual({ id: "b", label: "B", color: "#000000", icon: "type" });
     expect(legacyButtons([profile!])).toEqual([{ id: "b", label: "B", color: "#000000" }]);
   });
 
@@ -443,7 +443,7 @@ describe("de punta a punta: iPad", () => {
     expect(ipad.welcome?.type).toBe("welcome");
     const profiles = ipad.welcome?.profiles as { buttons: { id: string; buttons?: Record<string, unknown>[] }[] }[];
     const skills = profiles[0]?.buttons.find((b) => b.id === "skills");
-    expect(skills?.buttons).toEqual(SKILL_IDS.map((id) => ({ id, label: id, color: "#1F2937" })));
+    expect(skills?.buttons).toEqual(SKILL_IDS.map((id) => ({ id, label: id, color: "#1F2937", icon: "type" })));
     for (const id of SKILL_IDS) {
       ipad.press(id);
       expect(await ipad.result()).toMatchObject({ id, ok: true });

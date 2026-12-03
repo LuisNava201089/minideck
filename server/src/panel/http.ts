@@ -13,6 +13,7 @@ import { ActionError, abortableSleep } from "../actions.ts";
 import { tokensEqual } from "../auth.ts";
 import { isFolder, parseDeck } from "../buttons.ts";
 import type { Action, DeckDocument } from "../buttons.ts";
+import { iconsForPanel } from "../icons.ts";
 import { SaveError } from "./store.ts";
 import type { DeckSnapshot } from "./store.ts";
 
@@ -218,7 +219,7 @@ function resultOf(seq: number, err: unknown): TestResult {
 function testableAction(raw: unknown): Action {
   let profiles;
   try {
-    profiles = parseDeck({ version: 2, profiles: [{ id: "prueba", name: "Prueba", buttons: [raw] }] });
+    profiles = parseDeck({ version: 2, profiles: [{ id: "prueba", name: "Prueba", buttons: [raw] }] }, "strict");
   } catch (err) {
     throw new HttpError(400, "invalid", (err as Error).message.replace(/^perfil #1, /, ""));
   }
@@ -320,6 +321,10 @@ export function createPanelServer(options: PanelOptions): PanelServer {
         });
         return;
       }
+      case "/api/icons":
+        // Figuras ya validadas: el panel arma el SVG con createElementNS, nunca con el texto del archivo.
+        json(res, 200, iconsForPanel());
+        return;
       case "/api/status":
         json(res, 200, { ...backend.status(), test: { pending: testing !== null, seq: testSeq, last: lastTest } });
         return;

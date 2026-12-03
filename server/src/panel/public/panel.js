@@ -17,8 +17,10 @@ import {
   defaultAction,
   describeError,
   formatKeys,
+  defaultIconName,
   hasShell,
   hotkeyProblem,
+  iconProblem,
   itemKind,
   parseKeys,
   sendsKeys,
@@ -48,6 +50,11 @@ const S = {
   online: true,
   /** El editor se rehace entero solo cuando cambia la selección o la estructura. */
   editorFor: null,
+  /** Set de íconos de /api/icons: { icons: nombre → figuras, defaults: tabla por defecto }. */
+  icons: null,
+  iconNames: new Set(),
+  /** Repinta el selector de ícono del editor abierto (null si no hay). */
+  refreshIconPicker: null,
 };
 
 // ---------------------------------------------------------------- utilidades
@@ -102,6 +109,38 @@ function icon(name) {
   path.setAttribute("d", ICONS[name] ?? "");
   svg.append(path);
   return svg;
+}
+
+/** Figuras y atributos que se dibujan (el servidor ya las validó; aquí se vuelve a filtrar). */
+const DECK_SHAPES = {
+  path: ["d"],
+  circle: ["cx", "cy", "r"],
+  ellipse: ["cx", "cy", "rx", "ry"],
+  line: ["x1", "y1", "x2", "y2"],
+  rect: ["x", "y", "width", "height", "rx", "ry"],
+  polyline: ["points"],
+};
+
+/** Un ícono del set, armado con createElementNS a partir de sus figuras. Nunca innerHTML. */
+function deckIcon(name) {
+  const svg = icon("");
+  svg.replaceChildren();
+  const shapes = S.icons && typeof name === "string" && Object.hasOwn(S.icons.icons, name) ? S.icons.icons[name] : [];
+  for (const shape of shapes) {
+    if (!Object.hasOwn(DECK_SHAPES, shape.tag)) continue;
+    const node = document.createElementNS("http://www.w3.org/2000/svg", shape.tag);
+    for (const attr of DECK_SHAPES[shape.tag]) {
+      if (Object.hasOwn(shape.attrs, attr)) node.setAttribute(attr, String(shape.attrs[attr]));
+    }
+    svg.append(node);
+  }
+  return svg;
+}
+
+/** El ícono que verá el iPad: el elegido si está en el set; si no, el por defecto. */
+function resolvedIconName(item) {
+  if (typeof item.icon === "string" && S.iconNames.has(item.icon)) return item.icon;
+  return S.icons ? defaultIconName(item, S.icons.defaults) : null;
 }
 
 const $ = (id) => document.getElementById(id);
@@ -283,12 +322,23 @@ function changed({ editor = false } = {}) {
   renderProfiles();
   renderGrid();
   if (editor) renderEditor(true);
-  else renderEditorHead();
+  else {
+    renderEditorHead();
+    // El "Por defecto" depende de la acción, que pudo cambiar sin rehacer el editor.
+    S.refreshIconPicker?.();
+  }
 }
 
 // ---------------------------------------------------------------- carga y guardado
 
 async function load() {
+  if (!S.icons) {
+    const icons = await api("api/icons");
+    if (icons.status === 200 && icons.data && typeof icons.data.icons === "object") {
+      S.icons = icons.data;
+      S.iconNames = new Set(Object.keys(icons.data.icons));
+    }
+  }
   const { status, data } = await api("api/deck");
   if (status !== 200) {
     banner("No se pudo leer la configuración. Recarga la página.", "error");
@@ -547,6 +597,7 @@ function renderGrid() {
 function cell(item) {
   const kind = itemKind(item);
   const danger = dangerReasons(item).length > 0;
+  const badIcon = S.icons ? iconProblem(item, S.iconNames) : null;
   const shellOff = !S.allowShell && hasShell(item);
   const color = /^#[0-9a-f]{6}$/i.test(item.color ?? "") ? item.color : "#475569";
   const sub =
@@ -599,6 +650,8 @@ function cell(item) {
     },
     kind !== "button" ? h("span", { class: "kind" }, icon(kind === "folder" ? "folder" : "scenes")) : null,
     danger ? h("span", { class: "danger-tag", title: dangerReasons(item).join(". ") }, icon("alert")) : null,
+    badIcon ? h("span", { class: "icon-tag", title: badIcon }, icon("alert")) : null,
+    resolvedIconName(item) ? h("span", { class: "deck-icon" }, deckIcon(resolvedIconName(item))) : null,
     h("span", { class: "label" }, item.label || "(sin nombre)"),
     sub ? h("span", { class: "sub" }, sub) : null,
   );
@@ -730,6 +783,7 @@ function renderEditor(force = false) {
   const key = item ? item.id : `perfil:${S.profileIndex}`;
   if (!force && S.editorFor === key) return;
   S.editorFor = key;
+  S.refreshIconPicker = null;
   stopRecording();
   root.replaceChildren();
   if (!S.doc) return;
@@ -814,22 +868,36 @@ function renderEditor(force = false) {
   }
   add(root, h("div", { class: "field" }, h("label", {}, "Color"), h("div", { class: "row" }, picker, h("div", { class: "grow" }, hexInput)), swatches));
 
-  // Ícono (reservado)
-  const iconInput = h("input", {
-    type: "text",
-    value: item.icon ?? "",
-    maxLength: 64,
-    placeholder: "(reservado: todavía no hay set de íconos)",
-    oninput: () => {
-      const value = iconInput.value.trim();
-      if (value === "") delete item.icon;
-      else item.icon = value;
-      iconInput.classList.toggle("bad", value !== "" && !/^[a-z0-9_-]{1,64}$/.test(value));
-      changed();
-    },
-  });
-  add(root, h("div", { class: "field" }, h("label", {}, "Ícono"), iconInput,
-    h("span", { class: "help" }, "Minúsculas, números, - y _. El iPad todavía no lo muestra.")));
+  // Ícono: "Por defecto" (según la acción) o uno del set.
+  const iconGrid = h("div", { class: "icon-grid", role: "listbox", "aria-label": "Ícono" });
+  const iconWarn = h("div", { class: "danger-box icon-warn" });
+  const paintIconPicker = () => {
+    const current = item.icon;
+    const fallback = S.icons ? defaultIconName(item, S.icons.defaults) : null;
+    const choice = (name, label, on) => h("button", {
+      type: "button",
+      class: `icon-choice${on ? " on" : ""}`,
+      title: label,
+      "aria-label": label,
+      "aria-selected": on ? "true" : "false",
+      onclick: () => {
+        if (name === null) delete item.icon;
+        else item.icon = name;
+        changed();
+      },
+    }, name === null ? h("span", { class: "icon-default" }, fallback ? deckIcon(fallback) : null, "Por defecto") : deckIcon(name));
+    iconGrid.replaceChildren(
+      choice(null, fallback ? `Por defecto (${fallback})` : "Por defecto", current === undefined),
+      ...[...S.iconNames].map((name) => choice(name, name, current === name)),
+    );
+    const problem = S.icons ? iconProblem(item, S.iconNames) : null;
+    iconWarn.hidden = problem === null;
+    iconWarn.replaceChildren(...(problem ? [icon("alert"), h("div", {}, problem)] : []));
+  };
+  S.refreshIconPicker = paintIconPicker;
+  paintIconPicker();
+  add(root, h("div", { class: "field" }, h("label", {}, "Ícono"), iconWarn, iconGrid,
+    h("span", { class: "help" }, S.icons ? "El iPad lo dibuja en una versión próxima." : "No se pudo cargar el set de íconos.")));
 
   // Tipo
   const kindSelect = h("select", { disabled: shellLocked, onchange: () => void setKind(item, kindSelect.value) },

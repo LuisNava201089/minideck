@@ -384,3 +384,25 @@ kbd {
 .pair-state.ok { color: var(--ok); }
 .pair-state.bad { color: #ff8a87; }
 .count-big { font: 700 72px/1 ui-monospace, Consolas, monospace; margin: 10px 0; color: #fff; text-align: center; }
+
+/* Ícono del set en la celda y aviso de ícono desconocido. */
+.cell .deck-icon { display: inline-grid; margin-bottom: 4px; }
+.cell .deck-icon svg { width: clamp(18px, 2.4vw, 30px); height: clamp(18px, 2.4vw, 30px); }
+.cell .icon-tag {
+  position: absolute; bottom: 5px; right: 6px;
+  display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%;
+  background: var(--danger); color: #fff;
+}
+.cell .icon-tag svg { width: 12px; height: 12px; }
+
+/* Selector de ícono del formulario. */
+.icon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(34px, 1fr)); gap: 6px; max-height: 220px; overflow-y: auto; }
+.icon-choice {
+  display: inline-grid; place-items: center; height: 34px; padding: 0;
+  border-radius: 8px; border: 2px solid transparent; background: var(--box-2); color: var(--text); cursor: pointer;
+}
+.icon-choice svg { width: 18px; height: 18px; }
+.icon-choice.on { border-color: var(--accent); }
+.icon-choice:first-child { grid-column: span 3; }
+.icon-default { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.icon-warn[hidden] { display: none; }

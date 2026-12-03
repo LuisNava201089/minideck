@@ -5,7 +5,7 @@
       "id": "general",
       "name": "General",
       "buttons": [
-        { "id": "copiar", "label": "Copiar", "color": "#3B82F6", "action": { "type": "hotkey", "keys": ["ctrl", "c"] } },
+        { "id": "copiar", "label": "Copiar", "color": "#3B82F6", "icon": "copy", "action": { "type": "hotkey", "keys": ["ctrl", "c"] } },
         { "id": "subir-volumen", "label": "Vol +", "color": "#10B981", "action": { "type": "media", "key": "volup" } },
         { "id": "bajar-volumen", "label": "Vol -", "color": "#10B981", "action": { "type": "media", "key": "voldown" } },
         { "id": "pausa", "label": "Play / Pausa", "color": "#F59E0B", "action": { "type": "media", "key": "playpause" } },
@@ -16,13 +16,14 @@
       "id": "trabajo",
       "name": "Trabajo",
       "buttons": [
-        { "id": "notas", "label": "Bloc de notas", "color": "#8B5CF6", "action": { "type": "open", "target": "notepad" } },
+        { "id": "notas", "label": "Bloc de notas", "color": "#8B5CF6", "icon": "pencil", "action": { "type": "open", "target": "notepad" } },
         { "id": "web-ejemplo", "label": "Abrir web", "color": "#EF4444", "action": { "type": "url", "url": "https://example.com/" } },
-        { "id": "consola-admin", "label": "Consola (admin)", "color": "#B91C1C", "action": { "type": "open", "target": "powershell", "admin": true } },
+        { "id": "consola-admin", "label": "Consola (admin)", "color": "#B91C1C", "icon": "shield", "action": { "type": "open", "target": "powershell", "admin": true } },
         {
           "id": "rutina",
           "label": "Rutina",
           "color": "#0EA5E9",
+          "icon": "zap",
           "action": {
             "type": "multi",
             "steps": [
@@ -42,6 +43,7 @@
           "id": "juegos",
           "label": "Juegos",
           "color": "#7C3AED",
+          "icon": "gamepad-2",
           "type": "folder",
           "buttons": [
             { "id": "steam-juegos", "label": "Biblioteca Steam", "color": "#1F2937", "action": { "type": "url", "url": "steam://open/games" } }
@@ -68,6 +70,7 @@
           "id": "skills",
           "label": "Skills",
           "color": "#0EA5E9",
+          "icon": "zap",
           "type": "folder",
           "buttons": [
             { "id": "skill-equipo", "label": "Equipo", "color": "#1F2937", "action": { "type": "text", "text": "/equipo-experto " } },

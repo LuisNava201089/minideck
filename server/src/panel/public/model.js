@@ -182,6 +182,31 @@ export function itemKind(item) {
   return "button";
 }
 
+/**
+ * Ícono por defecto de un ítem según su acción. `defaults` es la tabla que
+ * manda el servidor en /api/icons (la única; aquí no se repite). null si la
+ * acción todavía no tiene tipo.
+ */
+export function defaultIconName(item, defaults) {
+  const kind = itemKind(item);
+  if (kind === "folder") return defaults.folder;
+  if (kind === "scenes") return defaults["obs-scenes"];
+  const action = item.action ?? {};
+  const pick = (table, key) => (table && typeof key === "string" && Object.hasOwn(table, key) ? table[key] : null);
+  if (action.type === "media") return pick(defaults.media, action.key);
+  if (action.type === "obs") return pick(defaults.obs, action.op);
+  if (action.type === "mic") return pick(defaults.mic, action.op);
+  const name = pick(defaults, action.type);
+  return typeof name === "string" ? name : null;
+}
+
+/** Por qué el "icon" de un ítem no se puede guardar (null si está bien o no tiene). */
+export function iconProblem(item, names) {
+  if (item.icon === undefined) return null;
+  if (typeof item.icon === "string" && names.has(item.icon)) return null;
+  return 'Ícono desconocido: el iPad muestra el de por defecto y no se puede guardar hasta que elijas otro o "Por defecto"';
+}
+
 /** Acciones sueltas de un ítem (una multi aporta sus pasos; carpetas, lo de dentro). */
 function actionsOf(item) {
   if (itemKind(item) !== "button") return (item.buttons ?? []).flatMap(actionsOf);
