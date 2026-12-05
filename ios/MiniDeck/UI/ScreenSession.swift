@@ -19,23 +19,34 @@ protocol ScreenSessionObserver: AnyObject {
     func screenSessionWantsControls(_ session: ScreenSession)
 }
 
-/// Avisa cada cambio de modo (el punto verde de la barra). Referencia débil,
-/// hilo principal. ESQUELETO: se completa en el commit siguiente.
+/// Avisa cada cambio de modo (el punto verde de la barra), aparte de la vista
+/// de Pantalla. Referencia débil; llega en el hilo principal, donde vive la
+/// sesión. Solo observa: no puede cambiar nada de la sesión.
 protocol ScreenSessionModeObserver: AnyObject {
     func screenSession(_ session: ScreenSession, didChangeMode mode: ScreenSession.Mode)
 }
 
-/// Contadores para el Diagnóstico: solo suman. ESQUELETO.
+/// Contadores para el Diagnóstico. Solo suman; ninguna decisión los lee.
 struct ScreenSessionStats: Equatable {
+    /// Cuadros listos (JPEG o vídeo) que llegaron en `running`.
     var framesDecoded = 0
+    /// De esos, los que se entregaron a una vista enganchada.
     var framesShown = 0
+    /// Y los que llegaron sin vista (Pantalla fuera de vista): solo se guardan.
     var framesOffscreen = 0
+    /// Fallos del decodificador de vídeo en `running`.
     var decoderFailures = 0
+    /// Keyframes pedidos por un fallo.
     var resyncs = 0
+    /// Escalones bajados por fallos repetidos.
     var ladderDrops = 0
+    /// Veces que la app pasó a segundo plano.
     var backgroundCycles = 0
+    /// Reanudaciones hechas (suspended → running).
     var resumes = 0
+    /// Reanudaciones canceladas (suspended → stopped: Detener, plazo, equipo, token).
     var resumesCancelled = 0
+    /// Avisos de memoria.
     var memoryWarnings = 0
 }
 
@@ -80,10 +91,15 @@ final class ScreenSession: DeckScreenDelegate {
     private let decoder: ScreenDecoder
     private let pipeline: ScreenVideoPipeline
     private weak var observer: ScreenSessionObserver?
+    /// Aviso aparte de cambio de modo (barra inferior). Débil.
     weak var modeObserver: ScreenSessionModeObserver?
+    /// Contadores para el Diagnóstico (solo suman).
     private(set) var stats = ScreenSessionStats()
 
-    private(set) var mode: Mode = .stopped
+    private(set) var mode: Mode = .stopped {
+        // Solo observa: cuenta y avisa. No toca estado, transiciones ni timers.
+        didSet { modeDidChange(from: oldValue) }
+    }
     private(set) var monitors: [ScreenMonitor] = []
     /// Posición elegida en la lista de monitores; -1 sin lista.
     private(set) var selectedPosition = -1
@@ -238,6 +254,7 @@ final class ScreenSession: DeckScreenDelegate {
     func enterBackground() {
         guard foreground else { return }
         foreground = false
+        stats.backgroundCycles += 1
         resumeArmed = false
         cancelResumeTimer()
         // El socket se cierra: nada de lo que se mande desde ahora llega.
@@ -279,6 +296,7 @@ final class ScreenSession: DeckScreenDelegate {
 
     /// Aviso de memoria: se suelta el cuadro guardado; el vídeo sigue.
     func didReceiveMemoryWarning() {
+        stats.memoryWarnings += 1
         lastFrame = nil
     }
 
@@ -347,6 +365,12 @@ final class ScreenSession: DeckScreenDelegate {
     private func received(_ frame: ScreenFrame) {
         // Un cuadro que terminó de decodificarse después de pausar, detener o suspender.
         guard mode == .running else { return }
+        stats.framesDecoded += 1
+        if observer == nil {
+            stats.framesOffscreen += 1
+        } else {
+            stats.framesShown += 1
+        }
         switch frame {
         case .jpeg(let image):
             shownCodec = .jpeg
@@ -384,10 +408,13 @@ final class ScreenSession: DeckScreenDelegate {
     /// Corre igual sin vista enganchada; el aviso queda guardado.
     private func videoFailed(_ failure: ScreenVideoFailure) {
         guard mode == .running else { return }
+        stats.decoderFailures += 1
         switch ladder.failed() {
         case .resync:
+            stats.resyncs += 1
             connection.resyncScreen()
         case .restart(let step):
+            stats.ladderDrops += 1
             pipeline.reset()
             latencyMs = nil
             switch step {
@@ -525,5 +552,21 @@ final class ScreenSession: DeckScreenDelegate {
             mode = .stopped
             halt(message: ScreenSession.idleText)
         }
+    }
+
+    // MARK: - Aviso de modo y contadores (sesión 3: solo observan)
+
+    /// Desde el didSet de `mode`. Cuenta las reanudaciones y avisa al observador
+    /// de modo; no cambia nada de la sesión.
+    private func modeDidChange(from old: Mode) {
+        guard mode != old else { return }
+        if old == .suspended {
+            if mode == .running {
+                stats.resumes += 1
+            } else if mode == .stopped {
+                stats.resumesCancelled += 1
+            }
+        }
+        modeObserver?.screenSession(self, didChangeMode: mode)
     }
 }

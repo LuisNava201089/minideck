@@ -39,10 +39,24 @@ jobs:
       - name: Comprobar Icons.generated.swift
         run: node scripts/gen-icons.mjs --check
 
-  # El IPA solo se arma y publica si pasan las pruebas y los íconos están al día.
+  # Nada de APIs iOS 13+, SwiftUI, Combine, async/await ni las demás prohibidas (CLAUDE.md).
+  apis:
+    name: APIs de iOS 12
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Buscar usos prohibidos
+        run: bash scripts/check-ios-apis.sh
+
+  # El IPA solo se arma y publica si pasan las pruebas, los íconos están al día
+  # y no hay APIs prohibidas.
   build:
     name: Build IPA sin firmar
-    needs: [test, icons]
+    needs: [test, icons, apis]
     runs-on: macos-15
     timeout-minutes: 30
 

@@ -10,7 +10,7 @@ import UIKit
 /// abajo hay una barra con el selector de monitor, los botones y una línea
 /// chica de diagnóstico.
 ///
-/// Pantalla completa (entra sola al Iniciar): se ocultan la barra de pestañas,
+/// Pantalla completa (entra sola al Iniciar): se ocultan la barra inferior,
 /// la de estado y los controles; la imagen llega a los cuatro bordes. Un toque
 /// con tres dedos muestra u oculta los controles, que se esconden solos a los
 /// pocos segundos. Los toques de uno y dos dedos no se usan: quedan para el
@@ -51,8 +51,18 @@ final class ScreenViewController: UIViewController, ScreenSessionObserver {
     let stopButton = UIButton(type: .system)
     let diagnosticsLabel = UILabel()
     private(set) var threeFingerTap: UITapGestureRecognizer?
-    /// Enganchada a la sesión (su página está a la vista). ESQUELETO.
-    var isAttached: Bool { return false }
+    /// Enganchada a la sesión: su página está (al menos en parte) a la vista.
+    private(set) var isAttached = false
+
+    /// El contenedor que tiene la barra inferior (el primero hacia arriba).
+    private var bottomBarHost: BottomBarHosting? {
+        var current = parent
+        while let candidate = current {
+            if let host = candidate as? BottomBarHosting { return host }
+            current = candidate.parent
+        }
+        return nil
+    }
 
     init(session: ScreenSession,
          diagnostics: @escaping () -> String,
@@ -61,7 +71,7 @@ final class ScreenViewController: UIViewController, ScreenSessionObserver {
         self.diagnostics = diagnostics
         self.clock = clock
         super.init(nibName: nil, bundle: nil)
-        // La vista llega hasta abajo también con la barra de pestañas opaca:
+        // La vista llega hasta abajo también con la barra inferior:
         // así, al ocultarla, la imagen puede ocupar ese lugar.
         extendedLayoutIncludesOpaqueBars = true
     }
@@ -99,8 +109,9 @@ final class ScreenViewController: UIViewController, ScreenSessionObserver {
         super.viewWillAppear(animated)
         refreshDiagnostics()
         refreshFps()
-        tabBarController?.tabBar.isHidden = isFullScreen
+        bottomBarHost?.setBottomBarHidden(isFullScreen)
         session.attach(self)
+        isAttached = true
         if isFullScreen, controlsVisible {
             revealControls(autoHide: mode == .running)
         }
@@ -110,14 +121,15 @@ final class ScreenViewController: UIViewController, ScreenSessionObserver {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         session.detach(self)
+        isAttached = false
         diagnosticsTimer?.cancel()
         diagnosticsTimer = nil
         fpsTimer?.cancel()
         fpsTimer = nil
         hideControlsTimer?.cancel()
         hideControlsTimer = nil
-        // La barra de pestañas vuelve en las otras vistas; al volver se oculta otra vez.
-        tabBarController?.tabBar.isHidden = false
+        // La barra inferior vuelve en las otras vistas; al volver se oculta otra vez.
+        bottomBarHost?.setBottomBarHidden(false)
     }
 
     // MARK: - Layout
@@ -237,7 +249,7 @@ final class ScreenViewController: UIViewController, ScreenSessionObserver {
         ])
 
         // Vista normal: la imagen termina donde empiezan los controles, y estos
-        // quedan sobre la barra de pestañas.
+        // quedan sobre la barra inferior.
         windowedConstraints = [
             imageView.topAnchor.constraint(equalTo: guide.topAnchor),
             imageView.bottomAnchor.constraint(equalTo: controlsView.topAnchor),
@@ -329,7 +341,7 @@ final class ScreenViewController: UIViewController, ScreenSessionObserver {
         NSLayoutConstraint.deactivate(on ? windowedConstraints : fullScreenConstraints)
         NSLayoutConstraint.activate(on ? fullScreenConstraints : windowedConstraints)
         controlsView.backgroundColor = on ? UIColor(white: 0, alpha: 0.78) : Theme.background
-        tabBarController?.tabBar.isHidden = on
+        bottomBarHost?.setBottomBarHidden(on)
         setNeedsStatusBarAppearanceUpdate()
         if on {
             revealControls(autoHide: mode == .running)

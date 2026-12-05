@@ -87,16 +87,25 @@ final class DeckConnection {
         /// Espera mínima entre cerrar una conexión propia y abrir otra: el servidor
         /// puede rechazar la reconexión hecha en el mismo instante.
         var reopenDelay: TimeInterval = 0.05
+        /// Tras un intento que falló, el siguiente automático (o al volver al
+        /// frente) nunca abre antes de esto: como mucho un intento por segundo.
+        var minAttemptInterval: TimeInterval = 1
     }
+
+    /// Jitter del backoff: el factor queda entre estos dos.
+    static let jitterRange: ClosedRange<Double> = 0.8...1.2
 
     static func backoffDelay(attempt: Int, maxDelay: Int = 30) -> Int {
         let exponent = min(Swift.max(attempt, 0), 5)
         return min(maxDelay, 1 << exponent)
     }
 
-    /// ESQUELETO: espera con jitter (se completa en el commit siguiente).
+    /// Espera antes del reintento automático: 1, 2, 4, 8, 16, 30 s por el factor
+    /// de jitter (acotado a 0,8–1,2) y siempre entre 1 s y `maxDelay`.
     static func retryDelay(attempt: Int, factor: Double, maxDelay: Int = 30) -> TimeInterval {
-        return TimeInterval(backoffDelay(attempt: attempt, maxDelay: maxDelay)) * factor
+        let clampedFactor = min(max(factor, jitterRange.lowerBound), jitterRange.upperBound)
+        let raw = TimeInterval(backoffDelay(attempt: attempt, maxDelay: maxDelay)) * clampedFactor
+        return min(max(raw, 1), TimeInterval(maxDelay))
     }
 
     /// Motivo visible cuando el servidor rechaza el saludo con un error que no es auth_failed.
@@ -116,6 +125,8 @@ final class DeckConnection {
     private let tokenProvider: (UUID) -> String?
     private let makeTransport: (String, UInt16, DispatchQueue) -> Transport
     private let deliver: (@escaping () -> Void) -> Void
+    /// Factor de jitter de cada reintento automático.
+    private let jitter: () -> Double
 
     // Estado: solo se toca en `queue`.
     private(set) var state: ConnectionState = .idle
@@ -139,9 +150,16 @@ final class DeckConnection {
     private var pendingHello: Data?
     /// Cuándo se cerró el último transporte (según `clock`).
     private var closedAt: TimeInterval?
+    /// Cuándo se abrió el transporte actual (según `clock`).
+    private var openedAt: TimeInterval?
+    /// Cuándo se abrió el último intento que falló sin llegar al welcome.
+    /// Se borra al conectar.
+    private var lastFailedOpenAt: TimeInterval?
 
-    private var openTimer: Cancellable?
-    private var retryTimer: Cancellable?
+    /// El ÚNICO temporizador de reconexión: la espera antes de abrir (cierre
+    /// reciente o mínimo de 1 s) y el reintento del backoff. Programar uno
+    /// nuevo siempre cancela el anterior.
+    private var reconnectTimer: Cancellable?
     private var handshakeTimer: Cancellable?
     private var pingTimer: Cancellable?
     private var pongTimer: Cancellable?
@@ -171,6 +189,7 @@ final class DeckConnection {
         self.tokenProvider = tokenProvider
         self.makeTransport = makeTransport ?? { host, port, q in NWTransport(host: host, port: port, queue: q) }
         self.deliver = deliver ?? { DispatchQueue.main.async(execute: $0) }
+        self.jitter = jitter ?? { Double.random(in: DeckConnection.jitterRange) }
     }
 
     /// La conexión de la app: cola propia, versión del bundle y tokens del Keychain.
@@ -281,14 +300,15 @@ final class DeckConnection {
             setState(.paused)
             return
         }
-        startAttempt()
+        // Cambio de equipo, IP o puerto: decisión del usuario, sin el mínimo de 1 s.
+        startAttempt(respectFloor: false)
     }
 
     private func doConnect() {
         guard target != nil, isForeground, !isActive else { return }
         if state == .authRejected { return } // solo con retryManually o editando el equipo
         attempt = 0
-        startAttempt()
+        startAttempt(respectFloor: true)
     }
 
     private func doRetryManually() {
@@ -302,7 +322,9 @@ final class DeckConnection {
             return
         }
         attempt = 0
-        startAttempt()
+        // Un toque del usuario: no espera el mínimo de 1 s (la UI ya no lo
+        // ofrece con un token rechazado, que es lo que suma fallos).
+        startAttempt(respectFloor: false)
     }
 
     private func doEnterBackground() {
@@ -323,11 +345,15 @@ final class DeckConnection {
         if target == nil {
             setState(.idle)
         } else {
-            startAttempt()
+            // Con un backoff que estaba pendiente: el reintento viejo murió en
+            // el teardown del segundo plano; este espera 1 s desde el que falló.
+            startAttempt(respectFloor: true)
         }
     }
 
-    private func startAttempt() {
+    /// `respectFloor`: no abrir antes de `minAttemptInterval` desde el último
+    /// intento que falló (reintentos automáticos y vuelta al frente).
+    private func startAttempt(respectFloor: Bool) {
         teardown()
         guard let target = target else {
             setState(.idle)
@@ -344,19 +370,24 @@ final class DeckConnection {
 
         let gen = generation
         setState(.connecting)
-        let wait = closedAt.map { $0 + timing.reopenDelay - clock.now } ?? 0
+        var wait = closedAt.map { $0 + timing.reopenDelay - clock.now } ?? 0
+        if respectFloor, let failedAt = lastFailedOpenAt {
+            wait = max(wait, failedAt + timing.minAttemptInterval - clock.now)
+        }
         guard wait > 0 else {
             openTransport(target, hello: hello, gen: gen)
             return
         }
-        openTimer = clock.schedule(after: wait) { [weak self] in
+        // teardown() ya canceló cualquier otro: este es el único vivo.
+        reconnectTimer = clock.schedule(after: wait) { [weak self] in
             guard let self = self, self.generation == gen else { return }
-            self.openTimer = nil
+            self.reconnectTimer = nil
             self.openTransport(target, hello: hello, gen: gen)
         }
     }
 
     private func openTransport(_ target: ConnectionTarget, hello: Data, gen: Int) {
+        openedAt = clock.now
         pendingHello = hello
         parser = FrameParser(acceptsImages: true)
         let newTransport = makeTransport(target.host, target.port, queue)
@@ -387,8 +418,7 @@ final class DeckConnection {
     }
 
     private func cancelTimers() {
-        openTimer?.cancel(); openTimer = nil
-        retryTimer?.cancel(); retryTimer = nil
+        reconnectTimer?.cancel(); reconnectTimer = nil
         handshakeTimer?.cancel(); handshakeTimer = nil
         pingTimer?.cancel(); pingTimer = nil
         pongTimer?.cancel(); pongTimer = nil
@@ -442,6 +472,7 @@ final class DeckConnection {
             guard state == .handshaking else { return }
             handshakeTimer?.cancel(); handshakeTimer = nil
             manualOnce = false
+            lastFailedOpenAt = nil
             setState(.connected(host: host))
             deliverProfiles(profiles)
             schedulePing(gen: gen)
@@ -489,8 +520,10 @@ final class DeckConnection {
             case "idle_timeout":
                 fail(gen: gen, reason: "El servidor cerró por inactividad")
             default:
+                // bad_frame, hello_timeout u otro: el servidor los cuenta como
+                // fallo de login (bloquea la IP a los 5). No se reintenta solo.
                 if state == .handshaking {
-                    fail(gen: gen, reason: "Error del servidor al autenticar")
+                    rejectHandshake(code: code)
                 }
             }
         case .unknown, .paired:
@@ -499,14 +532,34 @@ final class DeckConnection {
     }
 
     private func rejectAuth() {
+        noteFailedAttempt()
         teardown()
         attempt = 0
         manualOnce = false
         setState(.authRejected)
     }
 
+    /// El servidor rechazó el saludo con un error que no es auth_failed.
+    private func rejectHandshake(code: String) {
+        noteFailedAttempt()
+        teardown()
+        attempt = 0
+        manualOnce = false
+        setState(.disconnected(reason: DeckConnection.handshakeRejectedText(code)))
+    }
+
+    /// El intento actual terminó sin llegar al welcome: el próximo automático
+    /// espera `minAttemptInterval` desde que se abrió este.
+    private func noteFailedAttempt() {
+        if case .connected = state { return }
+        if let opened = openedAt {
+            lastFailedOpenAt = opened
+        }
+    }
+
     private func fail(gen: Int, reason: String) {
         guard gen == generation else { return }
+        noteFailedAttempt()
         teardown()
         guard isForeground else {
             setState(.paused)
@@ -517,13 +570,15 @@ final class DeckConnection {
             setState(.disconnected(reason: reason))
             return
         }
-        let delay = DeckConnection.backoffDelay(attempt: attempt, maxDelay: timing.maxBackoff)
+        let delay = DeckConnection.retryDelay(attempt: attempt, factor: jitter(), maxDelay: timing.maxBackoff)
         attempt += 1
         let retryGen = generation
-        setState(.waitingRetry(seconds: delay, reason: reason))
-        retryTimer = clock.schedule(after: TimeInterval(delay)) { [weak self] in
+        setState(.waitingRetry(seconds: Int(delay.rounded()), reason: reason))
+        // teardown() ya canceló cualquier otro: este es el único vivo.
+        reconnectTimer = clock.schedule(after: delay) { [weak self] in
             guard let self = self, self.generation == retryGen else { return }
-            self.startAttempt()
+            self.reconnectTimer = nil
+            self.startAttempt(respectFloor: true)
         }
     }
 

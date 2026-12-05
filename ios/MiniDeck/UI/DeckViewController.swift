@@ -23,12 +23,17 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
     private let statusDot = UIView()
     let statusLabel = UILabel()
     let retryButton = UIButton(type: .system)
-    /// Token rechazado: lleva a emparejar de nuevo. ESQUELETO.
+    /// Token rechazado: lleva a emparejar de nuevo (no se ofrece reintentar).
     let pairButton = UIButton(type: .system)
     /// Quién abre el emparejamiento; sin él, la Botonera presenta Equipos.
     var onPairRequest: (() -> Void)?
     /// El engranaje: lo asigna el contenedor.
     var onOpenSettings: (() -> Void)?
+    let settingsButton = IconButton(icon: "settings", color: Theme.accent)
+    /// Contadores del Diagnóstico (toques y conexión).
+    private let stats: AppStats
+    /// Un botón quedó presionado y todavía no se soltó ni se canceló.
+    private var touchPending = false
     private let dimButton = UIButton(type: .system)
     private let messageLabel = UILabel()
     private let emptyLabel = UILabel()
@@ -41,12 +46,13 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
     let folderLabel = UILabel()
     let folderBar = UIStackView()
 
-    /// `connection`: la que comparte con la pestaña Pantalla. Sin ella crea una propia.
+    /// `connection`: la que comparte con la vista Pantalla. Sin ella crea una propia.
     init(store: DeviceStore, tokens: TokenStore, brightness: BrightnessController = BrightnessController(screen: UIScreen.main),
-         connection: DeckConnection? = nil) {
+         connection: DeckConnection? = nil, stats: AppStats = AppStats()) {
         self.store = store
         self.tokens = tokens
         self.brightness = brightness
+        self.stats = stats
         self.connection = connection ?? DeckConnection.forApp(tokens: tokens)
         super.init(nibName: nil, bundle: nil)
         self.connection.delegate = self
@@ -113,13 +119,24 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         retryButton.isHidden = true
         retryButton.setContentHuggingPriority(.required, for: .horizontal)
 
+        pairButton.setTitle("Emparejar", for: .normal)
+        pairButton.setTitleColor(Theme.accent, for: .normal)
+        pairButton.titleLabel?.font = UIFont.systemFont(ofSize: 18, weight: .semibold)
+        pairButton.addTarget(self, action: #selector(pairAgain), for: .touchUpInside)
+        pairButton.isHidden = true
+        pairButton.setContentHuggingPriority(.required, for: .horizontal)
+
         dimButton.setTitleColor(Theme.accent, for: .normal)
         dimButton.titleLabel?.font = UIFont.systemFont(ofSize: 18, weight: .medium)
         dimButton.addTarget(self, action: #selector(cycleBrightness), for: .touchUpInside)
         dimButton.setContentHuggingPriority(.required, for: .horizontal)
         updateDimButton()
 
-        let topBar = UIStackView(arrangedSubviews: [deviceButton, statusDot, statusLabel, retryButton, dimButton])
+        settingsButton.accessibilityLabel = "Ajustes"
+        settingsButton.addTarget(self, action: #selector(openSettings), for: .touchUpInside)
+
+        let topBar = UIStackView(arrangedSubviews: [deviceButton, statusDot, statusLabel, retryButton, pairButton,
+                                                    dimButton, settingsButton])
         topBar.translatesAutoresizingMaskIntoConstraints = false
         topBar.axis = .horizontal
         topBar.alignment = .center
@@ -169,6 +186,9 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         collectionView.delegate = self
         collectionView.register(ButtonCell.self, forCellWithReuseIdentifier: ButtonCell.reuseID)
         collectionView.alwaysBounceVertical = true
+        // El presionado se ve al instante; el paginado solo gana si el dedo se
+        // mueve en horizontal más allá del umbral del sistema.
+        collectionView.delaysContentTouches = false
         view.addSubview(collectionView)
 
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -229,6 +249,12 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
     }
 
     @objc private func showDevices() {
+        presentDevices(pairing: nil)
+    }
+
+    /// Equipos en una hoja. Con `pairing`, abre enseguida el formulario de código
+    /// con los datos de ese equipo (token rechazado).
+    private func presentDevices(pairing device: Device?) {
         let list = DevicesViewController(store: store, tokens: tokens)
         list.onChange = { [weak self] affectsSelected in
             if affectsSelected {
@@ -239,7 +265,9 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         nav.modalPresentationStyle = .formSheet
         nav.navigationBar.barStyle = .black
         nav.navigationBar.tintColor = Theme.accent
-        present(nav, animated: true, completion: nil)
+        present(nav, animated: true) { [weak list] in
+            if let device = device { list?.pairAgain(device) }
+        }
     }
 
     @objc private func retry() {
@@ -247,12 +275,26 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         connection.retryManually()
     }
 
+    /// Token rechazado: a emparejar de nuevo. Nunca reintenta con el token viejo.
+    @objc private func pairAgain() {
+        if let handler = onPairRequest {
+            handler()
+            return
+        }
+        presentDevices(pairing: store.selectedDevice)
+    }
+
+    @objc private func openSettings() {
+        onOpenSettings?()
+    }
+
     @objc private func cycleBrightness() {
         brightness.cycle()
         updateDimButton()
     }
 
-    private func updateDimButton() {
+    /// También la llama el contenedor después de restaurar el brillo.
+    func updateDimButton() {
         dimButton.setTitle(brightness.level.title, for: .normal)
     }
 
@@ -334,6 +376,7 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         let text: String
         let color: UIColor
         var showRetry = false
+        var showPair = false
         switch state {
         case .idle:
             text = "Sin equipo"
@@ -361,18 +404,22 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
             text = "En pausa"
             color = Theme.secondaryText
         case .authRejected:
-            text = "Token rechazado. Edita el equipo o reintenta."
+            // Sin Reintentar: cada intento con el token rechazado suma un fallo
+            // en el servidor, y a los 5 bloquea la IP del iPad.
+            text = "Emparejamiento rechazado: vuelve a emparejar"
             color = Theme.error
-            showRetry = true
+            showPair = true
         }
         statusLabel.text = text
         statusDot.backgroundColor = color
         retryButton.isHidden = !showRetry
+        pairButton.isHidden = !showPair
     }
 
     // MARK: - DeckConnectionDelegate (hilo principal)
 
     func connection(_ connection: DeckConnection, didChange state: ConnectionState) {
+        stats.record(state)
         render(state)
         if case .connected = state {
             serverConnected = true
@@ -447,6 +494,8 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         collectionView.deselectItem(at: indexPath, animated: false)
         guard indexPath.item < buttons.count else { return }
+        touchPending = false
+        stats.tapDelivered()
         let button = buttons[indexPath.item]
         if button.opensGroup {
             if navigator.enter(folder: button.id) { showNewGroup() }
@@ -464,8 +513,25 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         connection.press(id: button.id)
     }
 
-    /// ESQUELETO: cuenta toques para el Diagnóstico.
-    func collectionView(_ collectionView: UICollectionView, didHighlightItemAt indexPath: IndexPath) {}
+    // MARK: - Toques y paginado (Diagnóstico)
+
+    /// Un botón quedó presionado: si el paginado arranca antes de soltarlo, el
+    /// toque se cancela y se cuenta.
+    func collectionView(_ collectionView: UICollectionView, didHighlightItemAt indexPath: IndexPath) {
+        touchPending = true
+    }
+
+    /// La grilla empezó a moverse en vertical: ese toque ya no es de un botón.
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        if scrollView === collectionView { touchPending = false }
+    }
+
+    /// Lo llama el contenedor cuando empieza a deslizar entre vistas.
+    func pagingDidBegin() {
+        guard touchPending else { return }
+        touchPending = false
+        stats.tapCancelled()
+    }
 
     private let spacing: CGFloat = 14
 

@@ -31,9 +31,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
         let window = UIWindow(frame: UIScreen.main.bounds)
         window.backgroundColor = Theme.background
-        window.rootViewController = MainTabBarController(store: store, tokens: tokens,
-                                                         idleTimer: idleTimer, launchedAt: launchedAt,
-                                                         connection: connection, screenSession: session)
+        window.rootViewController = RootContainerViewController(store: store, tokens: tokens,
+                                                                idleTimer: idleTimer, launchedAt: launchedAt,
+                                                                connection: connection, screenSession: session)
         window.makeKeyAndVisible()
         self.window = window
         idleTimer.activate()

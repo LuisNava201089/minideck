@@ -58,12 +58,18 @@ final class DevicesViewController: UITableViewController {
         presentPairForm(draft: nil, error: nil)
     }
 
-    /// Se puede mandar un código (no hay otro envío en curso). ESQUELETO.
-    var canSubmitPairing: Bool { return true }
+    /// Se puede mandar un código: no hay otro envío en curso.
+    var canSubmitPairing: Bool { return !pairing.isPairing }
 
     /// Manda el código, como el botón Emparejar del formulario.
     func submitPairing(name: String, host: String, port: String, code: String) {
         startPairing(PairDraft(name: name, host: host, port: port, code: code))
+    }
+
+    /// Token rechazado: el formulario de código con los datos del equipo.
+    func pairAgain(_ device: Device) {
+        presentPairForm(draft: PairDraft(name: device.name, host: device.host, port: String(device.port), code: ""),
+                        error: "Emparejamiento rechazado. Corre npm run pair en el PC y escribe el código nuevo.")
     }
 
     private func updateFooter() {
@@ -263,10 +269,14 @@ final class DevicesViewController: UITableViewController {
         })
         alert.addAction(UIAlertAction(title: "Cancelar", style: .cancel, handler: nil))
         alert.preferredAction = pair
+        // Con un envío en curso no se manda otro código (cada código malo suma un fallo).
+        pair.isEnabled = canSubmitPairing
         present(alert, animated: true, completion: nil)
     }
 
     private func startPairing(_ draft: PairDraft) {
+        // Un solo envío a la vez; nunca se reintenta solo.
+        guard canSubmitPairing else { return }
         let result = DeviceValidator.validatePairing(name: draft.name, host: draft.host,
                                                      port: draft.port, code: draft.code)
         let valid: DeviceValidator.Valid

@@ -46,14 +46,16 @@ final class DevicePairing {
         self.makeClient = makeClient
     }
 
-    /// Hay un envío en curso. ESQUELETO.
-    var isPairing: Bool { return false }
+    /// Hay un envío en curso.
+    var isPairing: Bool { return client != nil }
 
-    /// `valid` viene de `DeviceValidator.validatePairing`.
+    /// `valid` viene de `DeviceValidator.validatePairing`. Un código malo suma
+    /// un fallo en el servidor (5 bloquean la IP 60 s): con un envío en curso
+    /// se ignora el nuevo (false) y nunca se reintenta solo.
     @discardableResult
     func pair(_ valid: DeviceValidator.Valid, code: String,
               completion: @escaping (Result<Device, Failure>) -> Void) -> Bool {
-        client?.cancel()
+        guard client == nil else { return false }
         let client = makeClient()
         self.client = client
         let cleanCode = code.trimmingCharacters(in: .whitespaces)
