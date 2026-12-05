@@ -77,6 +77,8 @@ final class ScreenSessionTests: XCTestCase {
         h.drain()
     }
 
+    /// Sin vista enganchada la sesión no pide la lista de monitores al conectar
+    /// (como antes, que solo la pedía con la pestaña a la vista): no aparece "list".
     private func actions(_ on: FakeTransport? = nil) -> [String] {
         h.drain()
         return h.sent(on ?? transport).filter { ($0["type"] as? String) == "screen" }
@@ -246,7 +248,7 @@ final class ScreenSessionTests: XCTestCase {
         flushVideo()
         XCTAssertFalse(hasFrame(), "el cuadro de la generación vieja no se guarda")
         XCTAssertEqual(fake.invalidateCount, 1, "suelta la sesión de VideoToolbox")
-        XCTAssertEqual(actions(), ["list", "start"], "no se manda stop: la conexión se cierra igual")
+        XCTAssertEqual(actions(), ["start"], "no se manda stop: la conexión se cierra igual")
     }
 
     func testOldGenerationFailureWhileSuspendedIsIgnored() {
@@ -254,7 +256,7 @@ final class ScreenSessionTests: XCTestCase {
         session.enterBackground()
         pipeline.onFailure?(.tooSlow)
         pipeline.onFailure?(.decoder(-1))
-        XCTAssertEqual(actions(), ["list", "start"])
+        XCTAssertEqual(actions(), ["start"])
         XCTAssertNil(session.notice)
         XCTAssertEqual(session.mode, .suspended)
     }
@@ -280,7 +282,7 @@ final class ScreenSessionTests: XCTestCase {
         h.drain()
         // El .paused todavía no llegó al hilo principal: tocar Iniciar no hace nada.
         XCTAssertFalse(session.start())
-        XCTAssertEqual(actions(old), ["list", "start"], "nada al socket cerrado")
+        XCTAssertEqual(actions(old), ["start"], "nada al socket cerrado")
         XCTAssertTrue(old.cancelled)
 
         deliver(.paused)
@@ -293,7 +295,7 @@ final class ScreenSessionTests: XCTestCase {
         XCTAssertEqual(actions(fresh), [], "nada antes del .connected")
         deliver(.connected(host: "equipo-prueba"))
         XCTAssertEqual(actions(fresh), ["start"])
-        XCTAssertEqual(actions(old), ["list", "start"])
+        XCTAssertEqual(actions(old), ["start"])
         XCTAssertEqual(session.mode, .running)
     }
 
@@ -337,7 +339,7 @@ final class ScreenSessionTests: XCTestCase {
         startRunning()
         feedVideo(H264Fixture.keyframe(time: 1))   // resync
         feedVideo(H264Fixture.keyframe(time: 2))   // baja a 1280x960
-        XCTAssertEqual(actions(), ["list", "start", "resync", "start"])
+        XCTAssertEqual(actions(), ["start", "resync", "start"])
         goBackground()
         let fresh = comeBack()
         let start = lastScreen(fresh)
@@ -415,7 +417,7 @@ final class ScreenSessionTests: XCTestCase {
         deliver(.authRejected)
         XCTAssertEqual(session.mode, .stopped)
         deliver(.connected(host: "equipo-prueba"))
-        XCTAssertEqual(actions(), ["list", "start"])
+        XCTAssertEqual(actions(), ["start"])
         XCTAssertEqual(session.mode, .stopped)
     }
 
@@ -487,7 +489,7 @@ final class ScreenSessionTests: XCTestCase {
         XCTAssertEqual(session.mode, .stopped)
         XCTAssertEqual(session.message, ScreenSession.lostText)
         connect()
-        XCTAssertEqual(actions(), ["list", "start"])
+        XCTAssertEqual(actions(), ["start"])
         XCTAssertEqual(session.mode, .stopped)
     }
 
@@ -511,7 +513,7 @@ final class ScreenSessionTests: XCTestCase {
         session.enterForeground()
         XCTAssertEqual(session.mode, .running)
         XCTAssertEqual(clock.pendingCount, timers, "no arma el plazo de reanudación")
-        XCTAssertEqual(actions(), ["list", "start"])
+        XCTAssertEqual(actions(), ["start"])
     }
 
     // MARK: - 14. Fallo del decodificador sin vista
@@ -521,9 +523,9 @@ final class ScreenSessionTests: XCTestCase {
         startRunning()
         feedVideo(H264Fixture.keyframe(time: 1))
         feedVideo(H264Fixture.pFrame(time: 2))
-        XCTAssertEqual(actions(), ["list", "start", "resync"])
+        XCTAssertEqual(actions(), ["start", "resync"])
         feedVideo(H264Fixture.keyframe(time: 3))
-        XCTAssertEqual(actions(), ["list", "start", "resync", "start"])
+        XCTAssertEqual(actions(), ["start", "resync", "start"])
         XCTAssertEqual(lastScreen(transport)?["width"] as? Int, 1280)
         XCTAssertTrue(session.notice?.contains("1280×960") ?? false)
 
@@ -544,7 +546,7 @@ final class ScreenSessionTests: XCTestCase {
         XCTAssertEqual(fake.invalidateCount, 0, "el vídeo sigue: no se resetea")
         feedVideo(H264Fixture.pFrame(time: 2))
         XCTAssertTrue(hasFrame())
-        XCTAssertEqual(actions(), ["list", "start"])
+        XCTAssertEqual(actions(), ["start"])
     }
 
     // MARK: - 16. Respuestas de stop pendientes
