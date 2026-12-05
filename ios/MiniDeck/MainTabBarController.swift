@@ -7,7 +7,15 @@ final class MainTabBarController: UITabBarController, UITabBarControllerDelegate
     private let idleTimer: IdleTimerController
     private let launchedAt: Date
 
-    init(store: DeviceStore, tokens: TokenStore, idleTimer: IdleTimerController, launchedAt: Date) {
+    private let connection: DeckConnection
+    private let screenSession: ScreenSession
+
+    /// Sin conexión ni sesión (pruebas) crea las suyas; la app le pasa las de AppDelegate.
+    init(store: DeviceStore, tokens: TokenStore, idleTimer: IdleTimerController, launchedAt: Date,
+         connection: DeckConnection? = nil, screenSession: ScreenSession? = nil) {
+        let connection = connection ?? DeckConnection.forApp(tokens: tokens)
+        self.connection = connection
+        self.screenSession = screenSession ?? ScreenSession(connection: connection)
         self.store = store
         self.tokens = tokens
         self.idleTimer = idleTimer
@@ -30,15 +38,12 @@ final class MainTabBarController: UITabBarController, UITabBarControllerDelegate
         tabBar.tintColor = Theme.accent
         tabBar.unselectedItemTintColor = Theme.secondaryText
 
-        // Una sola conexión para las dos pestañas: los botones y el espejo de
-        // pantalla viajan por el mismo socket (y ocupan un solo cupo del servidor).
-        let connection = DeckConnection.forApp(tokens: tokens)
         let botonera = DeckViewController(store: store, tokens: tokens, connection: connection)
         botonera.tabBarItem = MainTabBarController.makeItem(title: "Botonera", tag: 0)
 
         let idle = idleTimer
         let launched = launchedAt
-        let pantalla = ScreenViewController(connection: connection, diagnostics: {
+        let pantalla = ScreenViewController(session: screenSession, diagnostics: {
             IdleDiagnostics.text(isDisabled: idle.currentValue, launchedAt: launched,
                                  revertCount: idle.revertCount, lastRevert: idle.lastRevert)
         })

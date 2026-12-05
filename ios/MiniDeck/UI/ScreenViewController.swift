@@ -2,6 +2,10 @@ import UIKit
 
 /// Pestaña "Pantalla": espejo (solo ver) de un monitor del equipo.
 ///
+/// Es solo una vista: el espejo, sus cuadros y su estado son de ScreenSession,
+/// que vive en AppDelegate. Al aparecer se engancha y recibe el último cuadro;
+/// al desaparecer (o si se destruye) se desengancha sin detener nada.
+///
 /// Vista normal: la imagen ocupa todo el espacio con su aspecto correcto y
 /// abajo hay una barra con el selector de monitor, los botones y una línea
 /// chica de diagnóstico.
@@ -11,60 +15,25 @@ import UIKit
 /// con tres dedos muestra u oculta los controles, que se esconden solos a los
 /// pocos segundos. Los toques de uno y dos dedos no se usan: quedan para el
 /// control de mouse.
-///
-/// El vídeo se pide en H.264; si el iPad no puede decodificarlo se baja de
-/// tamaño y, por último, a JPEG (ver ScreenVideoLadder). Al salir de la
-/// pestaña o ir a background el espejo se detiene.
-final class ScreenViewController: UIViewController, DeckScreenDelegate {
+final class ScreenViewController: UIViewController, ScreenSessionObserver {
 
-    enum Mode: Equatable {
-        case stopped
-        /// Pidiendo o recibiendo cuadros.
-        case running
-        /// Detenido en el servidor, con la última imagen a la vista.
-        case paused
-    }
-
-    static let idleText = "Toca Iniciar para ver la pantalla del equipo"
+    static let idleText = ScreenSession.idleText
     static let fpsInterval: TimeInterval = 0.5
     /// Cuánto quedan a la vista los controles en pantalla completa.
     static let controlsTimeout: TimeInterval = 4
-    /// Latencias fuera de este rango son un reloj mal estimado, no un dato.
-    static let maxLatencyMs: Double = 5000
 
-    private let connection: DeckConnection
-    private let decoder: ScreenDecoder
-    private let pipeline: ScreenVideoPipeline
+    let session: ScreenSession
     private let diagnostics: () -> String
     private let clock: Clock
 
-    private(set) var mode: Mode = .stopped
-    private(set) var monitors: [ScreenMonitor] = []
     private(set) var isFullScreen = false
     /// En pantalla completa, si la barra de controles está a la vista.
     private(set) var controlsVisible = true
-    /// Qué se le pide al servidor; baja cuando el decodificador falla.
-    private(set) var ladder = ScreenVideoLadder()
-    /// Aviso de respaldo (se bajó de tamaño o a JPEG, y por qué).
-    private(set) var notice: String?
-    /// Formato y tamaño de lo que se está mostrando; nil hasta el primer cuadro.
-    private(set) var shownCodec: ScreenCodec?
-    private(set) var shownSize: (width: Int, height: Int)?
-    /// Latencia estimada del vídeo, suavizada; nil si todavía no se puede estimar.
-    private(set) var latencyMs: Double?
 
-    private var connected = false
-    private var refreshing = false
-    private var visible = false
-    /// Respuestas `active:false` que se esperan por stops propios: no son un corte del servidor.
-    private var pendingStopReplies = 0
-    private var meter = FpsMeter()
-    /// Reloj del servidor menos el local, en ms.
-    private var clockOffsetMs: Double?
+    private var renderedMonitorsVersion = -1
     private var diagnosticsTimer: Cancellable?
     private var fpsTimer: Cancellable?
     private var hideControlsTimer: Cancellable?
-    private var observers: [NSObjectProtocol] = []
     private var windowedConstraints: [NSLayoutConstraint] = []
     private var fullScreenConstraints: [NSLayoutConstraint] = []
 
@@ -83,27 +52,16 @@ final class ScreenViewController: UIViewController, DeckScreenDelegate {
     let diagnosticsLabel = UILabel()
     private(set) var threeFingerTap: UITapGestureRecognizer?
 
-    init(connection: DeckConnection,
+    init(session: ScreenSession,
          diagnostics: @escaping () -> String,
-         clock: Clock = DispatchClock(queue: .main),
-         decoder: ScreenDecoder = ScreenDecoder(),
-         pipeline: ScreenVideoPipeline = ScreenVideoPipeline()) {
-        self.connection = connection
+         clock: Clock = DispatchClock(queue: .main)) {
+        self.session = session
         self.diagnostics = diagnostics
         self.clock = clock
-        self.decoder = decoder
-        self.pipeline = pipeline
         super.init(nibName: nil, bundle: nil)
         // La vista llega hasta abajo también con la barra de pestañas opaca:
         // así, al ocultarla, la imagen puede ocupar ese lugar.
         extendedLayoutIncludesOpaqueBars = true
-        connection.screenDelegate = self
-        decoder.onImage = { [weak self] image in self?.show(image) }
-        pipeline.onFrame = { [weak self] frame in self?.show(frame) }
-        pipeline.onFailure = { [weak self] failure in self?.videoFailed(failure) }
-        // Corren en la cola de la conexión: ahí solo se deja el dato en manos del decodificador.
-        connection.setScreenFrameHandler { [weak decoder] jpeg in decoder?.submit(jpeg) }
-        connection.setScreenVideoHandler { [weak pipeline] payload in pipeline?.submit(payload) }
     }
 
     required init?(coder: NSCoder) {
@@ -111,7 +69,14 @@ final class ScreenViewController: UIViewController, DeckScreenDelegate {
     }
 
     deinit {
-        observers.forEach { NotificationCenter.default.removeObserver($0) }
+        diagnosticsTimer?.cancel()
+        fpsTimer?.cancel()
+        hideControlsTimer?.cancel()
+    }
+
+    /// Estado del espejo (de la sesión).
+    var mode: ScreenSession.Mode {
+        return session.mode
     }
 
     override var prefersStatusBarHidden: Bool {
@@ -124,32 +89,33 @@ final class ScreenViewController: UIViewController, DeckScreenDelegate {
         super.viewDidLoad()
         view.backgroundColor = Theme.background
         buildLayout()
-        observers.append(NotificationCenter.default.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.halt()
-        })
-        messageLabel.text = ScreenViewController.idleText
+        messageLabel.text = session.message
         updateControls()
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        visible = true
         refreshDiagnostics()
         refreshFps()
-        if connected, monitors.isEmpty {
-            connection.requestMonitors(refresh: false)
+        tabBarController?.tabBar.isHidden = isFullScreen
+        session.attach(self)
+        if isFullScreen, controlsVisible {
+            revealControls(autoHide: mode == .running)
         }
     }
 
+    /// Salir de la vista no detiene nada: solo deja de dibujar.
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        visible = false
+        session.detach(self)
         diagnosticsTimer?.cancel()
         diagnosticsTimer = nil
         fpsTimer?.cancel()
         fpsTimer = nil
-        halt()
+        hideControlsTimer?.cancel()
+        hideControlsTimer = nil
+        // La barra de pestañas vuelve en las otras vistas; al volver se oculta otra vez.
+        tabBarController?.tabBar.isHidden = false
     }
 
     // MARK: - Layout
@@ -294,23 +260,19 @@ final class ScreenViewController: UIViewController, DeckScreenDelegate {
         button.setContentHuggingPriority(.required, for: .horizontal)
     }
 
+
     // MARK: - Acciones
 
-    /// El monitor elegido en el selector; sin lista todavía, el primero.
+    /// El monitor elegido (de la sesión).
     var selectedMonitor: Int {
-        let segment = monitorControl.selectedSegmentIndex
-        guard segment >= 0, segment < monitors.count else { return monitors.first?.index ?? 0 }
-        return monitors[segment].index
+        return session.selectedMonitor
     }
 
     @objc func startTapped() {
-        guard connected, mode != .running else { return }
-        mode = .running
-        meter.reset()
-        if shownCodec == nil {
-            messageLabel.text = "Iniciando…"
+        if mode != .running, monitorControl.selectedSegmentIndex >= 0 {
+            session.selectMonitor(position: monitorControl.selectedSegmentIndex)
         }
-        requestStart()
+        guard session.start() else { return }
         setFullScreen(true)
         // Al reanudar desde pausa ya estaba en pantalla completa: la cuenta para ocultar empieza de nuevo.
         revealControls()
@@ -318,42 +280,22 @@ final class ScreenViewController: UIViewController, DeckScreenDelegate {
 
     /// Deja de recibir pero conserva la última imagen.
     @objc func pauseTapped() {
-        guard mode == .running else { return }
-        sendStop()
-        mode = .paused
-        decoder.reset()
-        pipeline.reset()
+        guard session.pause() else { return }
         // En pausa los controles quedan a la vista: si no, solo se vería una imagen quieta.
         if isFullScreen { revealControls(autoHide: false) }
         updateControls()
     }
 
     @objc func stopTapped() {
-        halt()
+        session.stop()
     }
 
     @objc func monitorChanged() {
-        switch mode {
-        case .running:
-            // Cambio en caliente: el servidor baja del monitor anterior y sube al nuevo.
-            decoder.reset()
-            pipeline.reset()
-            meter.reset()
-            latencyMs = nil
-            requestStart()
-            if isFullScreen { revealControls() }
-        case .paused:
-            // La imagen en pantalla es del otro monitor.
-            halt()
-        case .stopped:
-            break
-        }
+        session.selectMonitor(position: monitorControl.selectedSegmentIndex)
     }
 
     @objc func refreshTapped() {
-        guard connected, !refreshing else { return }
-        refreshing = true
-        connection.requestMonitors(refresh: true)
+        guard session.refreshMonitors() else { return }
         if isFullScreen { revealControls(autoHide: mode == .running) }
         updateControls()
     }
@@ -373,43 +315,6 @@ final class ScreenViewController: UIViewController, DeckScreenDelegate {
         } else {
             revealControls(autoHide: mode == .running)
         }
-    }
-
-    /// Pide el espejo con el formato que toca según la escalera de respaldo.
-    private func requestStart() {
-        switch ladder.current {
-        case .h264(let width, let height):
-            connection.startScreen(monitor: selectedMonitor, video: ScreenVideoRequest(width: width, height: height))
-        case .jpeg:
-            connection.startScreen(monitor: selectedMonitor)
-        }
-    }
-
-    private func sendStop() {
-        guard connected else { return }
-        pendingStopReplies += 1
-        connection.stopScreen()
-    }
-
-    /// Detiene y limpia, y vuelve a la vista normal. Manda `stop` solo si el servidor todavía está mandando.
-    private func halt(message: String = ScreenViewController.idleText) {
-        if mode == .running {
-            sendStop()
-        }
-        mode = .stopped
-        decoder.reset()
-        pipeline.reset()
-        meter.reset()
-        imageView.image = nil
-        videoView.clear()
-        videoView.isHidden = true
-        shownCodec = nil
-        shownSize = nil
-        latencyMs = nil
-        notice = nil
-        messageLabel.text = message
-        setFullScreen(false)
-        updateControls()
     }
 
     // MARK: - Pantalla completa
@@ -455,89 +360,67 @@ final class ScreenViewController: UIViewController, DeckScreenDelegate {
         updateControls()
     }
 
-    // MARK: - Cuadros
+    // MARK: - ScreenSessionObserver
 
-    /// Un JPEG decodificado.
-    private func show(_ image: UIImage) {
-        // Una imagen que terminó de decodificarse después de pausar o detener.
-        guard mode == .running else { return }
-        imageView.image = image
-        videoView.isHidden = true
-        shownCodec = .jpeg
-        shownSize = (Int(image.size.width * image.scale), Int(image.size.height * image.scale))
-        latencyMs = nil
-        frameShown()
-    }
-
-    /// Un cuadro de vídeo decodificado.
-    private func show(_ frame: ScreenVideoFrame) {
-        guard mode == .running else { return }
-        videoView.show(frame.image)
-        videoView.isHidden = false
-        shownCodec = .h264
-        shownSize = (frame.width, frame.height)
-        ladder.frameDecoded()
-        updateLatency(serverTime: frame.serverTime)
-        frameShown()
-    }
-
-    private func frameShown() {
-        meter.tick(at: clock.now)
-        if messageLabel.text != nil {
-            messageLabel.text = nil
-            updateControls()
-        }
-    }
-
-    /// Latencia aproximada: desde que el servidor tuvo el cuadro codificado
-    /// hasta que se muestra aquí. No incluye la captura ni la codificación.
-    private func updateLatency(serverTime: UInt32) {
-        guard let offset = clockOffsetMs else { return }
-        let sample = clock.now * 1000 + offset - Double(serverTime)
-        guard sample >= 0, sample <= ScreenViewController.maxLatencyMs else { return }
-        if let previous = latencyMs {
-            latencyMs = previous * 0.9 + sample * 0.1
-        } else {
-            latencyMs = sample
-        }
-    }
-
-    /// El decodificador de vídeo falló: resync y, si repite, un escalón menos.
-    private func videoFailed(_ failure: ScreenVideoFailure) {
-        guard mode == .running else { return }
-        switch ladder.failed() {
-        case .resync:
-            connection.resyncScreen()
-        case .restart(let step):
-            pipeline.reset()
-            latencyMs = nil
-            switch step {
-            case .h264(let width, let height):
-                notice = "El iPad no pudo con el vídeo (\(failure.text)): se bajó a \(width)×\(height)"
-            case .jpeg:
-                notice = "El iPad no pudo decodificar H.264 (\(failure.text)): se usa JPEG"
+    func screenSessionDidChange(_ session: ScreenSession) {
+        guard isViewLoaded else { return }
+        if session.monitorsVersion != renderedMonitorsVersion {
+            renderedMonitorsVersion = session.monitorsVersion
+            monitorControl.removeAllSegments()
+            for (position, monitor) in session.monitors.enumerated() {
+                let size = monitor.width > 0 && monitor.height > 0 ? " \(monitor.width)×\(monitor.height)" : ""
+                monitorControl.insertSegment(withTitle: monitor.name + size, at: position, animated: false)
             }
-            requestStart()
-            // El aviso tiene que verse aunque los controles estén ocultos.
-            if isFullScreen { revealControls() }
-            updateControls()
         }
+        if !session.monitors.isEmpty, monitorControl.selectedSegmentIndex != session.selectedPosition {
+            monitorControl.selectedSegmentIndex = session.selectedPosition
+        }
+        messageLabel.text = session.message
+        // Suspendido (segundo plano) no hay vídeo: se sale de pantalla completa.
+        if mode == .suspended { setFullScreen(false) }
+        updateControls()
+    }
+
+    func screenSession(_ session: ScreenSession, show frame: ScreenFrame) {
+        guard isViewLoaded else { return }
+        switch frame {
+        case .jpeg(let image):
+            imageView.image = image
+            videoView.isHidden = true
+        case .video(let video):
+            videoView.show(video.image)
+            videoView.isHidden = false
+        }
+    }
+
+    /// El espejo se detuvo: se limpia y se vuelve a la vista normal.
+    func screenSessionDidHalt(_ session: ScreenSession) {
+        guard isViewLoaded else { return }
+        imageView.image = nil
+        videoView.clear()
+        videoView.isHidden = true
+        setFullScreen(false)
+    }
+
+    func screenSessionWantsControls(_ session: ScreenSession) {
+        if isFullScreen { revealControls() }
     }
 
     private func updateControls() {
-        startButton.isEnabled = connected && mode != .running
+        let connected = session.connected
+        startButton.isEnabled = connected && (mode == .stopped || mode == .paused)
         pauseButton.isEnabled = mode == .running
         stopButton.isEnabled = mode != .stopped
-        refreshButton.isEnabled = connected && !refreshing
-        refreshButton.setTitle(refreshing ? "Buscando…" : "Actualizar monitores", for: .normal)
+        refreshButton.isEnabled = connected && !session.refreshing
+        refreshButton.setTitle(session.refreshing ? "Buscando…" : "Actualizar monitores", for: .normal)
         fullScreenButton.isEnabled = mode != .stopped
         fullScreenButton.setTitle(isFullScreen ? "Salir de pantalla completa" : "Pantalla completa", for: .normal)
-        monitorControl.isHidden = monitors.count < 2
+        monitorControl.isHidden = session.monitors.count < 2
         messageLabel.isHidden = messageLabel.text == nil
         let overlaysVisible = !isFullScreen || controlsVisible
         controlsView.isHidden = !overlaysVisible
-        noticeLabel.text = notice.map { "  \($0)  " }
-        noticeLabel.isHidden = notice == nil || mode == .stopped || !overlaysVisible
+        noticeLabel.text = session.notice.map { "  \($0)  " }
+        noticeLabel.isHidden = session.notice == nil || mode == .stopped || !overlaysVisible
         updateFpsLabel()
     }
 
@@ -545,17 +428,7 @@ final class ScreenViewController: UIViewController, DeckScreenDelegate {
 
     /// Texto del indicador: formato, tamaño, fps reales y latencia aproximada.
     func indicatorText() -> String {
-        var parts: [String] = []
-        if let codec = shownCodec {
-            var format = codec == .h264 ? "H.264" : "JPEG"
-            if let size = shownSize { format += " \(size.width)×\(size.height)" }
-            parts.append(format)
-        }
-        parts.append("\(Int(meter.value(at: clock.now).rounded())) fps")
-        if shownCodec == .h264, let latency = latencyMs {
-            parts.append("~\(Int(latency.rounded())) ms")
-        }
-        return "  " + parts.joined(separator: " · ") + "  "
+        return session.indicatorText()
     }
 
     private func updateFpsLabel() {
@@ -584,76 +457,5 @@ final class ScreenViewController: UIViewController, DeckScreenDelegate {
         let version = info?["CFBundleShortVersionString"] as? String ?? "?"
         let build = info?["CFBundleVersion"] as? String ?? "?"
         return "MiniDeck v\(version) (\(build))"
-    }
-
-    // MARK: - DeckScreenDelegate (hilo principal)
-
-    func connection(_ connection: DeckConnection, screenDidChange state: ConnectionState) {
-        let nowConnected: Bool
-        if case .connected = state { nowConnected = true } else { nowConnected = false }
-        guard nowConnected != connected else { return }
-        connected = nowConnected
-        pendingStopReplies = 0
-        refreshing = false
-        clockOffsetMs = nil
-        if connected {
-            if visible {
-                connection.requestMonitors(refresh: false)
-            }
-            updateControls()
-        } else {
-            // La conexión ya no existe: no hay a quién mandarle stop.
-            let wasActive = mode != .stopped
-            mode = .stopped
-            halt(message: wasActive ? "Se perdió la conexión con el equipo" : ScreenViewController.idleText)
-        }
-    }
-
-    func connection(_ connection: DeckConnection, didReceive monitors: [ScreenMonitor], error: String?) {
-        refreshing = false
-        if let error = error {
-            if mode == .stopped {
-                messageLabel.text = Messages.screenErrorText(error)
-            }
-            updateControls()
-            return
-        }
-        let previous = selectedMonitor
-        self.monitors = monitors
-        monitorControl.removeAllSegments()
-        for (position, monitor) in monitors.enumerated() {
-            let size = monitor.width > 0 && monitor.height > 0 ? " \(monitor.width)×\(monitor.height)" : ""
-            monitorControl.insertSegment(withTitle: monitor.name + size, at: position, animated: false)
-        }
-        if !monitors.isEmpty {
-            monitorControl.selectedSegmentIndex = monitors.firstIndex(where: { $0.index == previous }) ?? 0
-        }
-        updateControls()
-    }
-
-    func connection(_ connection: DeckConnection, didReceive screen: ScreenState) {
-        if screen.active {
-            // Se pidió H.264 y el equipo manda JPEG: se dice por qué.
-            if mode == .running, let fallback = screen.fallback {
-                pipeline.reset()
-                notice = Messages.screenFallbackText(fallback)
-                if isFullScreen { revealControls() }
-                updateControls()
-            }
-            return
-        }
-        // La respuesta a un stop propio no trae error.
-        if screen.error == nil, pendingStopReplies > 0 {
-            pendingStopReplies -= 1
-            return
-        }
-        // El servidor cortó el espejo: ya no manda nada, no hace falta stop.
-        guard mode == .running else { return }
-        mode = .stopped
-        halt(message: screen.error == nil ? ScreenViewController.idleText : Messages.screenErrorText(screen.error))
-    }
-
-    func connection(_ connection: DeckConnection, didEstimateServerClockOffset offsetMs: Double) {
-        clockOffsetMs = offsetMs
     }
 }

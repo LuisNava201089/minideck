@@ -20,6 +20,7 @@ final class ScreenFullScreenTests: XCTestCase {
     private var fake: FakeH264Decoder!
     private var decoder: ScreenDecoder!
     private var pipeline: ScreenVideoPipeline!
+    private var session: ScreenSession!
     private var vc: ScreenViewController!
 
     override func setUp() {
@@ -43,11 +44,10 @@ final class ScreenFullScreenTests: XCTestCase {
             self.videoDeliveries.append(block)
             self.lock.unlock()
         })
-        vc = ScreenViewController(connection: h.conn,
+        session = ScreenSession(connection: h.conn, clock: clock, decoder: decoder, pipeline: pipeline)
+        vc = ScreenViewController(session: session,
                                   diagnostics: { "diagnóstico de prueba" },
-                                  clock: clock,
-                                  decoder: decoder,
-                                  pipeline: pipeline)
+                                  clock: clock)
         h.conn.screenDelegate = nil
         transport = h.connectToWelcome()
         h.drain()
@@ -57,6 +57,7 @@ final class ScreenFullScreenTests: XCTestCase {
 
     override func tearDown() {
         vc = nil
+        session = nil
         pipeline = nil
         decoder = nil
         fake = nil
@@ -68,7 +69,7 @@ final class ScreenFullScreenTests: XCTestCase {
     // MARK: - Ayudas
 
     private func connect() {
-        vc.connection(h.conn, screenDidChange: .connected(host: "equipo-prueba"))
+        session.connection(h.conn, screenDidChange: .connected(host: "equipo-prueba"))
         h.drain()
     }
 
@@ -242,7 +243,7 @@ final class ScreenFullScreenTests: XCTestCase {
 
     func testChangingMonitorWhileRunningRevealsHiddenControls() {
         connect()
-        vc.connection(h.conn, didReceive: [
+        session.connection(h.conn, didReceive: [
             ScreenMonitor(index: 0, name: "Pantalla 1", width: 2560, height: 1440),
             ScreenMonitor(index: 3, name: "Pantalla 2", width: 1920, height: 1080)
         ], error: nil)
@@ -280,7 +281,7 @@ final class ScreenFullScreenTests: XCTestCase {
         vc.fullScreenTapped()
         XCTAssertFalse(vc.isFullScreen)
         XCTAssertFalse(vc.prefersStatusBarHidden)
-        XCTAssertEqual(vc.mode, .running)
+        XCTAssertEqual(session.mode, .running)
         XCTAssertEqual(actions(), ["list", "start"], "no se manda stop")
         XCTAssertEqual(vc.fullScreenButton.title(for: .normal), "Pantalla completa")
         advance(10)
@@ -289,7 +290,7 @@ final class ScreenFullScreenTests: XCTestCase {
         vc.fullScreenTapped()
         XCTAssertTrue(vc.isFullScreen)
         XCTAssertTrue(vc.prefersStatusBarHidden)
-        XCTAssertEqual(vc.mode, .running)
+        XCTAssertEqual(session.mode, .running)
         XCTAssertEqual(actions(), ["list", "start"])
         XCTAssertEqual(vc.fullScreenButton.title(for: .normal), "Salir de pantalla completa")
         advance(timeout + 0.1)
@@ -301,7 +302,7 @@ final class ScreenFullScreenTests: XCTestCase {
         vc.fullScreenTapped()
         XCTAssertFalse(vc.isFullScreen)
         XCTAssertFalse(vc.fullScreenButton.isEnabled)
-        XCTAssertEqual(vc.mode, .stopped)
+        XCTAssertEqual(session.mode, .stopped)
     }
 
     func testFullScreenButtonIsEnabledOnlyWhileRunningOrPaused() {
@@ -340,7 +341,7 @@ final class ScreenFullScreenTests: XCTestCase {
         startRunning()
         vc.pauseTapped()
         vc.startTapped()
-        XCTAssertEqual(vc.mode, .running)
+        XCTAssertEqual(session.mode, .running)
         XCTAssertTrue(vc.isFullScreen)
         advance(timeout + 0.1)
         XCTAssertFalse(controlsAreShown())
@@ -360,51 +361,62 @@ final class ScreenFullScreenTests: XCTestCase {
 
     func testLosingTheConnectionLeavesFullScreen() {
         startRunning()
-        vc.connection(h.conn, screenDidChange: .connecting)
+        session.connection(h.conn, screenDidChange: .connecting)
         assertWindowed()
-        XCTAssertEqual(vc.mode, .stopped)
+        XCTAssertEqual(session.mode, .stopped)
     }
 
     func testLosingTheConnectionWithHiddenControlsLeavesThemVisible() {
         startRunning()
         advance(timeout + 0.1)
-        vc.connection(h.conn, screenDidChange: .connecting)
+        session.connection(h.conn, screenDidChange: .connecting)
         assertWindowed()
     }
 
     func testServerErrorLeavesFullScreen() {
         startRunning()
-        vc.connection(h.conn, didReceive: ScreenState.inactive(error: "capture_failed"))
+        session.connection(h.conn, didReceive: ScreenState.inactive(error: "capture_failed"))
         assertWindowed()
-        XCTAssertEqual(vc.mode, .stopped)
+        XCTAssertEqual(session.mode, .stopped)
     }
 
     func testServerStateWithoutErrorWhileRunningLeavesFullScreen() {
         startRunning()
-        vc.connection(h.conn, didReceive: ScreenState.inactive())
+        session.connection(h.conn, didReceive: ScreenState.inactive())
         assertWindowed()
-        XCTAssertEqual(vc.mode, .stopped)
+        XCTAssertEqual(session.mode, .stopped)
     }
 
-    func testLeavingTheTabLeavesFullScreen() {
+    // Plan 4.1 y 4.2: salir de la vista no detiene y al volver sigue en completa
+    // (antes: testLeavingTheTabLeavesFullScreen).
+    func testLeavingTheTabKeepsFullScreenAndTheMirror() {
         startRunning()
         vc.viewDidDisappear(false)
-        assertWindowed()
-        XCTAssertEqual(vc.mode, .stopped)
+        XCTAssertTrue(vc.isFullScreen)
+        XCTAssertTrue(vc.prefersStatusBarHidden)
+        XCTAssertTrue(vc.controlsVisible)
+        XCTAssertTrue(controlsAreShown())
+        XCTAssertEqual(session.mode, .running)
     }
 
+    // Plan 4.2: en segundo plano queda suspended. Salir de completa no lo dice el plan: se conserva.
     func testEnteringBackgroundLeavesFullScreen() {
         startRunning()
-        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        session.enterBackground()
         assertWindowed()
-        XCTAssertEqual(vc.mode, .stopped)
+        XCTAssertEqual(session.mode, .suspended)
     }
 
-    func testLeavingTheTabWhilePausedLeavesFullScreen() {
+    // Plan 4.1: al volver a Pantalla sigue en completa (antes: testLeavingTheTabWhilePausedLeavesFullScreen).
+    func testLeavingTheTabWhilePausedKeepsFullScreen() {
         startRunning()
         vc.pauseTapped()
         vc.viewDidDisappear(false)
-        assertWindowed()
+        XCTAssertTrue(vc.isFullScreen)
+        XCTAssertTrue(vc.prefersStatusBarHidden)
+        XCTAssertTrue(vc.controlsVisible)
+        XCTAssertTrue(controlsAreShown())
+        XCTAssertEqual(session.mode, .paused)
     }
 
     // MARK: - Barra de pestañas
@@ -436,7 +448,7 @@ final class ScreenFullScreenTests: XCTestCase {
     func testTabBarComesBackWhenTheConnectionIsLost() {
         let tabs = embedInTabBar()
         startRunning()
-        vc.connection(h.conn, screenDidChange: .connecting)
+        session.connection(h.conn, screenDidChange: .connecting)
         XCTAssertFalse(tabs.tabBar.isHidden)
     }
 
@@ -454,7 +466,7 @@ final class ScreenFullScreenTests: XCTestCase {
         fake.decodeFailures = [2: .decodeFailed(-12909), 3: .decodeFailed(-12909),
                                4: .decodeFailed(-12909), 5: .decodeFailed(-12909)]
         startRunning()
-        XCTAssertNil(vc.notice)
+        XCTAssertNil(session.notice)
         feedVideo(H264Fixture.keyframe(time: 1))
         XCTAssertTrue(isShown(vc.videoView))
         advance(timeout + 0.1)
@@ -463,7 +475,7 @@ final class ScreenFullScreenTests: XCTestCase {
         // Primer fallo: pide un keyframe, sin cambiar de formato.
         feedVideo(H264Fixture.pFrame(time: 2))
         XCTAssertEqual(actions(), ["list", "start", "resync"])
-        XCTAssertNil(vc.notice)
+        XCTAssertNil(session.notice)
 
         // Segundo fallo: nuevo start con 1280x960 y un aviso, con los controles de vuelta a la vista.
         feedVideo(H264Fixture.keyframe(time: 3))
@@ -472,8 +484,8 @@ final class ScreenFullScreenTests: XCTestCase {
         XCTAssertEqual(second?["codec"] as? String, "h264")
         XCTAssertEqual(second?["width"] as? Int, 1280)
         XCTAssertEqual(second?["height"] as? Int, 960)
-        XCTAssertNotNil(vc.notice)
-        XCTAssertTrue(vc.notice?.contains("1280×960") ?? false)
+        XCTAssertNotNil(session.notice)
+        XCTAssertTrue(session.notice?.contains("1280×960") ?? false)
         XCTAssertTrue(controlsAreShown(), "el aviso vuelve a mostrar los controles")
         XCTAssertTrue(isShown(vc.noticeLabel))
         XCTAssertTrue(vc.noticeLabel.text?.contains("1280×960") ?? false)
@@ -492,10 +504,10 @@ final class ScreenFullScreenTests: XCTestCase {
         XCTAssertNil(third?["width"])
         XCTAssertNil(third?["height"])
         XCTAssertEqual(third?["monitor"] as? Int, 0)
-        XCTAssertTrue(vc.notice?.contains("JPEG") ?? false)
+        XCTAssertTrue(session.notice?.contains("JPEG") ?? false)
         XCTAssertTrue(controlsAreShown(), "el segundo aviso también muestra los controles")
         XCTAssertTrue(isShown(vc.noticeLabel))
-        XCTAssertEqual(vc.mode, .running)
+        XCTAssertEqual(session.mode, .running)
     }
 
     func testResyncDoesNotShowANotice() {
@@ -504,7 +516,7 @@ final class ScreenFullScreenTests: XCTestCase {
         feedVideo(H264Fixture.keyframe(time: 1))
         feedVideo(H264Fixture.pFrame(time: 2))
         XCTAssertEqual(actions(), ["list", "start", "resync"])
-        XCTAssertNil(vc.notice)
+        XCTAssertNil(session.notice)
         XCTAssertFalse(isShown(vc.noticeLabel))
     }
 
@@ -519,7 +531,7 @@ final class ScreenFullScreenTests: XCTestCase {
             feedVideo(H264Fixture.pFrame(time: UInt32(10 + i)))
         }
         XCTAssertEqual(actions(), ["list", "start", "resync", "resync"])
-        XCTAssertNil(vc.notice)
+        XCTAssertNil(session.notice)
     }
 
     func testFailureAfterStopOrPauseIsIgnored() {
@@ -529,7 +541,7 @@ final class ScreenFullScreenTests: XCTestCase {
         vc.stopTapped()
         pipeline.onFailure?(ScreenVideoFailure.tooSlow)
         XCTAssertEqual(actions(), ["list", "start", "stop"])
-        XCTAssertNil(vc.notice)
+        XCTAssertNil(session.notice)
     }
 
     func testStopClearsTheNotice() {
@@ -537,9 +549,9 @@ final class ScreenFullScreenTests: XCTestCase {
         startRunning()
         feedVideo(H264Fixture.keyframe(time: 1))
         feedVideo(H264Fixture.keyframe(time: 2))
-        XCTAssertNotNil(vc.notice)
+        XCTAssertNotNil(session.notice)
         vc.stopTapped()
-        XCTAssertNil(vc.notice)
+        XCTAssertNil(session.notice)
         XCTAssertFalse(isShown(vc.noticeLabel))
     }
 
@@ -547,11 +559,11 @@ final class ScreenFullScreenTests: XCTestCase {
 
     func testServerFallbackShowsTheNoticeAndKeepsRunning() {
         startRunning()
-        vc.connection(h.conn, didReceive: ScreenState(active: true, monitor: 0, width: 1024, height: 768, fps: 15,
+        session.connection(h.conn, didReceive: ScreenState(active: true, monitor: 0, width: 1024, height: 768, fps: 15,
                                                       error: nil, fallback: "h264_unavailable"))
-        XCTAssertEqual(vc.notice, Messages.screenFallbackText("h264_unavailable"))
+        XCTAssertEqual(session.notice, Messages.screenFallbackText("h264_unavailable"))
         XCTAssertTrue(isShown(vc.noticeLabel))
-        XCTAssertEqual(vc.mode, .running)
+        XCTAssertEqual(session.mode, .running)
         XCTAssertEqual(actions(), ["list", "start"], "no se detiene")
     }
 
@@ -559,32 +571,32 @@ final class ScreenFullScreenTests: XCTestCase {
         startRunning()
         advance(timeout + 0.1)
         XCTAssertFalse(controlsAreShown())
-        vc.connection(h.conn, didReceive: ScreenState(active: true, monitor: 0, width: 1024, height: 768, fps: 15,
+        session.connection(h.conn, didReceive: ScreenState(active: true, monitor: 0, width: 1024, height: 768, fps: 15,
                                                       error: nil, fallback: "h264_stalled"))
-        XCTAssertEqual(vc.notice, Messages.screenFallbackText("h264_stalled"))
+        XCTAssertEqual(session.notice, Messages.screenFallbackText("h264_stalled"))
         XCTAssertTrue(controlsAreShown())
     }
 
     func testActiveStateWithoutFallbackLeavesNoNotice() {
         startRunning()
-        vc.connection(h.conn, didReceive: ScreenState(active: true, monitor: 0, width: 1440, height: 1080, fps: 30,
+        session.connection(h.conn, didReceive: ScreenState(active: true, monitor: 0, width: 1440, height: 1080, fps: 30,
                                                       error: nil, codec: .h264, bitrate: 6000))
-        XCTAssertNil(vc.notice)
-        XCTAssertEqual(vc.mode, .running)
+        XCTAssertNil(session.notice)
+        XCTAssertEqual(session.mode, .running)
     }
 
     func testServerFallbackWhileStoppedIsIgnored() {
         connect()
-        vc.connection(h.conn, didReceive: ScreenState(active: true, monitor: 0, width: 1024, height: 768, fps: 15,
+        session.connection(h.conn, didReceive: ScreenState(active: true, monitor: 0, width: 1024, height: 768, fps: 15,
                                                       error: nil, fallback: "h264_unavailable"))
-        XCTAssertNil(vc.notice)
+        XCTAssertNil(session.notice)
     }
 
     // MARK: - Indicador
 
     func testIndicatorWithoutFramesNamesNoFormat() {
         startRunning()
-        let text = vc.indicatorText()
+        let text = session.indicatorText()
         XCTAssertFalse(text.contains("H.264"))
         XCTAssertFalse(text.contains("JPEG"))
         XCTAssertTrue(text.contains("fps"))
@@ -593,7 +605,7 @@ final class ScreenFullScreenTests: XCTestCase {
     func testIndicatorAfterAVideoFrameShowsFormatAndSize() {
         startRunning()
         feedVideo(H264Fixture.keyframe(time: 1))
-        let text = vc.indicatorText()
+        let text = session.indicatorText()
         XCTAssertTrue(text.contains("H.264 64×48"), text)
         XCTAssertFalse(text.contains("ms"), "sin desfase de reloj no hay latencia: \(text)")
         XCTAssertEqual(vc.fpsLabel.text, text)
@@ -603,9 +615,9 @@ final class ScreenFullScreenTests: XCTestCase {
         startRunning()
         // latencia = ahora*1000 + desfase - reloj del cuadro = 40 ms.
         let offset = 100_000 - clock.now * 1000
-        vc.connection(h.conn, didEstimateServerClockOffset: offset)
+        session.connection(h.conn, didEstimateServerClockOffset: offset)
         feedVideo(H264Fixture.keyframe(time: 99_960))
-        let text = vc.indicatorText()
+        let text = session.indicatorText()
         XCTAssertTrue(text.contains("H.264 64×48"), text)
         XCTAssertTrue(text.contains("~40 ms"), text)
     }
@@ -613,42 +625,42 @@ final class ScreenFullScreenTests: XCTestCase {
     func testLatencyOutsideTheSaneRangeIsNotShown() {
         startRunning()
         let offset = 100_000 - clock.now * 1000
-        vc.connection(h.conn, didEstimateServerClockOffset: offset)
+        session.connection(h.conn, didEstimateServerClockOffset: offset)
         feedVideo(H264Fixture.keyframe(time: 100_005))              // -5 ms: reloj mal estimado
-        XCTAssertFalse(vc.indicatorText().contains("ms"))
+        XCTAssertFalse(session.indicatorText().contains("ms"))
         feedVideo(H264Fixture.pFrame(time: 94_000))                 // 6000 ms: más de maxLatencyMs
-        XCTAssertFalse(vc.indicatorText().contains("ms"))
-        XCTAssertNil(vc.latencyMs)
+        XCTAssertFalse(session.indicatorText().contains("ms"))
+        XCTAssertNil(session.latencyMs)
     }
 
     func testLatencyIsSmoothedAcrossFrames() {
         startRunning()
         let offset = 100_000 - clock.now * 1000
-        vc.connection(h.conn, didEstimateServerClockOffset: offset)
+        session.connection(h.conn, didEstimateServerClockOffset: offset)
         feedVideo(H264Fixture.keyframe(time: 99_960))              // 40 ms
         feedVideo(H264Fixture.pFrame(time: 99_860))                // 140 ms -> 40 * 0.9 + 140 * 0.1 = 50
-        XCTAssertTrue(vc.indicatorText().contains("~50 ms"), vc.indicatorText())
+        XCTAssertTrue(session.indicatorText().contains("~50 ms"), session.indicatorText())
     }
 
     func testClockOffsetIsForgottenWhenTheConnectionDrops() {
         startRunning()
-        vc.connection(h.conn, didEstimateServerClockOffset: 100_000 - clock.now * 1000)
-        vc.connection(h.conn, screenDidChange: .connecting)
+        session.connection(h.conn, didEstimateServerClockOffset: 100_000 - clock.now * 1000)
+        session.connection(h.conn, screenDidChange: .connecting)
         connect()
         vc.startTapped()
         feedVideo(H264Fixture.keyframe(time: 99_960))
-        XCTAssertFalse(vc.indicatorText().contains("ms"), vc.indicatorText())
+        XCTAssertFalse(session.indicatorText().contains("ms"), session.indicatorText())
     }
 
     func testIndicatorAfterAJpegShowsJpegAndNoLatency() {
         startRunning()
-        vc.connection(h.conn, didEstimateServerClockOffset: 100_000 - clock.now * 1000)
+        session.connection(h.conn, didEstimateServerClockOffset: 100_000 - clock.now * 1000)
         feedVideo(H264Fixture.keyframe(time: 99_960))
-        XCTAssertTrue(vc.indicatorText().contains("~40 ms"))
+        XCTAssertTrue(session.indicatorText().contains("~40 ms"))
 
         decoder.submit(screenTestJPEG(width: 16, height: 8))
         flushDecoder()
-        let text = vc.indicatorText()
+        let text = session.indicatorText()
         XCTAssertTrue(text.contains("JPEG 16×8"), text)
         XCTAssertFalse(text.contains("ms"), text)
         XCTAssertFalse(text.contains("H.264"), text)
@@ -664,8 +676,8 @@ final class ScreenFullScreenTests: XCTestCase {
         vc.stopTapped()
         flushVideo()
         XCTAssertTrue(vc.videoView.isHidden)
-        XCTAssertNil(vc.shownCodec)
-        XCTAssertEqual(vc.mode, .stopped)
+        XCTAssertNil(session.shownCodec)
+        XCTAssertEqual(session.mode, .stopped)
     }
 
     func testVideoFrameDecodedBeforePauseIsNotShown() {
@@ -675,8 +687,8 @@ final class ScreenFullScreenTests: XCTestCase {
         vc.pauseTapped()
         flushVideo()
         XCTAssertTrue(vc.videoView.isHidden)
-        XCTAssertNil(vc.shownCodec)
-        XCTAssertEqual(vc.mode, .paused)
+        XCTAssertNil(session.shownCodec)
+        XCTAssertEqual(session.mode, .paused)
     }
 
     func testFrameCallbackAfterStopOrPauseIsIgnoredEvenWithoutAReset() {
@@ -688,8 +700,8 @@ final class ScreenFullScreenTests: XCTestCase {
         vc.stopTapped()
         pipeline.onFrame?(late)
         XCTAssertTrue(vc.videoView.isHidden)
-        XCTAssertNil(vc.shownCodec)
-        XCTAssertNil(vc.shownSize?.width)
+        XCTAssertNil(session.shownCodec)
+        XCTAssertNil(session.shownSize?.width)
     }
 
     func testPayloadSubmittedBeforeStopIsNeverDecoded() {
@@ -709,8 +721,8 @@ final class ScreenFullScreenTests: XCTestCase {
         XCTAssertTrue(isShown(vc.videoView))
         vc.stopTapped()
         XCTAssertTrue(vc.videoView.isHidden)
-        XCTAssertNil(vc.shownCodec)
-        XCTAssertNil(vc.shownSize?.width)
+        XCTAssertNil(session.shownCodec)
+        XCTAssertNil(session.shownSize?.width)
 
         vc.startTapped()
         feedVideo(H264Fixture.pFrame(time: 2))
@@ -726,9 +738,9 @@ final class ScreenFullScreenTests: XCTestCase {
         h.emit(transport, .data(H264Fixture.frame(H264Fixture.keyframe(time: 1))))
         flushVideo()
         XCTAssertTrue(isShown(vc.videoView))
-        XCTAssertEqual(vc.shownCodec, .h264)
-        XCTAssertEqual(vc.shownSize?.width, 64)
-        XCTAssertEqual(vc.shownSize?.height, 48)
+        XCTAssertEqual(session.shownCodec, .h264)
+        XCTAssertEqual(session.shownSize?.width, 64)
+        XCTAssertEqual(session.shownSize?.height, 48)
         XCTAssertTrue(vc.messageLabel.isHidden)
     }
 }

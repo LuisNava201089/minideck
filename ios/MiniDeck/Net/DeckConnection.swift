@@ -57,10 +57,13 @@ protocol DeckScreenDelegate: AnyObject {
     /// Diferencia estimada entre el reloj del servidor y el local, en ms
     /// (servidor − local), medida con un ping. Sirve para estimar la latencia del vídeo.
     func connection(_ connection: DeckConnection, didEstimateServerClockOffset offsetMs: Double)
+    /// Cambió el equipo elegido (otro deviceID). Cancela una reanudación pendiente del espejo.
+    func connection(_ connection: DeckConnection, didChangeTarget target: ConnectionTarget?)
 }
 
 extension DeckScreenDelegate {
     func connection(_ connection: DeckConnection, didEstimateServerClockOffset offsetMs: Double) {}
+    func connection(_ connection: DeckConnection, didChangeTarget target: ConnectionTarget?) {}
 }
 
 /// Conexión con el servidor y máquina de estados de reconexión.
@@ -247,7 +250,14 @@ final class DeckConnection {
 
     private func doSetTarget(_ newTarget: ConnectionTarget?, force: Bool) {
         if !force, newTarget == target, isActive { return }
+        let deviceChanged = newTarget?.deviceID != target?.deviceID
         target = newTarget
+        if deviceChanged {
+            deliver { [weak self] in
+                guard let self = self else { return }
+                self.screenDelegate?.connection(self, didChangeTarget: newTarget)
+            }
+        }
         attempt = 0
         manualOnce = false
         guard newTarget != nil else {

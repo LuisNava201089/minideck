@@ -62,14 +62,11 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         view.backgroundColor = Theme.background
         buildLayout()
 
+        // El segundo plano de la conexión y del vídeo lo maneja AppDelegate; aquí solo el brillo.
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             self?.brightness.restore()
             self?.updateDimButton()
-            self?.connection.enterBackground()
-        })
-        observers.append(center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.connection.enterForeground()
         })
         observers.append(center.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             self?.brightness.restore()
