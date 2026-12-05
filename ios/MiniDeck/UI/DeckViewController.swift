@@ -21,8 +21,14 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
 
     private let deviceButton = UIButton(type: .system)
     private let statusDot = UIView()
-    private let statusLabel = UILabel()
-    private let retryButton = UIButton(type: .system)
+    let statusLabel = UILabel()
+    let retryButton = UIButton(type: .system)
+    /// Token rechazado: lleva a emparejar de nuevo. ESQUELETO.
+    let pairButton = UIButton(type: .system)
+    /// Quién abre el emparejamiento; sin él, la Botonera presenta Equipos.
+    var onPairRequest: (() -> Void)?
+    /// El engranaje: lo asigna el contenedor.
+    var onOpenSettings: (() -> Void)?
     private let dimButton = UIButton(type: .system)
     private let messageLabel = UILabel()
     private let emptyLabel = UILabel()
@@ -457,6 +463,9 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         }
         connection.press(id: button.id)
     }
+
+    /// ESQUELETO: cuenta toques para el Diagnóstico.
+    func collectionView(_ collectionView: UICollectionView, didHighlightItemAt indexPath: IndexPath) {}
 
     private let spacing: CGFloat = 14
 

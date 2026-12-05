@@ -19,6 +19,26 @@ protocol ScreenSessionObserver: AnyObject {
     func screenSessionWantsControls(_ session: ScreenSession)
 }
 
+/// Avisa cada cambio de modo (el punto verde de la barra). Referencia débil,
+/// hilo principal. ESQUELETO: se completa en el commit siguiente.
+protocol ScreenSessionModeObserver: AnyObject {
+    func screenSession(_ session: ScreenSession, didChangeMode mode: ScreenSession.Mode)
+}
+
+/// Contadores para el Diagnóstico: solo suman. ESQUELETO.
+struct ScreenSessionStats: Equatable {
+    var framesDecoded = 0
+    var framesShown = 0
+    var framesOffscreen = 0
+    var decoderFailures = 0
+    var resyncs = 0
+    var ladderDrops = 0
+    var backgroundCycles = 0
+    var resumes = 0
+    var resumesCancelled = 0
+    var memoryWarnings = 0
+}
+
 /// Dueño del espejo de pantalla: vive en AppDelegate junto con la conexión,
 /// así que cambiar de vista o destruir la de Pantalla no corta nada.
 ///
@@ -60,6 +80,8 @@ final class ScreenSession: DeckScreenDelegate {
     private let decoder: ScreenDecoder
     private let pipeline: ScreenVideoPipeline
     private weak var observer: ScreenSessionObserver?
+    weak var modeObserver: ScreenSessionModeObserver?
+    private(set) var stats = ScreenSessionStats()
 
     private(set) var mode: Mode = .stopped
     private(set) var monitors: [ScreenMonitor] = []

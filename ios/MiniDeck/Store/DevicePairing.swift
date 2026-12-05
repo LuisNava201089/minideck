@@ -46,9 +46,13 @@ final class DevicePairing {
         self.makeClient = makeClient
     }
 
+    /// Hay un envío en curso. ESQUELETO.
+    var isPairing: Bool { return false }
+
     /// `valid` viene de `DeviceValidator.validatePairing`.
+    @discardableResult
     func pair(_ valid: DeviceValidator.Valid, code: String,
-              completion: @escaping (Result<Device, Failure>) -> Void) {
+              completion: @escaping (Result<Device, Failure>) -> Void) -> Bool {
         client?.cancel()
         let client = makeClient()
         self.client = client
@@ -70,6 +74,7 @@ final class DevicePairing {
                 completion(.success(device))
             }
         }
+        return true
     }
 
     /// Cancela el intento en curso sin llamar a su `completion`.

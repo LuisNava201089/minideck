@@ -419,44 +419,50 @@ final class ScreenFullScreenTests: XCTestCase {
         XCTAssertEqual(session.mode, .paused)
     }
 
-    // MARK: - Barra de pestañas
+    // MARK: - Barra inferior (antes, de pestañas)
 
-    private func embedInTabBar() -> UITabBarController {
-        let tabs = UITabBarController()
-        tabs.viewControllers = [UIViewController(), vc]
-        return tabs
+    /// El contenedor visto desde Pantalla: solo recibe "ocultar / mostrar la barra".
+    private final class BarHostSpy: UIViewController, BottomBarHosting {
+        private(set) var barHidden = false
+        func setBottomBarHidden(_ hidden: Bool) { barHidden = hidden }
+    }
+
+    private func embedInTabBar() -> BarHostSpy {
+        let host = BarHostSpy()
+        host.addChild(vc)
+        return host
     }
 
     func testTabBarIsHiddenOnStartAndShownOnStop() {
         let tabs = embedInTabBar()
-        XCTAssertFalse(tabs.tabBar.isHidden)
+        XCTAssertFalse(tabs.barHidden)
         startRunning()
-        XCTAssertTrue(tabs.tabBar.isHidden)
+        XCTAssertTrue(tabs.barHidden)
         vc.stopTapped()
-        XCTAssertFalse(tabs.tabBar.isHidden)
+        XCTAssertFalse(tabs.barHidden)
     }
 
     func testTabBarComesBackWhenLeavingFullScreenByButton() {
         let tabs = embedInTabBar()
         startRunning()
         vc.fullScreenTapped()
-        XCTAssertFalse(tabs.tabBar.isHidden)
+        XCTAssertFalse(tabs.barHidden)
         vc.fullScreenTapped()
-        XCTAssertTrue(tabs.tabBar.isHidden)
+        XCTAssertTrue(tabs.barHidden)
     }
 
     func testTabBarComesBackWhenTheConnectionIsLost() {
         let tabs = embedInTabBar()
         startRunning()
         session.connection(h.conn, screenDidChange: .connecting)
-        XCTAssertFalse(tabs.tabBar.isHidden)
+        XCTAssertFalse(tabs.barHidden)
     }
 
     func testTabBarComesBackWhenLeavingTheTab() {
         let tabs = embedInTabBar()
         startRunning()
         vc.viewDidDisappear(false)
-        XCTAssertFalse(tabs.tabBar.isHidden)
+        XCTAssertFalse(tabs.barHidden)
     }
 
     // MARK: - Respaldo cuando falla el vídeo

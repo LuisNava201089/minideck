@@ -58,6 +58,14 @@ final class DevicesViewController: UITableViewController {
         presentPairForm(draft: nil, error: nil)
     }
 
+    /// Se puede mandar un código (no hay otro envío en curso). ESQUELETO.
+    var canSubmitPairing: Bool { return true }
+
+    /// Manda el código, como el botón Emparejar del formulario.
+    func submitPairing(name: String, host: String, port: String, code: String) {
+        startPairing(PairDraft(name: name, host: host, port: port, code: code))
+    }
+
     private func updateFooter() {
         guard store.devices.isEmpty else {
             tableView.tableFooterView = UIView()

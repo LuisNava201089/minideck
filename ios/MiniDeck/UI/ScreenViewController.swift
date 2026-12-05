@@ -51,6 +51,8 @@ final class ScreenViewController: UIViewController, ScreenSessionObserver {
     let stopButton = UIButton(type: .system)
     let diagnosticsLabel = UILabel()
     private(set) var threeFingerTap: UITapGestureRecognizer?
+    /// Enganchada a la sesión (su página está a la vista). ESQUELETO.
+    var isAttached: Bool { return false }
 
     init(session: ScreenSession,
          diagnostics: @escaping () -> String,

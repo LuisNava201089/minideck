@@ -94,6 +94,16 @@ final class DeckConnection {
         return min(maxDelay, 1 << exponent)
     }
 
+    /// ESQUELETO: espera con jitter (se completa en el commit siguiente).
+    static func retryDelay(attempt: Int, factor: Double, maxDelay: Int = 30) -> TimeInterval {
+        return TimeInterval(backoffDelay(attempt: attempt, maxDelay: maxDelay)) * factor
+    }
+
+    /// Motivo visible cuando el servidor rechaza el saludo con un error que no es auth_failed.
+    static func handshakeRejectedText(_ code: String) -> String {
+        return "El servidor rechazó la conexión (\(code))"
+    }
+
     let queue: DispatchQueue
     /// Se asigna y se lee en el hilo de `deliver` (main en la app).
     weak var delegate: DeckConnectionDelegate?
@@ -152,7 +162,8 @@ final class DeckConnection {
          timing: Timing = Timing(),
          tokenProvider: @escaping (UUID) -> String?,
          makeTransport: ((String, UInt16, DispatchQueue) -> Transport)? = nil,
-         deliver: ((@escaping () -> Void) -> Void)? = nil) {
+         deliver: ((@escaping () -> Void) -> Void)? = nil,
+         jitter: (() -> Double)? = nil) {
         self.queue = queue
         self.clock = clock ?? DispatchClock(queue: queue)
         self.version = version

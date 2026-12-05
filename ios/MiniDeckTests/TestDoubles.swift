@@ -185,7 +185,8 @@ final class Harness {
     let recorder: Recorder
     let conn: DeckConnection
 
-    init() {
+    /// `jitter`: factor fijo del backoff (en la app es al azar entre 0,8 y 1,2).
+    init(jitter: Double = 1.0) {
         let queue = DispatchQueue(label: "test.deck")
         let clock = FakeClock()
         let factory = FakeFactory()
@@ -199,7 +200,8 @@ final class Harness {
             version: "0.2.0",
             tokenProvider: { box.tokens[$0] },
             makeTransport: { host, port, _ in factory.make(host: host, port: port) },
-            deliver: { $0() })
+            deliver: { $0() },
+            jitter: { jitter })
         conn.delegate = recorder
         self.queue = queue
         self.clock = clock
