@@ -124,6 +124,10 @@ final class RootContainerTests: XCTestCase {
     /// Regla dura: cambiar de vista nunca detiene ni reinicia el vídeo.
     func testChangingPagesNeverStopsTheVideo() {
         startVideoOnScreen()
+        // El servidor contesta la lista de monitores (sin ella, ScreenSession la
+        // vuelve a pedir al reaparecer: comportamiento previo, solo lectura).
+        session.connection(h.conn, didReceive: [ScreenMonitor(index: 0, name: "Monitor de prueba",
+                                                              width: 1920, height: 1080)], error: nil)
         let before = screenActions()
         XCTAssertTrue(before.contains("start"))
         for page in [RootContainerViewController.Page.deck, .metrics, .screen, .deck, .metrics] {
