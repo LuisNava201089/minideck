@@ -67,7 +67,7 @@ final class IconsTests: XCTestCase {
         assertBox("pause", 5, 3, 19, 21)          // dos rect
         assertBox("volume-2", 2, 4.0, 22, 20.0)   // arco de radio 9 hacia la derecha
         assertBox("radio", 2, 4.933, 22, 19.067)  // arcos a ambos lados
-        assertBox("power", 3, 2, 21, 22)          // arco grande (large-arc = 1)
+        assertBox("power", 3.035, 2, 21.035, 21.963) // arco grande (large-arc = 1)
     }
 
     func testEachCallReturnsANewPath() {

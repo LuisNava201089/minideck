@@ -1,0 +1,2 @@
+# scripts/gen-icons.mjs --check compara byte a byte: siempre LF, también en Windows.
+ios/MiniDeck/UI/Icons.generated.swift text eol=lf

@@ -380,7 +380,7 @@ enum Messages {
                 kind = .action
             }
             return DeckButton(id: id, label: label, color: b["color"] as? String ?? "", kind: kind, obs: obsBinding(b),
-                              mic: strictBool(b["mic"]) ?? false)
+                              mic: strictBool(b["mic"]) ?? false, icon: b["icon"] as? String)
         }
     }
 
