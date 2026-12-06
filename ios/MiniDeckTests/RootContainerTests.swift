@@ -124,18 +124,48 @@ final class RootContainerTests: XCTestCase {
     /// Regla dura: cambiar de vista nunca detiene ni reinicia el vídeo.
     func testChangingPagesNeverStopsTheVideo() {
         startVideoOnScreen()
-        // El servidor contesta la lista de monitores (sin ella, ScreenSession la
-        // vuelve a pedir al reaparecer: comportamiento previo, solo lectura).
-        session.connection(h.conn, didReceive: [ScreenMonitor(index: 0, name: "Monitor de prueba",
-                                                              width: 1920, height: 1080)], error: nil)
+        // "list" es de solo lectura y ScreenSession la repite al reaparecer si aún
+        // no hay lista: se filtra, y todo lo demás debe quedar exactamente igual.
         let before = screenActions()
         XCTAssertTrue(before.contains("start"))
         for page in [RootContainerViewController.Page.deck, .metrics, .screen, .deck, .metrics] {
             root.select(page)
         }
         XCTAssertEqual(root.currentPage, .metrics)
-        XCTAssertEqual(screenActions(), before, "cambiar de vista no manda nada al servidor")
+        XCTAssertEqual(screenActions().filter { $0 != "list" }, before.filter { $0 != "list" },
+                       "cambiar de vista no manda nada al servidor salvo la lista")
         XCTAssertEqual(session.mode, .running)
+    }
+
+    /// Sin lista de monitores, al volver a Pantalla se pide `list`, y solo eso.
+    func testReturningToScreenWithoutMonitorListSendsListButNeverStartOrStop() {
+        startVideoOnScreen()
+        let before = screenActions()
+        XCTAssertTrue(before.contains("start"))
+        XCTAssertFalse(before.contains("stop"))
+        root.select(.metrics)
+        let listsBefore = screenActions().filter { $0 == "list" }.count
+        root.select(.screen)
+        let after = screenActions()
+        XCTAssertGreaterThan(after.filter { $0 == "list" }.count, listsBefore, "al volver se manda list")
+        XCTAssertEqual(after.filter { $0 == "start" }.count, before.filter { $0 == "start" }.count,
+                       "no se manda otro start")
+        XCTAssertFalse(after.contains("stop"), "no se manda stop")
+        XCTAssertEqual(session.mode, .running)
+    }
+
+    /// Detenido a mitad del deslizamiento hacia Pantalla, Pantalla cuenta como
+    /// visible (se ve a medias): su vista aparece y el vídeo sigue en vivo.
+    func testHalfwayToScreenCountsAsVisibleAndTheVideoKeepsRunning() {
+        startVideoOnScreen()
+        root.select(.deck)
+        XCTAssertFalse(root.screen.isAttached)
+        let width = root.scrollView.bounds.width
+        root.scrollView.contentOffset = CGPoint(x: width * 0.5, y: 0)
+        root.scrollViewDidScroll(root.scrollView)
+        XCTAssertTrue(root.screen.isAttached, "a medio camino Pantalla es visible")
+        XCTAssertEqual(session.mode, .running, "el vídeo sigue en vivo")
+        XCTAssertFalse(screenActions().contains("stop"))
     }
 
     // MARK: - Brillo e idle timer (prueba propia del plan)
