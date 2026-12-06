@@ -5,6 +5,7 @@ import type { ImageTools } from "./image-tools.ts";
 import { createLinuxPlatform } from "./linux.ts";
 import { createMacosPlatform } from "./macos.ts";
 import type { Mic } from "./mic.ts";
+import type { MetricsProvider } from "./metrics.ts";
 import type { ScreenBackend, ScreenOptions } from "./screen.ts";
 import { createWindowsPlatform } from "./windows.ts";
 
@@ -45,6 +46,8 @@ export interface Platform {
   createKeyboard(): Keyboard;
   /** Micrófono por defecto. No abre nada hasta la primera llamada. */
   createMic(): Mic;
+  /** Métricas del PC (GPU, red, discos). Cada campo ausente o null = no disponible. No lanza nada hasta que se usa. */
+  createMetrics(): MetricsProvider;
   /** Captura de pantalla. No lanza ningún proceso hasta que se usa. */
   createScreen(options: ScreenOptions): ScreenBackend;
   /**

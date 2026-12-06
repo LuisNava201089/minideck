@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { exactCase, linuxDataDir, sameOrInside } from "./data-dir.ts";
 import type { Env } from "./data-dir.ts";
 import type { Platform } from "./index.ts";
+import { createUnixMetrics } from "./metrics.ts";
 import { unsupportedMic } from "./mic.ts";
 import { ensureOwnerOnlyDir, writeOwnerOnlyFile } from "./posix.ts";
 import type { DirFs } from "./posix.ts";
@@ -34,6 +35,7 @@ export function createLinuxPlatform(deps: LinuxDeps = {}): Platform {
       return { tap };
     },
     createMic: () => unsupportedMic("Linux"),
+    createMetrics: createUnixMetrics,
     createScreen: () => unsupportedScreen("Linux"),
     writePrivateFile(file, data) {
       writeOwnerOnlyFile(file, data);

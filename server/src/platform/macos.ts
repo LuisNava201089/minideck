@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import { foldCase, macosDataDir, sameOrInside } from "./data-dir.ts";
 import type { Platform } from "./index.ts";
+import { createUnixMetrics } from "./metrics.ts";
 import { unsupportedMic } from "./mic.ts";
 import { defaultSpawnPicker, runPicker } from "./pick-file.ts";
 import type { SpawnPicker } from "./pick-file.ts";
@@ -35,6 +36,7 @@ export function createMacosPlatform(deps: MacosDeps = {}): Platform {
     createKeyboard: () => createRobotKeyboard(deps.loadRobot),
     createMic: () => unsupportedMic("macOS"),
     // Pendiente: avfoundation (ffmpeg -f avfoundation -list_devices). Hasta entonces, un error claro.
+    createMetrics: createUnixMetrics,
     createScreen: () => unsupportedScreen("macOS"),
     writePrivateFile(file, data) {
       writeOwnerOnlyFile(file, data);

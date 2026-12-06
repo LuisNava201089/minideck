@@ -25,6 +25,7 @@ import { createIconStore } from "./icon-store.ts";
 import { EXIT_MIGRATE_ERROR, MIGRATE_FLAG, migrate } from "./migrate.ts";
 import type { MigrateFs } from "./migrate.ts";
 import { createInterface } from "node:readline";
+import { MetricsHub } from "./metrics.ts";
 import { MicMonitor } from "./mic.ts";
 import type { MicState } from "./mic.ts";
 import { isPrivateIPv4 } from "./net.ts";
@@ -313,6 +314,13 @@ export function start(options: StartOptions): Server {
       })
     : undefined;
 
+  // Métricas del PC: nvidia-smi solo corre mientras haya un iPad suscrito.
+  const metrics = new MetricsHub({
+    ...options.platform.createMetrics(),
+    host: options.hostName ?? hostname(),
+    mirror: screen ? () => screen.mirrorState() : null,
+  });
+
   const keyboard = options.platform.createKeyboard();
   const run = (action: Action, context: RunContext): Promise<void> =>
     runAction(
@@ -335,6 +343,7 @@ export function start(options: StartOptions): Server {
     obs,
     mic,
     screen,
+    metrics,
     multiLock,
     iconImages: iconStore,
   });
@@ -347,6 +356,10 @@ export function start(options: StartOptions): Server {
     server.on("close", () => process.off("exit", killCaptures));
   }
   server.on("close", () => mic.stop());
+  // Como la captura: una salida sin server.close() tampoco deja nvidia-smi huérfano.
+  const killMetrics = (): void => metrics.stop();
+  process.on("exit", killMetrics);
+  server.on("close", () => process.off("exit", killMetrics));
   if (obs) {
     server.on("close", () => void obs.stop());
     obs.start();

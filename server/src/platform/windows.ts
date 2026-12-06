@@ -14,7 +14,10 @@ import { createRobotKeyboard } from "./robot.ts";
 import type { RobotLoader } from "./robot.ts";
 import { createWindowsImageTools } from "./windows-icon.ts";
 import type { SpawnIcon } from "./windows-icon.ts";
+import { createGpuSource } from "./gpu.ts";
+import { createFsDisks, windowsDriveRoots } from "./metrics.ts";
 import { createWindowsMic } from "./windows-mic.ts";
+import { createWindowsNet } from "./windows-net.ts";
 import { createWindowsScreen } from "./windows-screen.ts";
 
 export interface RunResult {
@@ -156,6 +159,11 @@ export function createWindowsPlatform(deps: WindowsDeps = {}): Platform {
     localPath: drivePath,
     createKeyboard: () => createRobotKeyboard(deps.loadRobot),
     createMic: () => createWindowsMic({ powershell: system32("WindowsPowerShell", "v1.0", "powershell.exe") }),
+    createMetrics: () => ({
+      gpu: createGpuSource(),
+      net: createWindowsNet({ powershell: system32("WindowsPowerShell", "v1.0", "powershell.exe") }),
+      disks: createFsDisks({ roots: windowsDriveRoots }),
+    }),
     createScreen: (options) => createWindowsScreen(options),
     writePrivateFile(file, data, warn) {
       // En Windows el modo 0600 no hace nada: los permisos son ACL. El archivo

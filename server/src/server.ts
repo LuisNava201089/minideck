@@ -14,6 +14,7 @@ import type { PairingSession } from "./pairing.ts";
 import type { Monitor } from "./platform/screen.ts";
 import { inactiveScreen, parseScreenRequest, screenClock, screenErrorCode } from "./screen.ts";
 import type { ScreenRequest, ScreenSink } from "./screen.ts";
+import type { MetricsSink } from "./metrics.ts";
 
 export const HELLO_TIMEOUT_MS = 3000;
 /** Antes de autenticar no hay motivo para aceptar frames grandes. */
@@ -80,6 +81,19 @@ export interface ScreenFeed {
   stop(): void;
 }
 
+/** Métricas del PC (MetricsHub). Sin esto, metrics_subscribe responde metrics_disabled. */
+export interface MetricsFeed {
+  /** Idempotente: el mismo sink dos veces cuenta una. */
+  subscribe(sink: MetricsSink): void;
+  /** Idempotente. Si era el último, deja de medir. */
+  unsubscribe(sink: MetricsSink): void;
+  /** Deja de medir y suelta a todos. Idempotente. */
+  stop(): void;
+}
+
+/** Un mensaje de métricas no se encola si el socket ya tiene tanto sin escribir. */
+export const METRICS_BACKLOG_MAX = 64 * 1024;
+
 export interface DeckServerOptions {
   token: string;
   host: string;
@@ -102,6 +116,8 @@ export interface DeckServerOptions {
   mic?: MicFeed;
   /** Espejo de pantalla. El servidor lo detiene al cerrarse. */
   screen?: ScreenFeed;
+  /** Métricas del PC. El servidor lo detiene al cerrarse. */
+  metrics?: MetricsFeed;
   /**
    * Candado de "una multi a la vez". Se comparte con el botón Probar del
    * panel: dos multis mezclarían sus teclas aunque una venga del PC.
@@ -309,6 +325,16 @@ export function createDeckServer(options: DeckServerOptions): Server {
     };
     server.on("close", () => screen.stop());
   }
+  if (options.metrics) {
+    // Igual que la pantalla: el proceso de nvidia-smi se corta al PEDIR el cierre.
+    const metrics = options.metrics;
+    const close = server.close.bind(server);
+    server.close = (callback?: (err?: Error) => void) => {
+      metrics.stop();
+      return close(callback);
+    };
+    server.on("close", () => metrics.stop());
+  }
   if (options.mic) {
     const unsubscribe = options.mic.subscribe((state) => {
       if (view.micInUse) broadcast({ type: "micState", ...state });
@@ -449,6 +475,7 @@ export function createDeckServer(options: DeckServerOptions): Server {
      */
     const stopTimers = (): void => {
       options.screen?.unsubscribe(screenSink);
+      options.metrics?.unsubscribe(metricsSink);
       gone.abort();
       clearTimeout(helloTimer);
       clearTimeout(idleTimer);
@@ -516,6 +543,12 @@ export function createDeckServer(options: DeckServerOptions): Server {
      * llega, y el hub deja de mandar (hasta el próximo keyframe) cuando
      * backlog() pasa de su tope. Así lo pendiente tampoco crece sin límite.
      */
+    const metricsSink: MetricsSink = {
+      send: (message) => {
+        if (closed || socket.destroyed || socket.writableLength > METRICS_BACKLOG_MAX) return;
+        send(message);
+      },
+    };
     const screenSink: ScreenSink = {
       frame(jpeg) {
         if (closed || socket.destroyed || frameInFlight || socket.writableLength > 0) return;
@@ -562,6 +595,7 @@ export function createDeckServer(options: DeckServerOptions): Server {
     socket.on("end", () => {
       gone.abort();
       options.screen?.unsubscribe(screenSink);
+      options.metrics?.unsubscribe(metricsSink);
     });
 
     socket.on("close", () => {
@@ -659,6 +693,12 @@ export function createDeckServer(options: DeckServerOptions): Server {
           return;
         case "screen":
           handleScreen(msg);
+          return;
+        case "metrics_subscribe":
+        case "metrics_unsubscribe":
+          if (!options.metrics) send({ type: "error", error: "metrics_disabled" });
+          else if (msg.type === "metrics_subscribe") options.metrics.subscribe(metricsSink);
+          else options.metrics.unsubscribe(metricsSink);
           return;
         case "iconImage":
           handleIconImage(msg.hash);
