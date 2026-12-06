@@ -8,7 +8,8 @@
 //   revisada (un DNS que cambia entre el chequeo y la conexión no lo esquiva).
 //   Una IP literal en la URL se revisa antes (node no llama al lookup).
 // - Redirecciones a mano, como mucho 3, y cada una pasa por lo mismo.
-// - Plazo total de 5 s; como mucho 256 KB (se corta al pasarse).
+// - Plazo total de 5 s; como mucho 1 MB (se corta al pasarse). Es el tope de la
+//   descarga previa a la conversión; lo que se guarda sigue siendo PNG ≤256×256 y ≤256 KB.
 // - Si /apple-touch-icon.png y /favicon.ico no sirven, se baja la página (mismos
 //   topes) y se busca su <link rel=icon|apple-touch-icon> con un extractor de
 //   texto; el href se resuelve contra la URL final y se baja por el mismo camino.
@@ -23,7 +24,7 @@ import { isBlockedAddress } from "./net-guard.ts";
 import { sniffImage } from "./png.ts";
 
 export const FAVICON_TIMEOUT_MS = 5000;
-export const FAVICON_MAX_BYTES = 256 * 1024;
+export const FAVICON_MAX_BYTES = 1024 * 1024;
 export const FAVICON_MAX_REDIRECTS = 3;
 
 /** Lo que se pide, en orden, en el origen de la página. */
