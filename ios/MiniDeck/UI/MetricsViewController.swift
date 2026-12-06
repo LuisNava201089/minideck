@@ -4,8 +4,8 @@ import UIKit
 /// CPU, GPU, Memoria, Red, Discos y Espejo, de a tres por fila. Las tarjetas
 /// sin ningún dato no aparecen (ver `MetricsCards`).
 ///
-/// Avisa a la suscripción cuándo está a la vista: el contenedor le reenvía las
-/// apariciones solo mientras la página se ve.
+/// Solo dibuja lo que dice la suscripción. Cuándo está a la vista lo decide el
+/// contenedor: asentada en Métricas y a la vista 1 s (asomarla no cuenta).
 final class MetricsViewController: UIViewController {
     static let noDataText = "Sin datos del equipo"
     static let waitingText = "Esperando datos del equipo…"
@@ -44,16 +44,6 @@ final class MetricsViewController: UIViewController {
             self?.render(display)
         }
         render(subscription?.display ?? .waiting)
-    }
-
-    override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
-        subscription?.setVisible(true)
-    }
-
-    override func viewWillDisappear(_ animated: Bool) {
-        super.viewWillDisappear(animated)
-        subscription?.setVisible(false)
     }
 
     /// Lo que muestra la vista según la suscripción.

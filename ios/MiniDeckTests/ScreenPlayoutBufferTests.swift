@@ -229,6 +229,8 @@ final class ScreenLoadGovernorTests: XCTestCase {
         XCTAssertEqual(ScreenLoadGovernor.highDepth, 12)
         XCTAssertEqual(ScreenLoadGovernor.sustain, 1.5)
         XCTAssertEqual(ScreenLoadGovernor.stablePeriod, 60)
+        XCTAssertEqual(ScreenLoadGovernor.relapseWindow, 600)
+        XCTAssertEqual(ScreenLoadGovernor.maxStablePeriod, 600)
         XCTAssertLessThan(ScreenLoadGovernor.highDepth, ScreenVideoPipeline.maxQueued, "baja antes del desborde")
         XCTAssertLessThan(ScreenLoadGovernor.lowDepth, ScreenLoadGovernor.highDepth)
     }
@@ -302,14 +304,14 @@ final class ScreenLoadGovernorTests: XCTestCase {
         XCTAssertEqual(waits, [60, 120, 240, 480, 600, 600])
     }
 
-    func testARelapseAfterTwoMinutesKeepsTheWait() {
+    func testARelapseAfterTenMinutesKeepsTheWait() {
         var governor = ScreenLoadGovernor()
         _ = sample(&governor, 12, at: 0)
         _ = sample(&governor, 12, at: 1.5)
         _ = sample(&governor, 1, at: 2)
         XCTAssertEqual(sample(&governor, 1, at: 62), .up)
-        _ = sample(&governor, 12, at: 200)
-        XCTAssertEqual(sample(&governor, 12, at: 201.5), .down)
+        _ = sample(&governor, 12, at: 662)
+        XCTAssertEqual(sample(&governor, 12, at: 663.5), .down)
         XCTAssertEqual(governor.stableNeeded, 60)
     }
 

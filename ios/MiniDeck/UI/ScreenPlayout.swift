@@ -14,11 +14,20 @@ protocol FrameTicker: AnyObject {
 }
 
 /// CADisplayLink en el runloop principal, en modo `.common`: sigue latiendo
-/// mientras se desliza entre vistas. El link retiene a un intermediario que
-/// apunta débil al ticker, así que soltar el ticker lo apaga.
+/// mientras se desliza entre vistas (el runloop corre en modo tracking). El
+/// link retiene a un intermediario que apunta débil al ticker, así que soltar
+/// el ticker lo apaga. Runloop y modo se inyectan solo para probarlos.
 final class DisplayLinkTicker: FrameTicker {
     var onTick: (() -> Void)?
+    /// Dónde se agrega el link (la app: el principal, en `.common`).
+    let runLoop: RunLoop
+    let mode: RunLoop.Mode
     private var link: CADisplayLink?
+
+    init(runLoop: RunLoop = .main, mode: RunLoop.Mode = .common) {
+        self.runLoop = runLoop
+        self.mode = mode
+    }
 
     var isRunning: Bool {
         return link != nil
@@ -29,7 +38,7 @@ final class DisplayLinkTicker: FrameTicker {
         let proxy = DisplayLinkProxy(owner: self)
         let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.fire))
         link.preferredFramesPerSecond = 60
-        link.add(to: .main, forMode: .common)
+        link.add(to: runLoop, forMode: mode)
         self.link = link
     }
 
@@ -276,14 +285,17 @@ struct ScreenPlayoutBuffer<Item> {
 /// espera del pipeline (antes del desborde de `ScreenVideoPipeline.maxQueued`).
 /// - Cola ≥ `highDepth` durante `sustain` seguidos → bajar.
 /// - Cola < `lowDepth` (sin fallos ni desbordes) durante `stableNeeded` → subir.
-/// - Histéresis: si vuelve a bajar antes de `relapseWindow` desde que subió,
-///   la espera para subir se duplica, hasta `maxStablePeriod`.
+/// - Histéresis: si vuelve a bajar antes de `relapseWindow` (10 min) desde que
+///   subió, la espera para subir se duplica (60 → 120 → 240 → 480, tope
+///   `maxStablePeriod`). Una carga al límite queda en una subida cada 10 min.
+/// - La espera vuelve a `stablePeriod` solo tras `relapseWindow` sin bajar
+///   desde la última subida.
 struct ScreenLoadGovernor: Equatable {
     static let highDepth = 12
     static let lowDepth = 4
     static let sustain: TimeInterval = 1.5
     static let stablePeriod: TimeInterval = 60
-    static let relapseWindow: TimeInterval = 120
+    static let relapseWindow: TimeInterval = 600
     static let maxStablePeriod: TimeInterval = 600
 
     enum Decision: Equatable {
@@ -301,6 +313,11 @@ struct ScreenLoadGovernor: Equatable {
     private var lastUpAt: TimeInterval?
 
     mutating func sample(depth: Int, at now: TimeInterval, canGoDown: Bool, canGoUp: Bool) -> Decision {
+        if let up = lastUpAt, now - up >= ScreenLoadGovernor.relapseWindow - ScreenLoadGovernor.tolerance {
+            // 10 min estables desde la última subida: ya no hay recaída posible.
+            stableNeeded = ScreenLoadGovernor.stablePeriod
+            lastUpAt = nil
+        }
         if depth >= ScreenLoadGovernor.highDepth {
             calmSince = nil
             let since = highSince ?? now

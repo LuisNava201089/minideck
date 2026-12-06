@@ -366,11 +366,13 @@ final class MetricsConnectionTests: XCTestCase {
         let h = Harness()
         let sender = FakeMetricsSender()
         let sub = MetricsSubscription(sender: sender, clock: FakeClock())
+        // El contenedor espera 1 s con Métricas asentada antes de suscribir (verificador, punto 5).
+        let clock = FakeClock()
         let root = RootContainerViewController(store: DeviceStore(defaults: defaults), tokens: FakeTokenStore(),
                                                idleTimer: IdleTimerController(provider: MetricsIdleProvider(), clock: FakeClock()),
                                                launchedAt: Date(), connection: h.conn,
                                                screenSession: ScreenSession(connection: h.conn, clock: FakeClock()),
-                                               settings: AppSettings(defaults: defaults), clock: FakeClock(),
+                                               settings: AppSettings(defaults: defaults), clock: clock,
                                                metricsSubscription: sub)
         // Los avisos de la conexión se entregan a mano en el hilo principal.
         h.conn.metricsDelegate = nil
@@ -382,11 +384,13 @@ final class MetricsConnectionTests: XCTestCase {
         sub.connectionChanged(.connected(host: ""))
         XCTAssertEqual(sender.sent, [], "con la Botonera a la vista, nada")
         root.select(.metrics)
+        clock.advance(by: RootContainerViewController.metricsDwellTime)
         XCTAssertEqual(sender.sent, ["sub"])
         root.select(.screen)
         XCTAssertEqual(sender.sent, ["sub", "unsub"])
         sub.received(sampleMetrics)
         root.select(.metrics)
+        clock.advance(by: RootContainerViewController.metricsDwellTime)
         sub.received(sampleMetrics)
         XCTAssertEqual(root.metrics.visibleCards.count, 7)
         sub.received(HostMetrics())
@@ -555,5 +559,34 @@ final class MetricsSettleTests: XCTestCase {
         XCTAssertEqual(sender.sent, ["sub", "unsub"], "al salir de la página se desuscribe")
         clock.advance(by: 3)
         XCTAssertEqual(sender.sent, ["sub", "unsub"])
+    }
+
+    /// Revisión adversarial: un toque a la barra a mitad del frenado corta el
+    /// paginado sin que llegue su fin; no puede quedar "deslizando" para siempre.
+    func testABarTapMidDecelerationStillSubscribesAfterOneSecond() {
+        root.select(.screen)
+        root.scrollViewWillBeginDragging(root.scrollView)
+        drag(to: 1.3)
+        root.scrollViewDidEndDragging(root.scrollView, willDecelerate: true)
+        root.select(.metrics)
+        clock.advance(by: 1)
+        XCTAssertEqual(sender.sent, ["sub"])
+    }
+
+    /// Revisión adversarial: un cambio animado a la página donde ya está no
+    /// mueve nada, así que nunca llega el fin de la animación: no puede dejar
+    /// a Métricas "en movimiento" para siempre.
+    func testAnAnimatedBarChangeToTheSamePageLeavesNothingStuck() {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1024, height: 768))
+        window.rootViewController = root
+        window.isHidden = false
+        root.view.layoutIfNeeded()
+        defer { window.isHidden = true }
+
+        root.select(.metrics)
+        clock.advance(by: 0.5)
+        root.select(.metrics, animated: true)
+        clock.advance(by: 0.5)
+        XCTAssertEqual(sender.sent, ["sub"])
     }
 }

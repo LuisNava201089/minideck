@@ -2,7 +2,8 @@ import Foundation
 
 /// Suscripción a las métricas del equipo (B3a). Está suscrita solo si se cumplen
 /// las tres cosas a la vez: la página Métricas a la vista, la app al frente y la
-/// conexión en `.connected`. Manda `metrics_subscribe` o `metrics_unsubscribe`
+/// conexión en `.connected`. "A la vista" lo decide el contenedor: asentada y
+/// a la vista 1 s o más; asomarla al deslizar no cuenta. Manda `metrics_subscribe` o `metrics_unsubscribe`
 /// solo cuando eso cambia; nunca dos seguidos iguales.
 ///
 /// - Al salir de la página o pasar a segundo plano manda `metrics_unsubscribe`

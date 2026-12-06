@@ -141,6 +141,18 @@ final class ScreenVideoPipeline {
         queue.async { [weak self] in self?.forget() }
     }
 
+    /// Suelta los decodificados que esperan al hilo principal sin tocar la
+    /// sesión del decodificador ni la generación (aviso de memoria): el video
+    /// sigue con el próximo cuadro. Devuelve cuántos soltó. Cualquier hilo.
+    @discardableResult
+    func dropPending() -> Int {
+        lock.lock()
+        let dropped = pending.count
+        pending.removeAll()
+        lock.unlock()
+        return dropped
+    }
+
     // MARK: - En `queue`
 
     private func forget() {

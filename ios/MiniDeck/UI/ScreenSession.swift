@@ -49,7 +49,8 @@ struct ScreenSessionStats: Equatable {
     /// Avisos de memoria.
     var memoryWarnings = 0
     /// Decodificados que salieron del colchón sin mostrarse (recorte, memoria,
-    /// cambio de vista); el decodificador los recibió igual.
+    /// cambio de vista), más los pendientes del pipeline que soltó un aviso
+    /// de memoria; el decodificador los recibió igual.
     var framesDropped = 0
     /// Veces que el colchón se vació esperando el siguiente cuadro.
     var underruns = 0
@@ -419,12 +420,14 @@ final class ScreenSession: DeckScreenDelegate {
         }
     }
 
-    /// Aviso de memoria: se suelta el cuadro guardado y el colchón queda en
-    /// un cuadro; el video sigue.
+    /// Aviso de memoria: se suelta el cuadro guardado, el colchón queda en un
+    /// cuadro y se sueltan los decodificados que esperan al hilo principal.
+    /// El decodificador no se toca: el video sigue.
     func didReceiveMemoryWarning() {
         stats.memoryWarnings += 1
         lastFrame = nil
         stats.framesDropped += buffer?.trim(keepingLast: 1) ?? 0
+        stats.framesDropped += pipeline.dropPending()
     }
 
     // MARK: - Internos
@@ -516,7 +519,7 @@ final class ScreenSession: DeckScreenDelegate {
 
     private func changeStepForLoad(_ step: ScreenVideoLadder.Step, text: (String) -> String) {
         resetPipeline()
-        latencyMs = nil
+        forgetShownFrame()
         switch step {
         case .h264(let width, let height):
             notice = text("\(width)×\(height)")
@@ -525,6 +528,15 @@ final class ScreenSession: DeckScreenDelegate {
         }
         requestStart()
         changed()
+    }
+
+    /// Cambio de escalón (por carga o por fallo): el cuadro guardado y el
+    /// tamaño de la píldora son del escalón anterior. Una vista que se engancha
+    /// antes del primer keyframe nuevo no recibe nada viejo.
+    private func forgetShownFrame() {
+        lastFrame = nil
+        shownSize = nil
+        latencyMs = nil
     }
 
     private func cancelResumeTimer() {
@@ -660,7 +672,7 @@ final class ScreenSession: DeckScreenDelegate {
         case .restart(let step):
             stats.ladderDrops += 1
             resetPipeline()
-            latencyMs = nil
+            forgetShownFrame()
             switch step {
             case .h264(let width, let height):
                 notice = "El iPad no pudo con el video (\(failure.text)): se bajó a \(width)×\(height)"

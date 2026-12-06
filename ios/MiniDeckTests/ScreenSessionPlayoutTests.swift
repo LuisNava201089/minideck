@@ -1104,6 +1104,32 @@ final class ScreenSessionPlayoutTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(beats, 3, "en modo tracking (deslizando) el link sigue latiendo")
     }
 
+    func testTheAppTickerGoesOnTheMainRunLoopInCommonModes() {
+        let ticker = DisplayLinkTicker()
+        XCTAssertEqual(ticker.mode, .common)
+        XCTAssertTrue(ticker.runLoop === RunLoop.main)
+        let app = ScreenSession.forApp(connection: Harness().conn, counters: VideoCounters()).playoutTicker as? DisplayLinkTicker
+        XCTAssertEqual(app?.mode, .common, "la sesión de la app usa el link en .common")
+        XCTAssertTrue(app?.runLoop === RunLoop.main)
+    }
+
+    /// El modo inyectado es el que recibe el link: solo late en ese modo.
+    func testTheInjectedModeIsTheOneTheLinkIsAddedTo() throws {
+        let custom = RunLoop.Mode("minideck.test.ticker")
+        let ticker = DisplayLinkTicker(runLoop: .main, mode: custom)
+        var beats = 0
+        ticker.onTick = { beats += 1 }
+        ticker.start()
+        defer { ticker.stop() }
+        spinMain(custom) { beats >= 1 }
+        guard beats >= 1 else {
+            throw XCTSkip("el simulador no dio latidos de pantalla")
+        }
+        beats = 0
+        spinMain(.default, seconds: 0.3) { false }
+        XCTAssertEqual(beats, 0, "en otro modo no late: el modo inyectado es el que se usa")
+    }
+
     // MARK: - App
 
     func testTheAppSessionUsesTheBufferAndInOrderDelivery() {
