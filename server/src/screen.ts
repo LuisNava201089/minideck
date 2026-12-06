@@ -310,6 +310,10 @@ interface Capture {
   relaunches: number;
   keyTimer: NodeJS.Timeout | undefined;
   maxBacklog: number;
+  /** Cuadros entregados (JPEG o unidades H.264) y la última marca de medida de fps. */
+  frames: number;
+  mark: { at: number; frames: number };
+  measured: number | null;
 }
 
 /**
@@ -369,6 +373,23 @@ export class ScreenHub {
   /** Procesos de captura vivos (para diagnóstico y pruebas). */
   get activePids(): number[] {
     return [...this.captures.values()].flatMap((capture) => (capture.child.pid === undefined ? [] : [capture.child.pid]));
+  }
+
+  /**
+   * Estado del espejo para las métricas, leído de las capturas internas (sin
+   * procesos nuevos). Con varias capturas vale la más vieja. `fps` son los
+   * cuadros que de verdad salieron desde la lectura anterior; null hasta que
+   * hay una ventana de medio segundo.
+   */
+  mirrorState(now: number = Date.now()): { live: boolean; fps: number | null; encoder: string | null } {
+    const capture = this.captures.values().next().value;
+    if (this.stopped || !capture) return { live: false, fps: null, encoder: null };
+    const elapsed = now - capture.mark.at;
+    if (elapsed >= 500) {
+      capture.measured = Math.round(((capture.frames - capture.mark.frames) / elapsed) * 10_000) / 10;
+      capture.mark = { at: now, frames: capture.frames };
+    }
+    return { live: true, fps: capture.measured, encoder: capture.codec };
   }
 
   /** Monitores con captura en curso (uno por captura: puede repetirse si hay dos formatos). */
@@ -559,6 +580,9 @@ export class ScreenHub {
       relaunches: 0,
       keyTimer: undefined,
       maxBacklog: Math.max(SCREEN_MIN_BACKLOG, Math.round((bitrate * 1000 * SCREEN_BACKLOG_MS) / 8000)),
+      frames: 0,
+      mark: { at: Date.now(), frames: 0 },
+      measured: null,
     };
     this.captures.set(key, capture);
     this.wire(capture);
@@ -654,6 +678,7 @@ export class ScreenHub {
       capture.height = size.height;
       for (const sink of [...capture.subs]) sink.state(this.stateOf(capture, sink));
     }
+    capture.frames++;
     for (const sink of [...capture.subs]) sink.frame(jpeg);
   }
 
@@ -661,6 +686,7 @@ export class ScreenHub {
     // Sin imagen (solo cabeceras o basura entre dos AUD) no hay nada que mandar.
     if (!unit.vcl) return;
     capture.units++;
+    capture.frames++;
     if (unit.sps && unit.pps) capture.params = parameterSets(unit.sps, unit.pps);
     let data = unit.data;
     if (unit.idr && !(unit.sps && unit.pps)) {

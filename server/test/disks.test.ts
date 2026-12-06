@@ -1,0 +1,115 @@
+// Discos con un statfs falso: ninguna prueba lee las unidades reales ni lanza procesos.
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createUnixMetrics, createFsDisks, windowsDriveRoots } from "../src/platform/metrics.ts";
+import type { FsStat } from "../src/platform/metrics.ts";
+import { createLinuxPlatform } from "../src/platform/linux.ts";
+import { createMacosPlatform } from "../src/platform/macos.ts";
+import { createWindowsPlatform } from "../src/platform/windows.ts";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const stat = (over: Partial<FsStat> = {}): FsStat => ({ bsize: 4096, blocks: 1_000_000, bfree: 300_000, bavail: 250_000, ...over });
+
+describe("createFsDisks", () => {
+  it("nombre, % usado (bloques menos libres) y total en MiB", async () => {
+    const disks = createFsDisks({ roots: () => ["C:\\"], statfs: async () => stat() });
+    expect(await disks()).toEqual([{ name: "C:", usedPct: 70, total: 3906 }]);
+  });
+  it("la raíz de un sistema posix se llama /", async () => {
+    const disks = createFsDisks({ roots: () => ["/"], statfs: async () => stat() });
+    expect((await disks())[0]!.name).toBe("/");
+  });
+  it("un decimal en el porcentaje", async () => {
+    const disks = createFsDisks({ roots: () => ["C:\\"], statfs: async () => stat({ blocks: 3, bfree: 1 }) });
+    expect((await disks())[0]!.usedPct).toBe(66.7);
+  });
+  it("una unidad cuyo statfs falla se omite y las demás salen", async () => {
+    const disks = createFsDisks({
+      roots: () => ["C:\\", "D:\\", "E:\\"],
+      statfs: async (p) => {
+        if (p.startsWith("D")) throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+        return stat();
+      },
+    });
+    expect((await disks()).map((d) => d.name)).toEqual(["C:", "E:"]);
+  });
+  it("un statfs que no responde (unidad de red caída) se omite a los 2 s", async () => {
+    vi.useFakeTimers();
+    const disks = createFsDisks({
+      roots: () => ["C:\\", "Z:\\"],
+      statfs: (p) => (p.startsWith("Z") ? new Promise<FsStat>(() => {}) : Promise.resolve(stat())),
+    });
+    const result = disks();
+    await vi.advanceTimersByTimeAsync(1999);
+    let done = false;
+    void result.then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await result).map((d) => d.name)).toEqual(["C:"]);
+  });
+  it("valores imposibles (0 bloques, NaN, negativos, libres mayores que el total) se omiten", async () => {
+    const bad: Partial<FsStat>[] = [{ blocks: 0 }, { blocks: Number.NaN }, { bsize: 0 }, { bsize: -1 }, { bfree: -1 }, { bfree: 2_000_000 }, { bfree: Number.NaN }];
+    for (const b of bad) {
+      const disks = createFsDisks({ roots: () => ["C:\\"], statfs: async () => stat(b) });
+      expect(await disks(), JSON.stringify(b)).toEqual([]);
+    }
+  });
+  it("el nombre pierde solo las barras del final", async () => {
+    const disks = createFsDisks({ roots: () => ["/mnt/datos/", "/x//", "D:" + String.fromCharCode(92) + String.fromCharCode(92)], statfs: async () => stat() });
+    expect((await disks()).map((d) => d.name)).toEqual(["/mnt/datos", "/x", "D:"]);
+  });
+  it("disco lleno (0 libres) es 100 %; disco vacío (todo libre) es 0 %", async () => {
+    expect((await createFsDisks({ roots: () => ["C:" + String.fromCharCode(92)], statfs: async () => stat({ bfree: 0 }) })())[0]!.usedPct).toBe(100);
+    expect((await createFsDisks({ roots: () => ["C:" + String.fromCharCode(92)], statfs: async () => stat({ bfree: 1_000_000 }) })())[0]!.usedPct).toBe(0);
+  });
+  it("cero bloques con cero libres tampoco es un disco", async () => {
+    expect(await createFsDisks({ roots: () => ["C:" + String.fromCharCode(92)], statfs: async () => stat({ blocks: 0, bfree: 0 }) })()).toEqual([]);
+  });
+  it("en macOS y Linux la única raíz es / (lectura real del sistema de archivos, solo lectura)", async () => {
+    const list = await createUnixMetrics().disks!();
+    expect(list.map((d) => d.name)).toEqual(["/"]);
+  });
+  it("sin unidades, lista vacía; no lanza", async () => {
+    expect(await createFsDisks({ roots: () => [], statfs: async () => stat() })()).toEqual([]);
+  });
+  it("las lecturas van en paralelo: una lenta no suma a las otras", async () => {
+    vi.useFakeTimers();
+    const disks = createFsDisks({ roots: () => ["C:\\", "D:\\"], statfs: () => new Promise<FsStat>(() => {}) });
+    const result = disks();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await result).toEqual([]);
+  });
+});
+
+describe("windowsDriveRoots", () => {
+  it("C: a Z: (sin disquetera A: ni B:)", () => {
+    const roots = windowsDriveRoots();
+    expect(roots[0]).toBe("C:\\");
+    expect(roots.at(-1)).toBe("Z:\\");
+    expect(roots).toHaveLength(24);
+  });
+});
+
+describe("createMetrics por plataforma", () => {
+  it("Windows: GPU, red y discos", () => {
+    const m = createWindowsPlatform({ account: "EQUIPO\\prueba", runSync: () => ({ status: 0 }) }).createMetrics();
+    expect(m.gpu).toBeTruthy();
+    expect(m.net).toBeTruthy();
+    expect(typeof m.disks).toBe("function");
+  });
+  it("macOS y Linux: solo discos (os/fs); GPU y red null", async () => {
+    for (const p of [createMacosPlatform(), createLinuxPlatform()]) {
+      const m = p.createMetrics();
+      expect(m.gpu).toBeNull();
+      expect(m.net).toBeNull();
+      expect(typeof m.disks).toBe("function");
+    }
+    expect(createUnixMetrics().gpu).toBeNull();
+  });
+  it("crear las métricas no lanza ningún proceso (la guarda lo haría fallar)", () => {
+    createWindowsPlatform({ account: "EQUIPO\\prueba", runSync: () => ({ status: 0 }) }).createMetrics();
+  });
+});
