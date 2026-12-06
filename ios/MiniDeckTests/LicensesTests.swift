@@ -19,6 +19,18 @@ final class LicensesTests: XCTestCase {
         XCTAssertTrue(text.contains("Cole Bemis"), "también la MIT de Feather")
     }
 
+    func testSettingsVersionRowShowsMiniDeckVAndTheBundleVersion() {
+        let settings = SettingsViewController(settings: AppSettings(defaults: UserDefaults(suiteName: suite)!),
+                                              makeDiagnostics: { UIViewController() })
+        settings.loadViewIfNeeded()
+        let cell = settings.tableView(settings.tableView, cellForRowAt: IndexPath(row: 0, section: 1))
+        XCTAssertEqual(cell.textLabel?.text, "Versión")
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+        XCTAssertNotNil(version, "el bundle tiene versión")
+        XCTAssertTrue(cell.detailTextLabel?.text?.hasPrefix("MiniDeck v\(version ?? "?")") ?? false,
+                      cell.detailTextLabel?.text ?? "sin texto")
+    }
+
     func testSettingsShowsLicensesAndOpensTheText() {
         let settings = SettingsViewController(settings: AppSettings(defaults: UserDefaults(suiteName: suite)!),
                                               makeDiagnostics: { UIViewController() })
