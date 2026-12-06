@@ -394,6 +394,27 @@ final class MetricsConnectionTests: XCTestCase {
         defaults.removePersistentDomain(forName: "test.metrics.page")
     }
 
+    /// Regresión (captura del intento 1): la cifra grande de "Uso" se montaba
+    /// sobre la fila de arriba. Ninguna etiqueta se sale de su fila.
+    func testBigFiguresStayInsideTheirRow() {
+        let view = MetricsViewController(subscription: nil)
+        view.view.frame = CGRect(x: 0, y: 0, width: 1024, height: 768)
+        view.loadViewIfNeeded()
+        view.render(.data(sampleMetrics))
+        view.view.layoutIfNeeded()
+        func all(_ root: UIView) -> [UIView] { return [root] + root.subviews.flatMap(all) }
+        let lines = all(view.view).compactMap { $0 as? UIStackView }.filter {
+            $0.axis == .horizontal && $0.arrangedSubviews.count == 2 && $0.arrangedSubviews.allSatisfy { $0 is UILabel }
+        }
+        XCTAssertGreaterThan(lines.count, 10)
+        for line in lines {
+            for label in line.arrangedSubviews where !label.isHidden {
+                XCTAssertGreaterThanOrEqual(label.frame.minY, -0.5, (label as? UILabel)?.text ?? "")
+                XCTAssertLessThanOrEqual(label.frame.maxY, line.bounds.height + 0.5, (label as? UILabel)?.text ?? "")
+            }
+        }
+    }
+
     func testMetricsViewShowsNoDataText() {
         let view = MetricsViewController(subscription: nil)
         view.loadViewIfNeeded()

@@ -36,9 +36,10 @@ enum MetricsCards {
         }
 
         if any(m.gpu, m.gpuTemp, m.gpuPower, m.vramUsed, m.vramTotal) || m.gpuName != nil {
+            // La cifra grande ("Uso") va primero en cada tarjeta.
             cards.append(MetricsCard(kind: .gpu, title: "GPU", rows: [
-                MetricsRow(label: "Nombre", value: m.gpuName ?? dash),
                 MetricsRow(label: "Uso", value: percent(m.gpu)),
+                MetricsRow(label: "Nombre", value: m.gpuName ?? dash),
                 MetricsRow(label: "Temperatura", value: temperature(m.gpuTemp)),
                 MetricsRow(label: "VRAM", value: usedOf(m.vramUsed, m.vramTotal)),
                 MetricsRow(label: "Consumo", value: watts(m.gpuPower))
@@ -49,8 +50,8 @@ enum MetricsCards {
             var share: Double?
             if let used = m.ramUsed, let total = m.ramTotal, total > 0 { share = used / total * 100 }
             cards.append(MetricsCard(kind: .memory, title: "Memoria", rows: [
-                MetricsRow(label: "Usada", value: usedOf(m.ramUsed, m.ramTotal)),
-                MetricsRow(label: "Uso", value: percent(share))
+                MetricsRow(label: "Uso", value: percent(share)),
+                MetricsRow(label: "Usada", value: usedOf(m.ramUsed, m.ramTotal))
             ]))
         }
 
