@@ -45,8 +45,15 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
     /// Aviso chico en los perfiles con botones de OBS.
     let obsLabel = UILabel()
     let collectionView = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
-    let profileControl = UISegmentedControl()
+    /// Perfiles como píldoras (botones en cápsula) dentro de una fila que se desliza.
+    let profileStack = UIStackView()
+    private(set) var profileButtons: [ProfilePillButton] = []
     let profileScroll = UIScrollView()
+
+    /// El perfil elegido; `UISegmentedControl.noSegment` (-1) si no hay.
+    var selectedProfileIndex: Int {
+        return profileButtons.firstIndex(where: { $0.isSelected }) ?? -1
+    }
     let backButton = UIButton(type: .system)
     let folderLabel = UILabel()
     let folderBar = UIStackView()
@@ -180,19 +187,13 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         messageLabel.textColor = Theme.auxText
         messageLabel.font = Theme.font(Theme.FontSize.caption)
 
-        profileControl.translatesAutoresizingMaskIntoConstraints = false
-        // Perfiles como píldoras: el control entero redondeado, el elegido relleno.
-        profileControl.tintColor = Theme.accent
-        profileControl.backgroundColor = Theme.surface
-        profileControl.layer.cornerRadius = 20
-        profileControl.layer.borderWidth = 1
-        profileControl.layer.borderColor = Theme.accent.cgColor
-        profileControl.layer.masksToBounds = true
-        profileControl.apportionsSegmentWidthsByContent = true
-        profileControl.setTitleTextAttributes([.font: Theme.font(Theme.FontSize.callout, weight: .semibold)], for: .normal)
-        profileControl.addTarget(self, action: #selector(profileChanged), for: .valueChanged)
+        profileStack.translatesAutoresizingMaskIntoConstraints = false
+        profileStack.axis = .horizontal
+        profileStack.alignment = .fill
+        profileStack.distribution = .fill
+        profileStack.spacing = 10
         profileScroll.showsHorizontalScrollIndicator = false
-        profileScroll.addSubview(profileControl)
+        profileScroll.addSubview(profileStack)
         profileScroll.isHidden = true
 
         backButton.setTitle("‹ Volver", for: .normal)
@@ -239,7 +240,7 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         view.addSubview(emptyLabel)
 
         // 999: al ocultarse, el stack lo aplasta sin conflicto de restricciones.
-        let profileHeight = profileScroll.heightAnchor.constraint(equalToConstant: 40)
+        let profileHeight = profileScroll.heightAnchor.constraint(equalToConstant: ProfilePillButton.height)
         profileHeight.priority = UILayoutPriority(999)
 
         let guide = view.safeAreaLayoutGuide
@@ -254,11 +255,11 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
             header.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -20),
 
             profileHeight,
-            profileControl.topAnchor.constraint(equalTo: profileScroll.contentLayoutGuide.topAnchor),
-            profileControl.bottomAnchor.constraint(equalTo: profileScroll.contentLayoutGuide.bottomAnchor),
-            profileControl.leadingAnchor.constraint(equalTo: profileScroll.contentLayoutGuide.leadingAnchor),
-            profileControl.trailingAnchor.constraint(equalTo: profileScroll.contentLayoutGuide.trailingAnchor),
-            profileControl.heightAnchor.constraint(equalTo: profileScroll.frameLayoutGuide.heightAnchor),
+            profileStack.topAnchor.constraint(equalTo: profileScroll.contentLayoutGuide.topAnchor),
+            profileStack.bottomAnchor.constraint(equalTo: profileScroll.contentLayoutGuide.bottomAnchor),
+            profileStack.leadingAnchor.constraint(equalTo: profileScroll.contentLayoutGuide.leadingAnchor),
+            profileStack.trailingAnchor.constraint(equalTo: profileScroll.contentLayoutGuide.trailingAnchor),
+            profileStack.heightAnchor.constraint(equalTo: profileScroll.frameLayoutGuide.heightAnchor),
 
             collectionView.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
             collectionView.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
@@ -354,14 +355,19 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
 
     private func refreshDeck() {
         let names = navigator.profiles.map { $0.name }
-        let shown = (0..<profileControl.numberOfSegments).map { profileControl.titleForSegment(at: $0) ?? "" }
+        let shown = profileButtons.map { $0.title(for: .normal) ?? "" }
         if names != shown {
-            profileControl.removeAllSegments()
-            for (index, name) in names.enumerated() {
-                profileControl.insertSegment(withTitle: name, at: index, animated: false)
+            profileButtons.forEach { $0.removeFromSuperview() }
+            profileButtons = names.enumerated().map { index, name in
+                let button = ProfilePillButton(title: name, index: index)
+                button.addTarget(self, action: #selector(profilePillTapped(_:)), for: .touchUpInside)
+                profileStack.addArrangedSubview(button)
+                return button
             }
         }
-        profileControl.selectedSegmentIndex = names.isEmpty ? UISegmentedControl.noSegment : navigator.profileIndex
+        for (index, button) in profileButtons.enumerated() {
+            button.isSelected = index == navigator.profileIndex
+        }
         profileScroll.isHidden = names.count < 2
         folderBar.isHidden = navigator.folderTitle == nil
         folderLabel.text = navigator.folderTitle
@@ -407,8 +413,8 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         collectionView.setContentOffset(.zero, animated: false)
     }
 
-    @objc func profileChanged() {
-        guard navigator.selectProfile(at: profileControl.selectedSegmentIndex) else { return }
+    @objc func profilePillTapped(_ sender: UIButton) {
+        guard navigator.selectProfile(at: sender.tag) else { return }
         if let device = store.selectedID, let profile = navigator.profileID {
             store.setLastProfile(profile, for: device)
         }
