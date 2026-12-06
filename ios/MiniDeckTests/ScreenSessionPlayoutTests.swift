@@ -265,10 +265,14 @@ final class ScreenSessionPlayoutTests: XCTestCase {
         rig.session.attach(view)
         var arrivals: [Int: [UInt32]] = [:]
         for k in 0..<4 { arrivals[2 * k, default: []].append(playoutMs(k)) }
-        // 12 cuadros (367 ms) de golpe tras un corte.
-        for k in 4..<16 { arrivals[40, default: []].append(playoutMs(k)) }
+        // 12 cuadros (367 ms) tras un corte, en dos latidos seguidos: cada vuelta
+        // al hilo principal trae 6 (bajo el tope de 8 del pipeline), así que el
+        // exceso se junta en el colchón y es el colchón el que recorta.
+        for k in 4..<10 { arrivals[40, default: []].append(playoutMs(k)) }
+        for k in 10..<16 { arrivals[41, default: []].append(playoutMs(k)) }
         play(rig, view, arrivals: arrivals, ticks: 60, keyframeAt: 0)
 
+        XCTAssertEqual(rig.counters.overwritten, 0, "nada se pisó antes de llegar al colchón")
         XCTAssertGreaterThan(rig.session.stats.framesDropped, 0, "se recortó el colchón")
         XCTAssertEqual(rig.fake.decodeCalls.count, 16, "el decodificador recibió todos")
         XCTAssertEqual(rig.fake.invalidateCount, 0, "no se tocó el decodificador")
@@ -276,6 +280,22 @@ final class ScreenSessionPlayoutTests: XCTestCase {
         XCTAssertEqual(view.shown, view.shown.sorted(), "nunca hacia atrás")
         XCTAssertEqual(Set(view.shown).count, view.shown.count, "ninguno dos veces")
         XCTAssertEqual(view.shown.last, playoutMs(15), "termina en el más nuevo")
+    }
+
+    func testTwelveInOneTurnCountTheFourOverTheCapAsOverwritten() {
+        let rig = Rig()
+        let view = ViewSpy()
+        rig.start()
+        rig.session.attach(view)
+        // 12 decodificados antes de una sola vuelta al hilo principal.
+        rig.pipeline.submit(H264Fixture.keyframe(time: playoutMs(0)))
+        for k in 1..<12 {
+            rig.pipeline.submit(H264Fixture.pFrame(time: playoutMs(k)))
+        }
+        rig.flush()
+        XCTAssertEqual(rig.fake.decodeCalls.count, 12, "el decodificador recibió todos")
+        XCTAssertEqual(rig.counters.overwritten, 4, "los 4 sobre el tope de 8 quedan en cuadros pisados")
+        XCTAssertEqual(rig.session.stats.framesDecoded, 8, "a la sesión llegan los 8 más nuevos")
     }
 
     // MARK: - Adversarial: cambio de escalón en medio de un keyframe
