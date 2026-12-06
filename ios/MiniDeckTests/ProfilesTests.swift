@@ -167,17 +167,68 @@ final class DeckSelectorTests: XCTestCase {
     func testSelectorShowsProfilesAndRemembersTheLastOne() {
         let (first, connection) = makeController()
         first.connection(connection, didReceive: sample)
-        XCTAssertEqual(first.profileControl.numberOfSegments, 2)
-        XCTAssertEqual(first.profileControl.selectedSegmentIndex, 0)
+        XCTAssertEqual(first.profileButtons.count, 2)
+        XCTAssertEqual(first.selectedProfileIndex, 0)
         XCTAssertFalse(first.profileScroll.isHidden)
 
-        first.profileControl.selectedSegmentIndex = 1
-        first.profileChanged()
+        first.profileButtons[1].sendActions(for: .touchUpInside)
         XCTAssertEqual(store.lastProfile(for: device.id), "stream")
 
         let (second, other) = makeController()
         second.connection(other, didReceive: sample)
-        XCTAssertEqual(second.profileControl.selectedSegmentIndex, 1)
+        XCTAssertEqual(second.selectedProfileIndex, 1)
+    }
+
+    // MARK: - Píldoras de perfil
+
+    private func laidOut(_ controller: DeckViewController) {
+        controller.view.frame = CGRect(x: 0, y: 0, width: 1024, height: 768)
+        controller.view.layoutIfNeeded()
+    }
+
+    private func allSubviews(_ view: UIView) -> [UIView] {
+        return view.subviews + view.subviews.flatMap { allSubviews($0) }
+    }
+
+    func testProfilesAreCapsuleButtonsNotASegmentedControl() {
+        let (controller, connection) = makeController()
+        controller.connection(connection, didReceive: sample)
+        laidOut(controller)
+        XCTAssertFalse(allSubviews(controller.view).contains { $0 is UISegmentedControl })
+        XCTAssertEqual(controller.profileButtons.map { $0.title(for: .normal) }, ["General", "Stream"])
+        for button in controller.profileButtons {
+            XCTAssertGreaterThanOrEqual(button.bounds.height, 44, "objetivo táctil mínimo")
+            XCTAssertEqual(button.layer.cornerRadius, button.bounds.height / 2, accuracy: 0.01, "cápsula")
+        }
+    }
+
+    func testSelectedPillIsFilledWithAccentAndTheOthersHaveBorderAndSecondaryText() {
+        let (controller, connection) = makeController()
+        controller.connection(connection, didReceive: sample)
+        laidOut(controller)
+        let selected = controller.profileButtons[0]
+        let other = controller.profileButtons[1]
+        XCTAssertTrue(selected.isSelected)
+        XCTAssertFalse(other.isSelected)
+        XCTAssertEqual(selected.backgroundColor, Theme.accent, "la elegida va rellena con el acento")
+        XCTAssertEqual(other.layer.borderColor, UIColor(red: 0x25 / 255, green: 0x2B / 255, blue: 0x35 / 255, alpha: 1).cgColor)
+        XCTAssertEqual(other.layer.borderWidth, 1)
+        XCTAssertEqual(other.titleColor(for: .normal), UIColor(red: 0xA9 / 255, green: 0xB6 / 255, blue: 0xC8 / 255, alpha: 1))
+
+        other.sendActions(for: .touchUpInside)
+        XCTAssertTrue(other.isSelected)
+        XCTAssertFalse(selected.isSelected)
+        XCTAssertEqual(other.backgroundColor, Theme.accent)
+        XCTAssertNotEqual(selected.backgroundColor, Theme.accent)
+        XCTAssertEqual(selected.layer.borderColor, UIColor(red: 0x25 / 255, green: 0x2B / 255, blue: 0x35 / 255, alpha: 1).cgColor)
+    }
+
+    func testPillsFollowTheProfileListWhenItChanges() {
+        let (controller, connection) = makeController()
+        controller.connection(connection, didReceive: sample)
+        controller.connection(connection, didReceive: [sample[0]])
+        XCTAssertEqual(controller.profileButtons.count, 1)
+        XCTAssertTrue(controller.profileScroll.isHidden)
     }
 
     func testSingleProfileHidesTheSelector() {
@@ -209,9 +260,9 @@ final class DeckSelectorTests: XCTestCase {
         tap(controller, 1)
         XCTAssertEqual(controller.runningMultis["rutina"], "iniciando…")
         controller.connection(connection, press: "rutina", step: 2, of: 3)
-        XCTAssertEqual(controller.runningMultis["rutina"], "paso 2/3")
+        XCTAssertEqual(controller.runningMultis["rutina"], "Paso 2 de 3")
         tap(controller, 1)
-        XCTAssertEqual(controller.runningMultis["rutina"], "paso 2/3", "un segundo toque no reinicia nada")
+        XCTAssertEqual(controller.runningMultis["rutina"], "Paso 2 de 3", "un segundo toque no reinicia nada")
         controller.connection(connection, press: "rutina", finished: .ok)
         XCTAssertNil(controller.runningMultis["rutina"])
         controller.connection(connection, press: "rutina", step: 3, of: 3)

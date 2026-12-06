@@ -2,11 +2,14 @@ name: iOS build
 
 on:
   push:
-    branches: [main]
-    # Solo compila cuando cambia la app o este workflow.
+    # ios-tanda1: rama de trabajo de la tanda iOS 1 (en main el comportamiento es el mismo).
+    branches: [main, ios-tanda1]
+    # Solo compila cuando cambia la app, los íconos y su script, o este workflow.
     # El escaneo de secretos vive en gitleaks.yml y corre en todos los push.
     paths:
       - "ios/**"
+      - "icons/**"
+      - "scripts/**"
       - ".github/workflows/ios.yml"
   workflow_dispatch:
 
@@ -23,8 +26,40 @@ env:
   XCODE_VERSION: "16.4"
 
 jobs:
+  # El Swift de íconos está commiteado: falla si no coincide con icons/.
+  icons:
+    name: Íconos generados al día
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Comprobar Icons.generated.swift
+        run: node scripts/gen-icons.mjs --check
+
+  # Nada de APIs iOS 13+, SwiftUI, Combine, async/await ni las demás prohibidas (CLAUDE.md).
+  apis:
+    name: APIs de iOS 12
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Buscar usos prohibidos
+        run: bash scripts/check-ios-apis.sh
+
+      - name: Probar el detector con casos buenos y malos
+        run: bash scripts/test-check-ios-apis.sh
+
+  # El IPA solo se arma y publica si pasan las pruebas, los íconos están al día
+  # y no hay APIs prohibidas.
   build:
     name: Build IPA sin firmar
+    needs: [test, icons, apis]
     runs-on: macos-15
     timeout-minutes: 30
 
@@ -141,6 +176,17 @@ jobs:
           zip -qry MiniDeck.ipa Payload
           ls -lh MiniDeck.ipa
 
+      - name: Comprobar que LICENSE va dentro del IPA
+        working-directory: ios
+        run: |
+          LISTING="$(unzip -l MiniDeck.ipa)"
+          if printf '%s\n' "$LISTING" | grep -Eq 'Payload/MiniDeck\.app/LICENSE$'; then
+            echo "LICENSE está dentro del IPA"
+          else
+            echo "::error::Falta LICENSE dentro del IPA (Payload/MiniDeck.app/LICENSE)"
+            exit 1
+          fi
+
       - name: Subir artifact
         uses: actions/upload-artifact@v7
         with:
@@ -149,7 +195,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # Pruebas unitarias en paralelo al build: si fallan, el run queda rojo pero el .ipa se publica igual.
+  # Pruebas unitarias: si fallan, el build no corre y no se publica el .ipa.
   test:
     name: Pruebas (simulador iOS más antiguo)
     runs-on: macos-15
@@ -207,6 +253,9 @@ jobs:
 
       - name: Pruebas
         working-directory: ios
+        env:
+          # xcodebuild pasa las TEST_RUNNER_* a las pruebas sin el prefijo.
+          TEST_RUNNER_MINIDECK_SHOTS: ${{ github.workspace }}/ios/capturas
         run: |
           xcodebuild test \
             -project MiniDeck.xcodeproj \
@@ -218,6 +267,15 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
+
+      - name: Subir capturas (1024×768)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: MiniDeck-capturas
+          path: ios/capturas/*.png
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Subir resultados si fallan
         if: failure()

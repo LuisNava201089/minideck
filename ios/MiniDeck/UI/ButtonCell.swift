@@ -20,19 +20,46 @@ enum HexColor {
     }
 }
 
+/// Botón de la Botonera, estilo B (plan, sección 1): fondo = su color al 22 %
+/// sobre el fondo, borde al 38 %, ícono de 52 pt en el color pleno arriba a la
+/// izquierda, etiqueta blanca abajo (máximo 2 líneas) e insignia arriba a la derecha.
+///
+/// Estados: normal, presionado (se aclara), en curso (texto + barra), listo
+/// (check ~1 s), error (motivo corto), sin conexión (apagado), carpeta, al aire
+/// o marcado (OBS), muteado y OBS apagado (apagado + insignia).
 final class ButtonCell: UICollectionViewCell {
     static let reuseID = "ButtonCell"
+    static let obsDownBadge = "OBS apagado"
+    /// Opacidad de un botón que no se puede usar ahora (sin conexión, OBS apagado).
+    static let disabledAlpha: CGFloat = 0.4
+    /// Cuánto queda a la vista el motivo de un error.
+    static let errorReasonSeconds: TimeInterval = 2.5
+    private static let inset: CGFloat = 14
 
-    private let titleLabel = UILabel()
-    private let detailLabel = UILabel()
+    let titleLabel = UILabel()
+    /// El ícono: solo trazo, en el color del botón (CAShapeLayer).
+    let iconLayer = CAShapeLayer()
+    /// Se aclara mientras el dedo está encima.
+    let pressOverlay = UIView()
+    /// Avance de la multi en curso (0…1); nil sin barra.
+    private(set) var progressFraction: CGFloat?
+
+    private let detailLabel = PillLabel()
+    /// Oscurecido de "enviando" y destello de resultado.
     private let overlay = UIView()
-    private var textColor: UIColor = .white
-    /// Lo que dice la segunda línea sin una multi en curso.
+    private let checkLabel = UILabel()
+    private let progressTrack = UIView()
+    private let progressFill = UIView()
+    /// Lo que dice la insignia sin una multi en curso.
     private var idleDetail: String?
     private var button: DeckButton?
     private var look = ObsLook.plain
+    private var online = true
+    private var obsDown = false
     /// Hay un avance de multi en pantalla: el estado de OBS no pisa ese texto.
     private var showingProgress = false
+    /// Sube con cada destello: un motivo de error viejo no borra uno nuevo.
+    private var flashToken = 0
 
     var detailText: String? {
         return detailLabel.isHidden ? nil : detailLabel.text
@@ -40,69 +67,157 @@ final class ButtonCell: UICollectionViewCell {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        contentView.layer.cornerRadius = 14
+        contentView.layer.cornerRadius = Theme.radius
         contentView.clipsToBounds = true
 
+        iconLayer.fillColor = nil
+        iconLayer.lineCap = .round
+        iconLayer.lineJoin = .round
+        iconLayer.lineWidth = 2 * Theme.buttonIconSide / 24
+        contentView.layer.addSublayer(iconLayer)
+
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.font = UIFont.systemFont(ofSize: 22, weight: .semibold)
-        titleLabel.textAlignment = .center
-        titleLabel.numberOfLines = 3
+        titleLabel.font = Theme.font(Theme.FontSize.body, weight: .semibold)
+        titleLabel.textColor = .white
+        titleLabel.numberOfLines = 2
+        titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.adjustsFontSizeToFitWidth = true
-        titleLabel.minimumScaleFactor = 0.6
+        titleLabel.minimumScaleFactor = 0.75
+        contentView.addSubview(titleLabel)
 
-        detailLabel.font = UIFont.systemFont(ofSize: 15, weight: .medium)
-        detailLabel.textAlignment = .center
+        detailLabel.translatesAutoresizingMaskIntoConstraints = false
+        detailLabel.font = Theme.font(Theme.FontSize.caption, weight: .semibold)
+        detailLabel.textColor = Theme.text
+        detailLabel.backgroundColor = UIColor(white: 0, alpha: 0.35)
+        detailLabel.lineBreakMode = .byTruncatingTail
         detailLabel.isHidden = true
+        contentView.addSubview(detailLabel)
 
-        let texts = UIStackView(arrangedSubviews: [titleLabel, detailLabel])
-        texts.translatesAutoresizingMaskIntoConstraints = false
-        texts.axis = .vertical
-        texts.spacing = 4
-        contentView.addSubview(texts)
+        progressTrack.translatesAutoresizingMaskIntoConstraints = false
+        progressTrack.backgroundColor = UIColor(white: 1, alpha: 0.18)
+        progressTrack.layer.cornerRadius = 2
+        progressTrack.clipsToBounds = true
+        progressTrack.isHidden = true
+        progressFill.backgroundColor = .white
+        progressTrack.addSubview(progressFill)
+        contentView.addSubview(progressTrack)
 
-        overlay.translatesAutoresizingMaskIntoConstraints = false
-        overlay.alpha = 0
-        overlay.isUserInteractionEnabled = false
-        // Debajo de los textos: el avance se lee encima del oscurecido.
-        contentView.insertSubview(overlay, belowSubview: texts)
+        for layerView in [overlay, pressOverlay] {
+            layerView.translatesAutoresizingMaskIntoConstraints = false
+            layerView.alpha = 0
+            layerView.isUserInteractionEnabled = false
+            // Debajo de los textos: el avance se lee encima del oscurecido.
+            contentView.insertSubview(layerView, belowSubview: titleLabel)
+        }
+        pressOverlay.backgroundColor = .white
 
+        checkLabel.translatesAutoresizingMaskIntoConstraints = false
+        checkLabel.text = "✓"
+        checkLabel.textColor = .white
+        checkLabel.font = Theme.font(Theme.FontSize.figureMedium, weight: .bold)
+        checkLabel.isHidden = true
+        overlay.addSubview(checkLabel)
+
+        let inset = ButtonCell.inset
         NSLayoutConstraint.activate([
-            texts.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 10),
-            texts.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -10),
-            texts.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-            texts.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor, constant: 6),
-            overlay.topAnchor.constraint(equalTo: contentView.topAnchor),
-            overlay.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-            overlay.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            overlay.trailingAnchor.constraint(equalTo: contentView.trailingAnchor)
+            titleLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: inset),
+            titleLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -inset),
+            titleLabel.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -(inset + 6)),
+            titleLabel.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor,
+                                            constant: inset + Theme.buttonIconSide + 4),
+
+            detailLabel.topAnchor.constraint(equalTo: contentView.topAnchor, constant: inset),
+            detailLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -10),
+            detailLabel.leadingAnchor.constraint(greaterThanOrEqualTo: contentView.leadingAnchor,
+                                                 constant: inset + Theme.buttonIconSide + 6),
+            detailLabel.heightAnchor.constraint(equalToConstant: 22),
+
+            progressTrack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: inset),
+            progressTrack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -inset),
+            progressTrack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8),
+            progressTrack.heightAnchor.constraint(equalToConstant: 4),
+
+            checkLabel.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+            checkLabel.centerYAnchor.constraint(equalTo: overlay.centerYAnchor)
         ])
+        for layerView in [overlay, pressOverlay] {
+            NSLayoutConstraint.activate([
+                layerView.topAnchor.constraint(equalTo: contentView.topAnchor),
+                layerView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+                layerView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+                layerView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor)
+            ])
+        }
+        layoutIcon()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) no se usa: la UI es programática")
     }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layoutIcon()
+        let fraction = min(max(progressFraction ?? 0, 0), 1)
+        progressFill.frame = CGRect(x: 0, y: 0, width: progressTrack.bounds.width * fraction,
+                                    height: progressTrack.bounds.height)
+    }
+
+    private func layoutIcon() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        iconLayer.frame = CGRect(x: ButtonCell.inset, y: ButtonCell.inset,
+                                 width: Theme.buttonIconSide, height: Theme.buttonIconSide)
+        CATransaction.commit()
+    }
+
+    override var isHighlighted: Bool {
+        didSet { pressOverlay.alpha = isHighlighted ? 0.14 : 0 }
+    }
+
     override func prepareForReuse() {
         super.prepareForReuse()
         overlay.layer.removeAllAnimations()
         overlay.alpha = 0
+        checkLabel.isHidden = true
+        pressOverlay.alpha = 0
         showingProgress = false
+        progressFraction = nil
+        progressTrack.isHidden = true
         look = .plain
-        contentView.layer.borderWidth = 0
+        online = true
+        obsDown = false
+        flashToken += 1
+        button = nil
+        iconLayer.path = nil
     }
 
     /// `progress` no nil: hay una multi corriendo en este botón. `obs`: estado
-    /// de OBS para los botones que lo reflejan (nil = desconocido).
-    func configure(with button: DeckButton, progress: String? = nil, obs: ObsState? = nil, micMuted: Bool? = nil) {
+    /// de OBS para los botones que lo reflejan (nil = desconocido). `online`: el
+    /// servidor está conectado. `obsDown`: el servidor está pero OBS no.
+    func configure(with button: DeckButton, progress: String? = nil, obs: ObsState? = nil, micMuted: Bool? = nil,
+                   online: Bool = true, obsDown: Bool = false, fraction: CGFloat? = nil) {
         self.button = button
+        self.online = online
+        self.obsDown = obsDown
         accessibilityLabel = button.label
         look = button.mic ? ObsLook.mic(muted: micMuted) : ObsLook.make(button.obs, state: obs)
+        drawIcon(named: button.icon)
         applyLook()
         showingProgress = false
         showIdle()
         if let progress = progress {
-            showProgress(progress)
+            showProgress(progress, fraction: fraction)
         }
+    }
+
+    /// Servidor u OBS cambiaron: apaga o enciende sin recargar la celda.
+    func updateAvailability(online: Bool, obsDown: Bool) {
+        guard online != self.online || obsDown != self.obsDown else { return }
+        self.online = online
+        self.obsDown = obsDown
+        applyLook()
+        if !showingProgress { showIdle() }
     }
 
     /// Estado de OBS nuevo. No toca el oscurecido ni el destello de una pulsación.
@@ -124,33 +239,64 @@ final class ButtonCell: UICollectionViewCell {
         if !showingProgress { showIdle() }
     }
 
-    /// Fondo, borde y segunda línea según el botón y su estado de OBS.
+    /// El ícono del welcome; sin nombre o con uno desconocido, el genérico.
+    private func drawIcon(named name: String?) {
+        let path = Icons.path(named: name)
+        let scale = Theme.buttonIconSide / 24
+        path.apply(CGAffineTransform(scaleX: scale, y: scale))
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        iconLayer.path = path.cgPath
+        iconLayer.isHidden = false
+        CATransaction.commit()
+    }
+
+    /// Este botón depende de OBS y OBS está apagado.
+    private var showsObsDown: Bool {
+        guard obsDown, let button = button else { return false }
+        if button.obs != nil { return true }
+        if case .obsScenes = button.kind { return true }
+        return false
+    }
+
+    /// Fondo, borde, ícono, opacidad e insignia según el botón y su estado.
     private func applyLook() {
         guard let button = button else { return }
-        let base = HexColor.parse(button.color) ?? Theme.bar
-        let background = look.live ? Theme.live : base
-        contentView.backgroundColor = background
-        textColor = HexColor.textColor(on: background)
-        contentView.layer.borderWidth = look.marked ? 4 : 0
-        contentView.layer.borderColor = UIColor.white.cgColor
+        let base = HexColor.parse(button.color) ?? Theme.accent
+        let border: UIColor
+        if look.live {
+            contentView.backgroundColor = Theme.live
+            border = Theme.live
+        } else {
+            contentView.backgroundColor = Theme.blend(base, over: Theme.background, amount: Theme.buttonFillAmount)
+            border = Theme.blend(base, over: Theme.background, amount: Theme.buttonBorderAmount)
+        }
+        contentView.layer.borderWidth = look.marked ? 4 : 1.5
+        contentView.layer.borderColor = look.marked ? UIColor.white.cgColor : border.cgColor
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        iconLayer.strokeColor = (look.live ? UIColor.white : base).cgColor
+        CATransaction.commit()
+        contentView.alpha = online && !showsObsDown ? 1 : ButtonCell.disabledAlpha
+
         switch button.kind {
         case .folder:
             idleDetail = "Carpeta ›"
         case .obsScenes:
-            idleDetail = "Escenas ›"
+            idleDetail = showsObsDown ? ButtonCell.obsDownBadge : "Escenas ›"
         default:
-            idleDetail = look.badge
+            idleDetail = showsObsDown ? ButtonCell.obsDownBadge : look.badge
         }
-        accessibilityValue = look.badge
+        accessibilityValue = idleDetail
     }
 
-    /// Título con el color vigente; tachado si el micro está muteado.
-    private func setTitle(color: UIColor) {
+    /// Título blanco; tachado si el micro está muteado.
+    private func setTitle() {
         let text = button?.label ?? ""
-        var attributes: [NSAttributedString.Key: Any] = [.foregroundColor: color]
+        var attributes: [NSAttributedString.Key: Any] = [.foregroundColor: UIColor.white]
         if look.struck {
             attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-            attributes[.strikethroughColor] = color
+            attributes[.strikethroughColor] = UIColor.white
             // Sin esto, algunas versiones de UILabel no dibujan el tachado.
             attributes[.baselineOffset] = 0
         }
@@ -159,8 +305,8 @@ final class ButtonCell: UICollectionViewCell {
 
     private func showIdle() {
         showingProgress = false
-        setTitle(color: textColor)
-        detailLabel.textColor = textColor
+        setProgress(nil)
+        setTitle()
         setDetail(idleDetail)
     }
 
@@ -169,28 +315,75 @@ final class ButtonCell: UICollectionViewCell {
         detailLabel.isHidden = text == nil
     }
 
-    func showProgress(_ text: String) {
+    private func setProgress(_ fraction: CGFloat?) {
+        progressFraction = fraction
+        progressTrack.isHidden = fraction == nil
+        setNeedsLayout()
+    }
+
+    /// Multi en curso: "Paso N de M" en la insignia y la barra con `fraction`.
+    func showProgress(_ text: String, fraction: CGFloat? = nil) {
         showPending()
         showingProgress = true
-        // Sobre el oscurecido, blanco se lee con cualquier color de botón.
-        setTitle(color: .white)
-        detailLabel.textColor = .white
+        setTitle()
         setDetail(text)
+        setProgress(fraction)
     }
 
     func showPending() {
         overlay.layer.removeAllAnimations()
+        checkLabel.isHidden = true
         overlay.backgroundColor = UIColor(white: 0, alpha: 1)
         overlay.alpha = 0.35
     }
 
-    func flash(ok: Bool) {
+    /// Resultado: verde con check ~1 s, o rojo con el motivo corto en la insignia.
+    func flash(ok: Bool, reason: String? = nil) {
         showIdle()
+        flashToken += 1
+        let token = flashToken
+        if !ok, let reason = reason, !reason.isEmpty {
+            setDetail(reason)
+            DispatchQueue.main.asyncAfter(deadline: .now() + ButtonCell.errorReasonSeconds) { [weak self] in
+                guard let self = self, self.flashToken == token, !self.showingProgress else { return }
+                self.setDetail(self.idleDetail)
+            }
+        }
         overlay.layer.removeAllAnimations()
         overlay.backgroundColor = ok ? Theme.ok : Theme.error
+        checkLabel.isHidden = !ok
         overlay.alpha = 0.85
-        UIView.animate(withDuration: 0.6, delay: 0.3, options: [.allowUserInteraction, .beginFromCurrentState], animations: {
+        UIView.animate(withDuration: 0.5, delay: 0.5, options: [.allowUserInteraction, .beginFromCurrentState], animations: {
             self.overlay.alpha = 0
         }, completion: nil)
+    }
+}
+
+/// Etiqueta con relleno lateral y esquinas de píldora (insignias, datos técnicos).
+final class PillLabel: UILabel {
+    var padding = UIEdgeInsets(top: 2, left: 8, bottom: 2, right: 8)
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) no se usa: la UI es programática")
+    }
+
+    override func drawText(in rect: CGRect) {
+        super.drawText(in: rect.inset(by: padding))
+    }
+
+    override var intrinsicContentSize: CGSize {
+        let size = super.intrinsicContentSize
+        return CGSize(width: size.width + padding.left + padding.right,
+                      height: size.height + padding.top + padding.bottom)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.cornerRadius = bounds.height / 2
     }
 }

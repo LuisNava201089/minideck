@@ -15,6 +15,7 @@ final class ScreenViewControllerTests: XCTestCase {
     private var deliveries: [() -> Void] = []
     private let deliveriesLock = NSLock()
     private var decoder: ScreenDecoder!
+    private var session: ScreenSession!
     private var vc: ScreenViewController!
 
     override func setUp() {
@@ -29,10 +30,10 @@ final class ScreenViewControllerTests: XCTestCase {
             self.deliveries.append(block)
             self.deliveriesLock.unlock()
         })
-        vc = ScreenViewController(connection: h.conn,
+        session = ScreenSession(connection: h.conn, clock: clock, decoder: decoder)
+        vc = ScreenViewController(session: session,
                                   diagnostics: { "diagnóstico de prueba" },
-                                  clock: clock,
-                                  decoder: decoder)
+                                  clock: clock)
         // Los avisos se entregan a mano: el Harness los daría en su cola, no en el hilo principal.
         h.conn.screenDelegate = nil
         transport = h.connectToWelcome()
@@ -43,6 +44,7 @@ final class ScreenViewControllerTests: XCTestCase {
 
     override func tearDown() {
         vc = nil
+        session = nil
         decoder = nil
         transport = nil
         h = nil
@@ -52,7 +54,7 @@ final class ScreenViewControllerTests: XCTestCase {
     // MARK: - Ayudas
 
     private func connect() {
-        vc.connection(h.conn, screenDidChange: .connected(host: "equipo-prueba"))
+        session.connection(h.conn, screenDidChange: .connected(host: "equipo-prueba"))
         h.drain()
     }
 
@@ -66,7 +68,7 @@ final class ScreenViewControllerTests: XCTestCase {
     }
 
     private func twoMonitors() {
-        vc.connection(h.conn, didReceive: [
+        session.connection(h.conn, didReceive: [
             ScreenMonitor(index: 0, name: "Pantalla 1", width: 2560, height: 1440),
             ScreenMonitor(index: 3, name: "Pantalla 2", width: 1920, height: 1080)
         ], error: nil)
@@ -99,7 +101,7 @@ final class ScreenViewControllerTests: XCTestCase {
     // MARK: - Estado inicial y conexión
 
     func testStartsStoppedWithEverythingDisabledWhileOffline() {
-        XCTAssertEqual(vc.mode, .stopped)
+        XCTAssertEqual(session.mode, .stopped)
         XCTAssertFalse(vc.startButton.isEnabled)
         XCTAssertFalse(vc.pauseButton.isEnabled)
         XCTAssertFalse(vc.stopButton.isEnabled)
@@ -112,7 +114,7 @@ final class ScreenViewControllerTests: XCTestCase {
 
     func testDiagnosticsLineShowsTheInjectedText() {
         XCTAssertTrue(vc.diagnosticsLabel.text?.contains("diagnóstico de prueba") ?? false)
-        XCTAssertTrue(vc.diagnosticsLabel.text?.contains("MiniDeck v") ?? false)
+        XCTAssertFalse(vc.diagnosticsLabel.text?.contains("MiniDeck v") ?? true, "la versión pasó a Ajustes")
     }
 
     func testConnectingAsksForMonitorsWithoutRefresh() {
@@ -132,7 +134,7 @@ final class ScreenViewControllerTests: XCTestCase {
         vc.startTapped()
         XCTAssertEqual(actions(), ["list", "start"])
         XCTAssertEqual(screenMessages().last?["monitor"] as? Int, 0)
-        XCTAssertEqual(vc.mode, .running)
+        XCTAssertEqual(session.mode, .running)
         XCTAssertFalse(vc.startButton.isEnabled)
         XCTAssertTrue(vc.pauseButton.isEnabled)
         XCTAssertTrue(vc.stopButton.isEnabled)
@@ -148,7 +150,7 @@ final class ScreenViewControllerTests: XCTestCase {
 
     func testStartWhileOfflineSendsNothing() {
         vc.startTapped()
-        XCTAssertEqual(vc.mode, .stopped)
+        XCTAssertEqual(session.mode, .stopped)
         XCTAssertTrue(actions().isEmpty)
     }
 
@@ -167,7 +169,7 @@ final class ScreenViewControllerTests: XCTestCase {
         showOneFrame()
         vc.pauseTapped()
         XCTAssertEqual(actions(), ["list", "start", "stop"])
-        XCTAssertEqual(vc.mode, .paused)
+        XCTAssertEqual(session.mode, .paused)
         XCTAssertNotNil(vc.imageView.image)
         XCTAssertTrue(vc.startButton.isEnabled)
         XCTAssertFalse(vc.pauseButton.isEnabled)
@@ -191,7 +193,7 @@ final class ScreenViewControllerTests: XCTestCase {
         showOneFrame()
         vc.stopTapped()
         XCTAssertEqual(actions(), ["list", "start", "stop"])
-        XCTAssertEqual(vc.mode, .stopped)
+        XCTAssertEqual(session.mode, .stopped)
         XCTAssertNil(vc.imageView.image)
         XCTAssertEqual(vc.messageLabel.text, ScreenViewController.idleText)
         XCTAssertFalse(vc.stopButton.isEnabled)
@@ -203,26 +205,29 @@ final class ScreenViewControllerTests: XCTestCase {
         vc.pauseTapped()
         vc.stopTapped()
         XCTAssertEqual(actions(), ["list", "start", "stop"])
-        XCTAssertEqual(vc.mode, .stopped)
+        XCTAssertEqual(session.mode, .stopped)
     }
 
     // MARK: - Salir de la pestaña y background
 
-    func testLeavingTheTabStopsTheMirror() {
+    // Plan 4.2: salir de la vista no manda stop ni detiene (antes: testLeavingTheTabStopsTheMirror).
+    func testLeavingTheTabKeepsTheMirrorRunning() {
         connect()
         vc.startTapped()
         vc.viewDidDisappear(false)
-        XCTAssertEqual(actions(), ["list", "start", "stop"])
-        XCTAssertEqual(vc.mode, .stopped)
+        XCTAssertEqual(actions(), ["list", "start"])
+        XCTAssertEqual(session.mode, .running)
         XCTAssertEqual(clock.pendingCount, 0, "no quedan timers vivos fuera de la pestaña")
     }
 
-    func testEnteringBackgroundStopsTheMirror() {
+    // Plan 4.2: running + segundo plano queda suspended y no manda stop; el aviso
+    // de segundo plano lo da AppDelegate a la sesión (antes: testEnteringBackgroundStopsTheMirror).
+    func testEnteringBackgroundSuspendsTheMirror() {
         connect()
         vc.startTapped()
-        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
-        XCTAssertEqual(actions(), ["list", "start", "stop"])
-        XCTAssertEqual(vc.mode, .stopped)
+        session.enterBackground()
+        XCTAssertEqual(actions(), ["list", "start"])
+        XCTAssertEqual(session.mode, .suspended)
     }
 
     // MARK: - Respuestas del servidor
@@ -233,8 +238,8 @@ final class ScreenViewControllerTests: XCTestCase {
         vc.pauseTapped()
         vc.startTapped()
         // La respuesta al stop de la pausa llega después del start nuevo.
-        vc.connection(h.conn, didReceive: ScreenState.inactive())
-        XCTAssertEqual(vc.mode, .running)
+        session.connection(h.conn, didReceive: ScreenState.inactive())
+        XCTAssertEqual(session.mode, .running)
         XCTAssertEqual(actions(), ["list", "start", "stop", "start"])
     }
 
@@ -242,8 +247,8 @@ final class ScreenViewControllerTests: XCTestCase {
         connect()
         vc.startTapped()
         showOneFrame()
-        vc.connection(h.conn, didReceive: ScreenState.inactive(error: "ffmpeg_missing"))
-        XCTAssertEqual(vc.mode, .stopped)
+        session.connection(h.conn, didReceive: ScreenState.inactive(error: "ffmpeg_missing"))
+        XCTAssertEqual(session.mode, .stopped)
         XCTAssertNil(vc.imageView.image)
         XCTAssertEqual(vc.messageLabel.text, Messages.screenErrorText("ffmpeg_missing"))
         XCTAssertFalse(vc.messageLabel.isHidden)
@@ -254,8 +259,8 @@ final class ScreenViewControllerTests: XCTestCase {
     func testLosingTheConnectionStopsAndSaysSo() {
         connect()
         vc.startTapped()
-        vc.connection(h.conn, screenDidChange: .connecting)
-        XCTAssertEqual(vc.mode, .stopped)
+        session.connection(h.conn, screenDidChange: .connecting)
+        XCTAssertEqual(session.mode, .stopped)
         XCTAssertEqual(vc.messageLabel.text, "Se perdió la conexión con el equipo")
         XCTAssertFalse(vc.startButton.isEnabled)
         XCTAssertEqual(actions(), ["list", "start"], "sin conexión no hay a quién mandarle stop")
@@ -265,10 +270,10 @@ final class ScreenViewControllerTests: XCTestCase {
 
     func testOneMonitorHidesTheSelector() {
         connect()
-        vc.connection(h.conn, didReceive: [ScreenMonitor(index: 0, name: "Pantalla 1", width: 2560, height: 1440)],
+        session.connection(h.conn, didReceive: [ScreenMonitor(index: 0, name: "Pantalla 1", width: 2560, height: 1440)],
                       error: nil)
         XCTAssertTrue(vc.monitorControl.isHidden)
-        XCTAssertEqual(vc.selectedMonitor, 0)
+        XCTAssertEqual(session.selectedMonitor, 0)
     }
 
     func testTwoMonitorsShowTheSelectorAndStartUsesTheChosenIndex() {
@@ -290,7 +295,7 @@ final class ScreenViewControllerTests: XCTestCase {
         vc.monitorChanged()
         XCTAssertEqual(actions(), ["list", "start", "start"])
         XCTAssertEqual(screenMessages().last?["monitor"] as? Int, 3)
-        XCTAssertEqual(vc.mode, .running)
+        XCTAssertEqual(session.mode, .running)
     }
 
     func testChangingMonitorWhilePausedClearsTheOldImage() {
@@ -301,7 +306,7 @@ final class ScreenViewControllerTests: XCTestCase {
         vc.pauseTapped()
         vc.monitorControl.selectedSegmentIndex = 1
         vc.monitorChanged()
-        XCTAssertEqual(vc.mode, .stopped)
+        XCTAssertEqual(session.mode, .stopped)
         XCTAssertNil(vc.imageView.image)
         XCTAssertEqual(actions(), ["list", "start", "stop"])
     }
@@ -320,25 +325,26 @@ final class ScreenViewControllerTests: XCTestCase {
         twoMonitors()
         XCTAssertTrue(vc.refreshButton.isEnabled)
         XCTAssertEqual(vc.refreshButton.title(for: .normal), "Actualizar monitores")
-        XCTAssertEqual(vc.monitors.count, 2)
+        XCTAssertEqual(session.monitors.count, 2)
     }
 
     func testRefreshKeepsTheSelectedMonitor() {
         connect()
         twoMonitors()
         vc.monitorControl.selectedSegmentIndex = 1
+        vc.monitorChanged()                      // lo que dispara UIKit al tocar el selector
         twoMonitors()
         XCTAssertEqual(vc.monitorControl.selectedSegmentIndex, 1)
-        XCTAssertEqual(vc.selectedMonitor, 3)
+        XCTAssertEqual(session.selectedMonitor, 3)
     }
 
     func testListErrorIsShownWhenStoppedAndKeepsTheOldList() {
         connect()
         twoMonitors()
         vc.refreshTapped()
-        vc.connection(h.conn, didReceive: [], error: "ffmpeg_missing")
+        session.connection(h.conn, didReceive: [], error: "ffmpeg_missing")
         XCTAssertEqual(vc.messageLabel.text, Messages.screenErrorText("ffmpeg_missing"))
-        XCTAssertEqual(vc.monitors.count, 2)
+        XCTAssertEqual(session.monitors.count, 2)
         XCTAssertTrue(vc.refreshButton.isEnabled)
     }
 }

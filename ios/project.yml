@@ -18,6 +18,9 @@ targets:
     deploymentTarget: "12.0"
     sources:
       - path: MiniDeck
+      # Licencia de los íconos (Lucide/Feather), visible en Ajustes → Licencias.
+      - path: ../icons/LICENSE
+        buildPhase: resources
     scheme:
       testTargets:
         - MiniDeckTests
@@ -45,6 +48,9 @@ targets:
     deploymentTarget: "12.0"
     sources:
       - path: MiniDeckTests
+      # La lista de nombres del set, para probar que cada uno tiene su trazado.
+      - path: ../icons/index.json
+        buildPhase: resources
     dependencies:
       - target: MiniDeck
     settings:

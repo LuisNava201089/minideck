@@ -28,14 +28,18 @@ struct DeckButton: Equatable {
     let obs: ObsBinding?
     /// Refleja el mute del micrófono del equipo (micState).
     let mic: Bool
+    /// Nombre del ícono (ver `Icons.path(named:)`); nil con un servidor anterior.
+    let icon: String?
 
-    init(id: String, label: String, color: String, kind: Kind = .action, obs: ObsBinding? = nil, mic: Bool = false) {
+    init(id: String, label: String, color: String, kind: Kind = .action, obs: ObsBinding? = nil, mic: Bool = false,
+         icon: String? = nil) {
         self.id = id
         self.label = label
         self.color = color
         self.kind = kind
         self.obs = obs
         self.mic = mic
+        self.icon = icon
     }
 
     var isMulti: Bool {
@@ -376,7 +380,7 @@ enum Messages {
                 kind = .action
             }
             return DeckButton(id: id, label: label, color: b["color"] as? String ?? "", kind: kind, obs: obsBinding(b),
-                              mic: strictBool(b["mic"]) ?? false)
+                              mic: strictBool(b["mic"]) ?? false, icon: b["icon"] as? String)
         }
     }
 

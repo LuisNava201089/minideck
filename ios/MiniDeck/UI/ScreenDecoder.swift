@@ -20,6 +20,8 @@ final class ScreenDecoder {
     private let queue: DispatchQueue
     private let deliver: (@escaping () -> Void) -> Void
     private let lock = NSLock()
+    /// Solo para el Diagnóstico (la medida de la reanudación).
+    private let counters: VideoCounters?
 
     // Todo lo de abajo se toca solo con `lock` tomado.
     private var pending: Data?
@@ -30,8 +32,10 @@ final class ScreenDecoder {
     private var epoch = 0
 
     init(queue: DispatchQueue = DispatchQueue(label: "cl.cognito.minideck.screen-decode", qos: .userInitiated),
-         deliver: ((@escaping () -> Void) -> Void)? = nil) {
+         deliver: ((@escaping () -> Void) -> Void)? = nil,
+         counters: VideoCounters? = nil) {
         self.queue = queue
+        self.counters = counters
         self.deliver = deliver ?? { DispatchQueue.main.async(execute: $0) }
     }
 
@@ -92,6 +96,7 @@ final class ScreenDecoder {
         deliveryScheduled = false
         lock.unlock()
         if let image = image {
+            counters?.noteFrameDelivered()
             onImage?(image)
         }
     }

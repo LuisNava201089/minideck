@@ -71,18 +71,18 @@ final class IdleTimerTests: XCTestCase {
         XCTAssertEqual(c.revertCount, 0, "el false del background no es una reversión")
     }
 
-    func testTabChangeReappliesAndKeepsEvidence() {
+    func testPageChangeReappliesAndKeepsEvidence() {
         let (c, p, clock) = make()
         let suite = "test.idle.tabs"
         UserDefaults().removePersistentDomain(forName: suite)
         let store = DeviceStore(defaults: UserDefaults(suiteName: suite)!)
-        let tabs = MainTabBarController(store: store, tokens: FakeTokenStore(), idleTimer: c, launchedAt: Date())
-        tabs.loadViewIfNeeded()
-        XCTAssertTrue(tabs.delegate === tabs)
+        let root = RootContainerViewController(store: store, tokens: FakeTokenStore(), idleTimer: c, launchedAt: Date())
+        root.loadViewIfNeeded()
         c.activate()
         clock.advance(by: 0)
         p.revert()
-        tabs.tabBarController(tabs, didSelect: tabs.viewControllers![1])
+        root.select(.screen)
+        XCTAssertEqual(root.currentPage, .screen)
         XCTAssertTrue(p.isIdleTimerDisabled)
         XCTAssertEqual(c.revertCount, 1)
     }

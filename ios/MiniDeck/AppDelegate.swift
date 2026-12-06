@@ -9,6 +9,13 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     /// Hora de arranque del proceso, para el diagnóstico en pantalla.
     private let launchedAt = Date()
     private lazy var idleTimer = IdleTimerController(provider: UIApplication.shared, clock: DispatchClock(queue: .main))
+    /// Una sola conexión para toda la app: los botones y el espejo de pantalla
+    /// viajan por el mismo socket (y ocupan un solo cupo del servidor).
+    private var connection: DeckConnection?
+    /// Dueño del espejo de pantalla: no depende de ninguna vista.
+    private var screenSession: ScreenSession?
+    /// Contadores del Diagnóstico (cola, desbordes, reanudación).
+    private let videoCounters = VideoCounters()
 
     func application(
         _ application: UIApplication,
@@ -19,10 +26,20 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         // Tokens huérfanos de una instalación anterior. Si falla, se reintenta en el próximo arranque.
         KeychainLaunchCleanup.run(defaults: .standard, store: store, tokens: tokens)
 
+        let connection = DeckConnection.forApp(tokens: tokens)
+        // Los mismos decodificadores que crearía la sesión, con los contadores enganchados.
+        let session = ScreenSession(connection: connection,
+                                    decoder: ScreenDecoder(counters: videoCounters),
+                                    pipeline: ScreenVideoPipeline(counters: videoCounters))
+        self.connection = connection
+        self.screenSession = session
+
         let window = UIWindow(frame: UIScreen.main.bounds)
         window.backgroundColor = Theme.background
-        window.rootViewController = MainTabBarController(store: store, tokens: tokens,
-                                                         idleTimer: idleTimer, launchedAt: launchedAt)
+        window.rootViewController = RootContainerViewController(store: store, tokens: tokens,
+                                                                idleTimer: idleTimer, launchedAt: launchedAt,
+                                                                connection: connection, screenSession: session,
+                                                                counters: videoCounters)
         window.makeKeyAndVisible()
         self.window = window
         idleTimer.activate()
@@ -34,8 +51,25 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         idleTimer.activate()
     }
 
+    // Único observador de segundo plano del vídeo y la conexión: primero la
+    // sesión (suspende y suelta el decodificador), después la conexión (cierra).
     func applicationDidEnterBackground(_ application: UIApplication) {
         idleTimer.deactivate()
+        screenSession?.enterBackground()
+        connection?.enterBackground()
+    }
+
+    // Primero la sesión (arma el plazo de reanudación), después la conexión
+    // (reconecta). La sesión solo actúa cuando llega el `.connected`.
+    func applicationWillEnterForeground(_ application: UIApplication) {
+        videoCounters.noteForeground()
+        screenSession?.enterForeground()
+        connection?.enterForeground()
+    }
+
+    /// Se suelta el cuadro guardado; el vídeo sigue.
+    func applicationDidReceiveMemoryWarning(_ application: UIApplication) {
+        screenSession?.didReceiveMemoryWarning()
     }
 
     func application(
