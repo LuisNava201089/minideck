@@ -6,6 +6,8 @@
 config.local.*
 # Respaldos de la migración de botones (llevan la configuración local)
 *.bak.json
+# Imágenes de los botones en modo repo (carpeta de datos = server/)
+server/iconos/
 secrets/
 *.pem
 *.p12

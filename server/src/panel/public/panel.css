@@ -406,3 +406,13 @@ kbd {
 .icon-choice:first-child { grid-column: span 3; }
 .icon-default { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
 .icon-warn[hidden] { display: none; }
+
+/* Imagen del botón (PNG guardado por el servidor): en la celda y en el editor. */
+.cell .deck-img { width: clamp(22px, 3vw, 38px); height: clamp(22px, 3vw, 38px); object-fit: contain; }
+.icon-image { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.icon-image-preview {
+  display: inline-grid; place-items: center; width: 56px; height: 56px; flex: none;
+  border-radius: 10px; background: var(--box-2); color: var(--text-3); font-size: 11px; text-align: center;
+}
+.icon-image-preview img { width: 48px; height: 48px; object-fit: contain; }
+.icon-image-actions { display: flex; gap: 6px; flex-wrap: wrap; }

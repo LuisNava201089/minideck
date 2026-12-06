@@ -15,11 +15,15 @@ import {
   comboFromEvent,
   dangerReasons,
   defaultAction,
+  ICON_HASH_RE,
   describeError,
+  describeIconError,
   formatKeys,
   defaultIconName,
   hasShell,
   hotkeyProblem,
+  iconFetchRequest,
+  iconImageProblem,
   iconProblem,
   itemKind,
   parseKeys,
@@ -55,7 +59,14 @@ const S = {
   iconNames: new Set(),
   /** Repinta el selector de ícono del editor abierto (null si no hay). */
   refreshIconPicker: null,
+  /** Fuentes de imagen que ofrece el servidor: app, steam, web, upload. */
+  iconSources: [],
+  /** true mientras el servidor obtiene una imagen (una a la vez). */
+  iconBusy: false,
 };
+
+/** Máximo de un archivo subido (igual que MAX_UPLOAD_BYTES del servidor). */
+const MAX_UPLOAD_BYTES = 512 * 1024;
 
 // ---------------------------------------------------------------- utilidades
 
@@ -141,6 +152,12 @@ function deckIcon(name) {
 function resolvedIconName(item) {
   if (typeof item.icon === "string" && S.iconNames.has(item.icon)) return item.icon;
   return S.icons ? defaultIconName(item, S.icons.defaults) : null;
+}
+
+/** La imagen del botón, si tiene una bien formada (la sirve el panel; CSP img-src 'self'). */
+function deckImage(item) {
+  if (typeof item.iconImage !== "string" || !ICON_HASH_RE.test(item.iconImage)) return null;
+  return h("img", { class: "deck-img", src: `api/icon-image/${item.iconImage}`, alt: "", draggable: false });
 }
 
 const $ = (id) => document.getElementById(id);
@@ -350,6 +367,7 @@ async function load() {
   S.allowShell = data.allowShell === true;
   S.platform = data.platform;
   S.canPickFile = data.canPickFile === true;
+  S.iconSources = Array.isArray(data.iconSources) ? data.iconSources : [];
   S.profileIndex = Math.min(S.profileIndex, S.doc.profiles.length - 1);
   if (S.selectedId && !locate(S.selectedId)) S.selectedId = null;
   if (data.error) {
@@ -597,7 +615,8 @@ function renderGrid() {
 function cell(item) {
   const kind = itemKind(item);
   const danger = dangerReasons(item).length > 0;
-  const badIcon = S.icons ? iconProblem(item, S.iconNames) : null;
+  const badIcon = iconImageProblem(item) ?? (S.icons ? iconProblem(item, S.iconNames) : null);
+  const image = deckImage(item);
   const shellOff = !S.allowShell && hasShell(item);
   const color = /^#[0-9a-f]{6}$/i.test(item.color ?? "") ? item.color : "#475569";
   const sub =
@@ -651,7 +670,8 @@ function cell(item) {
     kind !== "button" ? h("span", { class: "kind" }, icon(kind === "folder" ? "folder" : "scenes")) : null,
     danger ? h("span", { class: "danger-tag", title: dangerReasons(item).join(". ") }, icon("alert")) : null,
     badIcon ? h("span", { class: "icon-tag", title: badIcon }, icon("alert")) : null,
-    resolvedIconName(item) ? h("span", { class: "deck-icon" }, deckIcon(resolvedIconName(item))) : null,
+    image ? h("span", { class: "deck-icon" }, image)
+      : resolvedIconName(item) ? h("span", { class: "deck-icon" }, deckIcon(resolvedIconName(item))) : null,
     h("span", { class: "label" }, item.label || "(sin nombre)"),
     sub ? h("span", { class: "sub" }, sub) : null,
   );
@@ -894,8 +914,13 @@ function renderEditor(force = false) {
     iconWarn.hidden = problem === null;
     iconWarn.replaceChildren(...(problem ? [icon("alert"), h("div", {}, problem)] : []));
   };
-  S.refreshIconPicker = paintIconPicker;
+  const imageField = iconImageField(item);
+  S.refreshIconPicker = () => {
+    paintIconPicker();
+    imageField.paint();
+  };
   paintIconPicker();
+  add(root, imageField.el);
   add(root, h("div", { class: "field" }, h("label", {}, "Ícono"), iconWarn, iconGrid,
     h("span", { class: "help" }, S.icons ? "El iPad lo dibuja en una versión próxima." : "No se pudo cargar el set de íconos.")));
 
@@ -941,6 +966,94 @@ function renderEditor(force = false) {
       h("button", { class: "btn danger", onclick: () => void remove(item) }, icon("trash"), "Borrar")),
   );
   add(root, moveField(item));
+}
+
+/**
+ * Campo "Imagen" del editor: vista previa y Obtener ícono / Subir imagen /
+ * Quitar imagen. El servidor hace todo el trabajo (extraer, descargar,
+ * convertir y validar); aquí solo se guarda el hash que devuelve.
+ */
+function iconImageField(item) {
+  const preview = h("div", { class: "icon-image-preview" });
+  const warn = h("div", { class: "danger-box icon-warn" });
+  const fileInput = h("input", { type: "file", accept: ".png,.ico,.jpg,.jpeg,image/png,image/jpeg,image/x-icon", hidden: true });
+  const fetchBtn = h("button", { type: "button", class: "btn small" }, "Obtener ícono");
+  const uploadBtn = h("button", { type: "button", class: "btn small" }, "Subir imagen");
+  const removeBtn = h("button", { type: "button", class: "btn small danger" }, "Quitar imagen");
+
+  const paint = () => {
+    const image = deckImage(item);
+    preview.replaceChildren(image ?? h("span", {}, "Sin imagen"));
+    const request = iconFetchRequest(item, S.platform);
+    const canFetch = request !== null && S.iconSources.includes(request.source);
+    fetchBtn.disabled = S.iconBusy || !canFetch;
+    fetchBtn.title = canFetch
+      ? "Saca el ícono del programa, del juego de Steam o de la web del botón"
+      : "Esta acción no tiene de dónde sacar un ícono (sirve con un .exe o .lnk, steam://rungameid/… o una web)";
+    uploadBtn.disabled = S.iconBusy || !S.iconSources.includes("upload");
+    removeBtn.disabled = S.iconBusy || item.iconImage === undefined;
+    const problem = iconImageProblem(item);
+    warn.hidden = problem === null;
+    warn.replaceChildren(...(problem ? [icon("alert"), h("div", {}, problem)] : []));
+  };
+
+  /** Pide la imagen al servidor y, si llega, la deja en el botón. */
+  const obtain = async (path, body) => {
+    if (S.iconBusy) return;
+    S.iconBusy = true;
+    paint();
+    try {
+      const { data } = await api(path, body);
+      if (data.ok === true && typeof data.hash === "string" && ICON_HASH_RE.test(data.hash)) {
+        item.iconImage = data.hash;
+        changed();
+        toast("Imagen lista. Guarda para mandarla al iPad.", "ok");
+      } else {
+        toast(describeIconError(typeof data.error === "string" ? data.error : "extract_failed"), "error", 6000);
+      }
+    } catch {
+      toast("No se pudo hablar con el servidor.", "error", 6000);
+    } finally {
+      S.iconBusy = false;
+      paint();
+    }
+  };
+
+  fetchBtn.addEventListener("click", () => {
+    const request = iconFetchRequest(item, S.platform);
+    if (request) void obtain("api/icon/fetch", request);
+  });
+  uploadBtn.addEventListener("click", () => fileInput.click());
+  fileInput.addEventListener("change", () => {
+    const file = fileInput.files?.[0];
+    fileInput.value = "";
+    if (!file) return;
+    if (file.size > MAX_UPLOAD_BYTES) {
+      toast(describeIconError("too_large"), "error", 6000);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      // "data:<tipo>;base64,<datos>": solo los datos; el servidor decide qué es.
+      const text = typeof reader.result === "string" ? reader.result : "";
+      const comma = text.indexOf(",");
+      void obtain("api/icon/upload", { data: comma >= 0 ? text.slice(comma + 1) : "" });
+    };
+    reader.onerror = () => toast("No se pudo leer el archivo.", "error");
+    reader.readAsDataURL(file);
+  });
+  removeBtn.addEventListener("click", () => {
+    delete item.iconImage;
+    changed();
+  });
+
+  paint();
+  const el = h("div", { class: "field" },
+    h("label", {}, "Imagen"),
+    warn,
+    h("div", { class: "icon-image" }, preview, h("div", { class: "icon-image-actions" }, fetchBtn, uploadBtn, removeBtn), fileInput),
+    h("span", { class: "help" }, "Si el botón tiene imagen, el iPad la muestra en lugar del ícono."));
+  return { el, paint };
 }
 
 /** Formulario de una acción (también para un paso de multi). Cambia `action` en el lugar. */

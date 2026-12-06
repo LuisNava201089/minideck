@@ -207,6 +207,38 @@ export function iconProblem(item, names) {
   return 'Ícono desconocido: el iPad muestra el de por defecto y no se puede guardar hasta que elijas otro o "Por defecto"';
 }
 
+/** Nombre de una imagen guardada: sha256 en hex minúscula (igual que el servidor). */
+export const ICON_HASH_RE = /^[0-9a-f]{64}$/;
+
+/** Por qué el "iconImage" de un ítem no se puede guardar (null si está bien o no tiene). */
+export function iconImageProblem(item) {
+  if (item.iconImage === undefined) return null;
+  if (typeof item.iconImage === "string" && ICON_HASH_RE.test(item.iconImage)) return null;
+  return 'Imagen inválida: usa "Quitar imagen" y vuelve a obtenerla.';
+}
+
+const STEAM_RE = /^steam:\/\/rungameid\/\d{1,10}\/?$/;
+const WEB_RE = /^https?:\/\//i;
+const LOCAL_APP_RE = /^[a-zA-Z]:[\\/].*\.(exe|lnk)$/i;
+
+/**
+ * Qué pide "Obtener ícono" para este ítem (el cuerpo de POST api/icon/fetch),
+ * o null si su acción no tiene de dónde sacar un ícono. Solo acciones sueltas:
+ * ni multis ni carpetas.
+ */
+export function iconFetchRequest(item, platform) {
+  if (itemKind(item) !== "button") return null;
+  const action = item.action ?? {};
+  let target;
+  if (action.type === "url") target = action.url;
+  else if (action.type === "open") target = action.target;
+  if (typeof target !== "string") return null;
+  if (STEAM_RE.test(target)) return { source: "steam", url: target };
+  if (WEB_RE.test(target)) return { source: "web", url: target };
+  if (action.type === "open" && platform === "windows" && LOCAL_APP_RE.test(target)) return { source: "app", target };
+  return null;
+}
+
 /** Acciones sueltas de un ítem (una multi aporta sus pasos; carpetas, lo de dentro). */
 function actionsOf(item) {
   if (itemKind(item) !== "button") return (item.buttons ?? []).flatMap(actionsOf);
@@ -394,10 +426,33 @@ export const ERROR_TEXT = {
   mic_unsupported: "El mute del micrófono no está disponible en este sistema.",
   text_unsupported: "Escribir texto no está disponible en este sistema.",
   invalid: "El botón tiene un error.",
+  // Imágenes de los botones (Obtener ícono, Subir imagen).
+  invalid_image: "No es una imagen válida.",
+  too_large: "La imagen es demasiado grande.",
+  unsupported: "Este sistema no puede sacar el ícono de un programa.",
+  convert_unsupported: "En este sistema solo se aceptan PNG de hasta 256×256 y 256 KB.",
+  timeout: "Tardó demasiado; prueba otra vez.",
+  blocked: "Esa dirección no está permitida (red local o del propio equipo).",
+  bad_url: "La dirección no es válida (solo http o https).",
+  too_many_redirects: "La web redirige demasiadas veces.",
+  http_error: "La web respondió con un error.",
+  extract_failed: "No se pudo sacar el ícono del programa.",
+  store_full: "Hay demasiadas imágenes guardadas.",
+  bad_target: "Solo programas (.exe) o accesos directos (.lnk) de un disco local.",
+};
+
+/** not_found y busy dicen otra cosa cuando se trata de una imagen. */
+const ICON_ERROR_TEXT = {
+  not_found: "No se encontró un ícono para ese botón.",
+  busy: "Ya se está obteniendo una imagen; espera a que termine.",
 };
 
 export function describeError(code) {
   return ERROR_TEXT[code] ?? `Error: ${code}`;
+}
+
+export function describeIconError(code) {
+  return ICON_ERROR_TEXT[code] ?? describeError(code);
 }
 
 /** Colores sugeridos (los del ejemplo y la app). */

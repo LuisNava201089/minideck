@@ -5,10 +5,23 @@ import { join, resolve } from "node:path";
 import { ActionError, runAction } from "./actions.ts";
 import type { MicRunner, RunContext, SpawnFn } from "./actions.ts";
 import type { FailureTracker } from "./auth.ts";
-import { BUTTONS_FILE, loadButtons, obsInputs, pressableButtons, usesMic, usesObs } from "./buttons.ts";
+import {
+  BUTTONS_FILE,
+  iconImageHashes,
+  loadButtons,
+  missingIconImageIds,
+  obsInputs,
+  pressableButtons,
+  usesMic,
+  usesObs,
+} from "./buttons.ts";
 import type { Action, Profile } from "./buttons.ts";
 import { CONFIG_FILE, MIGRATION_PENDING, loadOrCreateConfig } from "./config.ts";
-import { migrationPending } from "./data-files.ts";
+import { ICON_IMAGES_DIR, migrationPending } from "./data-files.ts";
+import { fetchFavicon } from "./favicon.ts";
+import type { FaviconFetcher } from "./favicon.ts";
+import { createIconSources } from "./icon-sources.ts";
+import { createIconStore } from "./icon-store.ts";
 import { EXIT_MIGRATE_ERROR, MIGRATE_FLAG, migrate } from "./migrate.ts";
 import type { MigrateFs } from "./migrate.ts";
 import { createInterface } from "node:readline";
@@ -81,6 +94,8 @@ export interface StartOptions {
   tracker?: FailureTracker;
   /** Espera de Probar antes de mandar teclas. Solo por código (pruebas): nunca desde config ni panel. */
   testDelayMs?: number;
+  /** Descargador de favicons ("Obtener ícono"). Solo por código (pruebas): nunca desde config ni panel. */
+  fetchFavicon?: FaviconFetcher;
 }
 
 /** El panel de un servidor arrancado con start(). Para pruebas y para run(). */
@@ -213,6 +228,19 @@ export function start(options: StartOptions): Server {
     print(`Aviso: el botón "${id}" tiene un ícono que no está en el set; se usa el de por defecto. Corrígelo en el panel.`);
   }
 
+  // Imágenes de los botones (carpeta de datos, nunca el repo). Al arrancar se
+  // borran temporales e imágenes que ningún botón usa; solo se lee y borra
+  // dentro de iconos/: nada de PowerShell, Steam ni red.
+  const iconStore = createIconStore(options.dir);
+  iconStore.cleanup(iconImageHashes(loaded.profiles));
+  const hasIconImage = (hash: string): boolean => iconStore.has(hash);
+  for (const id of new Set(missingIconImageIds(loaded.profiles, hasIconImage))) {
+    print(
+      `Aviso: el botón "${id}" tiene una imagen que no está en ${ICON_IMAGES_DIR}/; se usa su ícono. ` +
+        'Vuelve a usar "Obtener ícono" o "Subir imagen" en el panel.',
+    );
+  }
+
   // Enter = nuevo código, solo con una consola de verdad: sin TTY se ignora.
   const stdin = options.stdin;
   const canRenew = options.pair === true && stdin?.isTTY === true;
@@ -308,6 +336,7 @@ export function start(options: StartOptions): Server {
     mic,
     screen,
     multiLock,
+    iconImages: iconStore,
   });
   if (screen) {
     // El servidor ya corta la captura al cerrarse. Esto cubre las salidas que
@@ -376,7 +405,13 @@ export function start(options: StartOptions): Server {
   });
 
   if (config.panel) {
-    const store = new DeckStore({ dir: options.dir, inUse: () => profiles });
+    const store = new DeckStore({ dir: options.dir, inUse: () => profiles, hasIconImage });
+    // Fuentes de imagen: solo corren cuando el panel lo pide (Obtener ícono, Subir imagen).
+    const iconSources = createIconSources({
+      store: iconStore,
+      tools: options.platform.imageTools,
+      fetchFavicon: options.fetchFavicon ?? ((url) => fetchFavicon(url)),
+    });
     let testRunning = false;
     const panel = createPanelServer({
       testDelayMs: options.testDelayMs,
@@ -439,6 +474,9 @@ export function start(options: StartOptions): Server {
           }
         },
         pickFile: options.platform.pickFile?.bind(options.platform),
+        iconImage: (hash) => iconStore.get(hash),
+        obtainIcon: (request) => iconSources.obtain(request),
+        iconSources: options.platform.imageTools ? ["app", "steam", "web", "upload"] : ["web", "upload"],
       },
     });
     const panelPort = options.panelPort ?? config.panelPort;

@@ -83,6 +83,7 @@ Lo más cómodo es el [panel de configuración](#panel-de-configuración-npm-run
 | `label` | Texto del botón, 1 a 64 caracteres. |
 | `color` | `#RRGGBB`. |
 | `icon` | Opcional: un nombre de `icons/index.json` (set Lucide, ver `icons/README.md`). Sin él, el ícono por defecto de la acción. Al guardar (panel o `/api/test`) un nombre fuera del set da error; si el archivo ya lo trae, el servidor arranca igual, usa el por defecto y avisa en consola. El welcome manda `icon` ya resuelto en cada botón y carpeta. |
+| `iconImage` | Opcional: el sha256 (64 hex minúsculas) de una imagen PNG guardada en `iconos/` de la carpeta de datos. Lo escribe el panel; ver [Imágenes de los botones](#imágenes-de-los-botones). Si existe, el iPad la muestra en lugar de `icon`. Al guardar tiene que existir; si el archivo trae una que falta, el servidor arranca igual, usa `icon` y avisa en consola. |
 | `action` | Uno de los tipos de abajo (las carpetas no llevan). |
 
 Tipos de `action`:
@@ -225,6 +226,20 @@ Qué se puede hacer:
 - **Estado:** iPads conectados (solo la cantidad), OBS conectado y espejo activo.
 - **Guardar** valida con el mismo validador del arranque y escribe de forma atómica (archivo temporal con fsync y después un rename). Lo anterior queda en `buttons.local.bak.json` (ignorado por git; se pisa en cada guardado). Si el archivo cambió fuera del panel (otra pestaña o a mano), no guarda y pide recargar. Los iPads conectados reciben un `welcome` nuevo **sin desconectarse** y conservan el perfil y la carpeta que estaban viendo si siguen existiendo. Lo que estaba en curso (una multi) termina con la acción vieja.
 - Guardar reescribe el archivo con formato normalizado: campos que el validador no conoce se pierden.
+- **Imagen** de cada botón o carpeta: vista previa y **Obtener ícono**, **Subir imagen** y **Quitar imagen**. Ver abajo.
+
+### Imágenes de los botones
+
+Prioridad en el iPad: imagen > ícono del set (`icon`) > ícono por defecto. Nada de esto corre al arrancar, cargar ni guardar: solo cuando se aprieta **Obtener ícono** o **Subir imagen** en el panel.
+
+- **Obtener ícono** según la acción del botón:
+  - `open` con un `.exe` o `.lnk` de un disco local (solo Windows): PowerShell saca el ícono con System.Drawing. Script fijo; la ruta viaja como variable de entorno, nunca como código. Se aceptan solo unidades con letra y de tipo `Fixed` o `Removable` (`[System.IO.DriveInfo]`); de red, CD, UNC o relativas se rechazan, también para el destino y el ícono de un `.lnk`. Máximo 15 s, después se mata el proceso.
+  - `steam://rungameid/N` (en `open` o `url`): el ícono que Steam ya tiene en su caché local (`appcache\librarycache`). No usa la red.
+  - Una web `http(s)://`: baja `/apple-touch-icon.png` y si no `/favicon.ico` del sitio. Solo http y https, máximo 3 redirecciones, 5 s y 256 KB. Se bloquean loopback, redes privadas, link-local y demás rangos reservados, comprobados **después** del DNS y en cada redirección (la conexión va a la IP comprobada). Sin cookies ni credenciales.
+- **Subir imagen**: un archivo de hasta 512 KB (viaja en base64 dentro del JSON).
+- Al iPad solo llega PNG validado (firma, IHDR, CRC de cada chunk, IDAT e IEND), de hasta 256×256 y 256 KB. ICO, JPEG o un PNG más grande se convierte a PNG de 128×128 con System.Drawing (Windows). En macOS y Linux solo se acepta un PNG que ya pase la validación; lo demás es `convert_unsupported`. Lo que no se puede validar se descarta sin romper nada.
+- Se guardan en `iconos/<sha256>.png` dentro de la carpeta de datos (en modo repo, `server/iconos/`, ignorada por git), hasta 512. Al arrancar se borran los temporales y las imágenes que ningún botón usa.
+- **Pendiente para el empaquetado:** `--migrate-from` todavía no copia `iconos/`; si el origen la tiene, la consola lo avisa. Hasta entonces, tras migrar hay que volver a obtener o subir las imágenes.
 
 ### Qué protege y qué no
 
@@ -306,6 +321,7 @@ TCP. Cada mensaje es un frame: `[1 byte tipo][4 bytes largo, big-endian][payload
 | `{"type":"screen","action":"start","monitor":0,"codec":"h264","width":1440,"height":1080}` | `{"type":"screenState","active":true,"monitor":0,"width":1440,"height":1080,"fps":30,"quality":80,"codec":"h264","bitrate":8000}` y después frames `0x03`; si no se puede codificar, un `screenState` con `"codec":"jpeg","fallback":"…"` y frames `0x02` |
 | `{"type":"screen","action":"resync"}` | nada; el vídeo se corta para ese cliente y retoma en el keyframe siguiente |
 | `{"type":"screen","action":"stop"}` | `{"type":"screenState","active":false,"monitor":null,"width":0,"height":0,"fps":0,"quality":0}` |
+| `{"type":"iconImage","hash":"<64 hex>"}` | `{"type":"iconImage","hash":"…","png":"<base64>"}`, o `{"type":"iconImage","hash":"…","error":"not_found"\|"rate_limited"}`; con un hash mal formado, `{"type":"iconImage","hash":null,"error":"bad_request"}` |
 | `{"type":"pair","code":"123456","client":"…","version":"0.3.0"}` (antes de autenticar) | `{"type":"paired","token":"…","host":"…"}`, o `{"type":"error","error":"auth_failed"}` y cierre; fuera del modo emparejamiento (o código vencido/usado/anulado), `{"type":"error","error":"auth_failed","detail":"pairing_off"}` y cierre |
 
 - **`pair`**: solo antes de autenticar y uno por conexión (un segundo `pair` es `auth_failed`). Tras `paired` la conexión sigue **sin autenticar** (mismo tope de 4 KB, mismo plazo de 3 s desde que se abrió) y el cliente manda `hello` ahí mismo o en una conexión nueva. Todo `auth_failed` de `pair`, incluido `pairing_off`, cuenta como fallo para el bloqueo por IP. El código se evalúa de forma síncrona: con dos clientes y el mismo código gana uno solo, y no puede vencer entre la evaluación y la respuesta.
@@ -325,6 +341,11 @@ TCP. Cada mensaje es un frame: `[1 byte tipo][4 bytes largo, big-endian][payload
 - Un `hello` que queda a medias porque **el cliente se desconectó** tampoco cuenta como fallo, a propósito. Con medio `hello` no se llegó a comparar ningún token, así que no hubo intento de adivinarlo; y es justo lo que le pasa a un teléfono legítimo que pierde el Wi-Fi mientras conecta: contarlo lo bloquearía 60 segundos por un problema de red. El abuso de abrir y cortar conexiones ya está acotado por los cupos (2 sin autenticar por IP, 6 en total).
 - Mientras dura el bloqueo se corta todo lo que venga de esa IP sin responder, **también con el token correcto** y también en conexiones abiertas antes del bloqueo. Ojo: si otro equipo comparte la IP del iPad (por ejemplo detrás del mismo router NAT), sus fallos también lo bloquean.
 - El cliente recibe `id`, `label`, `color` e `icon` de cada botón y carpeta. `icon` siempre es un nombre de `icons/index.json`, ya resuelto: el elegido o el por defecto de la acción (la app v0.6.0 lo ignora). Las carpetas suman `type: "folder"` y `buttons`, y las multi `type: "multi"` y `steps` (cuántas acciones). Nunca la acción.
+- **`iconImage`** (para la app, B3): un botón o carpeta con imagen trae además `iconImage`, el sha256 de su PNG; sin imagen (o si el archivo falta) no trae el campo y vale `icon`. El cliente pide cada imagen con `{"type":"iconImage","hash":…}` y puede guardarla por hash (el contenido de un hash no cambia nunca).
+  - Solo después de autenticar: antes, como cualquier mensaje que no sea `hello` o `pair`, es `auth_failed` y cierre.
+  - Solo se sirven los hashes del `welcome` vigente de esa conexión; cualquier otro es `not_found`, aunque exista en disco.
+  - La respuesta es JSON (`0x01`) con el PNG en base64 (hasta 256 KB, unos 342 KB en base64, bajo el tope de 1 MB por frame). Siempre es un PNG validado, de hasta 256×256.
+  - Límite por conexión: 300 pedidos y 32 MB por minuto; pasado eso, `rate_limited` hasta la ventana siguiente. Un hash mal formado (`bad_request`) no cuenta.
 - Botones de OBS: además llevan `obs` (`stream`, `record`, `pause`, `scene` o `mute`), y `scene` o `input` cuando corresponde, para que el cliente pinte su estado. Las carpetas `obs-scenes` llegan como `type: "folder"` con `source: "obs-scenes"` y `buttons` vacío.
 - **`micState`** (solo si algún botón usa `mic`): `{"type":"micState","muted":true|false|null}`. Se manda tras el `welcome` y en cada cambio; `null` = no se sabe (todavía sin leer, sin micrófono o falló la lectura). Los botones de micrófono llevan `"mic": true`.
 - **`obsState`** (solo si existe `obs.local.json`): `{"type":"obsState","connected":…,"streaming":…,"recording":…,"paused":…,"scene":"…"|null,"scenes":[…],"muted":{"@mic1":true}}`. Se manda justo después del `welcome` y en cada cambio. `scenes` va en el orden de OBS (la de arriba primero), con un máximo de 100. Las claves de `muted` son los `input` de los botones. Un cliente que reconecta recibe el estado al día tras su `welcome`. Los clientes deben ignorar tipos de mensaje y campos que no conocen.

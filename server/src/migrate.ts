@@ -40,7 +40,7 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseConfig } from "./config.ts";
-import { CONFIG_FILE, MIGRATED_FILES, MIGRATING_DIR, assertOnlyMigratedFiles } from "./data-files.ts";
+import { CONFIG_FILE, ICON_IMAGES_DIR, MIGRATED_FILES, MIGRATING_DIR, assertOnlyMigratedFiles } from "./data-files.ts";
 import type { EntryKind, ListDir, NameKey } from "./data-files.ts";
 import { errorCode, safeMessage } from "./errors.ts";
 import { canonicalPath } from "./platform/data-dir.ts";
@@ -294,6 +294,20 @@ function run(options: MigrateOptions): MigrateResult {
   // 9. Limpiar. Si falla, todo ya está en su lugar: el reintento es E2.
   step("borrar la carpeta de trabajo", MIGRATING_DIR, () => removeStage(fs, stage, "dir", platform.fileNameKey),
     "Todo se copió, pero vuelve a correr la migración para terminar de limpiar.");
+
+  // Pendiente del empaquetado: las imágenes de los botones no se migran. Solo se avisa.
+  let hasImages = false;
+  try {
+    hasImages = fs.kind(join(from, ICON_IMAGES_DIR)) === "dir";
+  } catch {
+    // Si no se puede mirar, no se avisa: la migración ya terminó.
+  }
+  if (hasImages) {
+    options.warn(
+      `Aviso: las imágenes de los botones (${ICON_IMAGES_DIR}/) no se migran. ` +
+        'Esos botones muestran su ícono hasta que vuelvas a usar "Obtener ícono" o "Subir imagen" en el panel.',
+    );
+  }
 
   return {
     code: EXIT_MIGRATED,

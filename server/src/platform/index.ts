@@ -1,6 +1,7 @@
 // Todo lo que depende del sistema operativo vive en esta carpeta. El resto
 // del servidor recibe un Platform y no pregunta nunca en qué sistema corre.
 import type { SpawnOptions } from "node:child_process";
+import type { ImageTools } from "./image-tools.ts";
 import { createLinuxPlatform } from "./linux.ts";
 import { createMacosPlatform } from "./macos.ts";
 import type { Mic } from "./mic.ts";
@@ -75,6 +76,12 @@ export interface Platform {
    * "Examinar…" del panel). null si se canceló. Ausente si no hay diálogo.
    */
   pickFile?(): Promise<string | null>;
+  /**
+   * Extraer íconos de programas y convertir imágenes a PNG ("Obtener ícono" y
+   * "Subir imagen" del panel). Ausente si el sistema no tiene cómo (macOS,
+   * Linux): ahí solo se aceptan PNG que ya pasen la validación.
+   */
+  imageTools?: ImageTools;
 }
 
 /** `id` con los valores de process.platform. Lo desconocido se trata como Linux. */

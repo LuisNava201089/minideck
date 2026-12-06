@@ -8,6 +8,7 @@ import {
   buttonsBackupName,
 } from "./data-files.ts";
 import { fileStep } from "./errors.ts";
+import { ICON_HASH_RE } from "./icon-store.ts";
 import { ICON_NAME_RE, isKnownIcon, resolveIcon } from "./icons.ts";
 import { MIC_OPS } from "./platform/mic.ts";
 import type { MicOp } from "./platform/mic.ts";
@@ -89,6 +90,12 @@ export interface Button {
    * el archivo (el cliente recibe el por defecto) pero nunca se puede guardar.
    */
   icon?: string;
+  /**
+   * Hash (sha256) de una imagen de iconos/. Va separado de `icon`: en el
+   * cliente la imagen gana a `icon`, y `icon` al genérico. Al leer el archivo
+   * se tolera un hash sin archivo (el cliente usa `icon`); al guardar, no.
+   */
+  iconImage?: string;
   action: Action;
 }
 
@@ -99,6 +106,8 @@ export interface Folder {
   color: string;
   /** Igual que en Button. */
   icon?: string;
+  /** Igual que en Button. */
+  iconImage?: string;
   type: "folder";
   buttons: DeckItem[];
   /**
@@ -130,6 +139,8 @@ export interface PublicButton {
   color: string;
   /** Ícono ya resuelto: el elegido o el por defecto de la acción. Siempre está en el set. */
   icon: string;
+  /** Hash de la imagen, solo si el archivo existe. El cliente la pide con { type: "iconImage", hash }. */
+  iconImage?: string;
   type?: "folder" | "multi";
   /** Solo en carpetas especiales. */
   source?: "obs-scenes";
@@ -161,6 +172,11 @@ const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
  * pasar y el cliente recibe el ícono por defecto.
  */
 export type IconMode = "strict" | "lenient";
+/**
+ * true si existe la imagen de ese hash. En "strict" un iconImage tiene que
+ * existir; sin comprobador no vale ninguno. En "lenient" no se mira.
+ */
+export type ImageCheck = (hash: string) => boolean;
 const MAX_BUTTONS = 256;
 export const MAX_PROFILES = 16;
 /** Carpetas dentro de carpetas: como mucho tres niveles bajo el perfil. */
@@ -382,9 +398,33 @@ interface Header {
   label: string;
   color: string;
   icon?: string;
+  iconImage?: string;
 }
 
-function parseHeader(item: Record<string, unknown>, where: string, seen: Set<string>, icons: IconMode): Header {
+/** Cómo se valida: modo de íconos y, en strict, qué imágenes existen. */
+interface ParseMode {
+  icons: IconMode;
+  images?: ImageCheck;
+}
+
+function parseIconImage(value: unknown, where: string, mode: ParseMode): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !ICON_HASH_RE.test(value)) {
+    throw new Error(`${where}: "iconImage" debe ser un sha256 (64 caracteres hex en minúsculas)`);
+  }
+  if (mode.icons === "strict" && !(mode.images?.(value) ?? false)) {
+    throw new Error(`${where}: "iconImage" no está en la carpeta de imágenes; vuelve a obtenerla o quítala`);
+  }
+  return value;
+}
+
+function parseHeader(item: Record<string, unknown>, where: string, seen: Set<string>, mode: ParseMode): Header {
+  const header = parseBaseHeader(item, where, seen, mode.icons);
+  const iconImage = parseIconImage(item.iconImage, where, mode);
+  return iconImage === undefined ? header : { ...header, iconImage };
+}
+
+function parseBaseHeader(item: Record<string, unknown>, where: string, seen: Set<string>, icons: IconMode): Header {
   const { id, label, color, icon } = item;
   if (typeof id !== "string" || !ID_RE.test(id)) {
     throw new Error(`${where}: "id" debe cumplir ${ID_RE.source}`);
@@ -412,11 +452,11 @@ function parseHeader(item: Record<string, unknown>, where: string, seen: Set<str
  * Lista de botones y carpetas. `seen` es compartido por todo el archivo: el
  * cliente presiona por id, así que no pueden repetirse entre perfiles.
  */
-function parseItems(raw: unknown[], prefix: string, depth: number, seen: Set<string>, icons: IconMode): DeckItem[] {
+function parseItems(raw: unknown[], prefix: string, depth: number, seen: Set<string>, mode: ParseMode): DeckItem[] {
   return raw.map((item: unknown, index: number): DeckItem => {
     const where = `${prefix}botón #${index + 1}`;
     if (!isRecord(item)) throw new Error(`${where}: debe ser un objeto`);
-    const header = parseHeader(item, where, seen, icons);
+    const header = parseHeader(item, where, seen, mode);
     if (seen.size > MAX_BUTTONS) throw new Error(`máximo ${MAX_BUTTONS} botones`);
 
     if (item.type === undefined) return { ...header, action: parseAction(item.action, where) };
@@ -435,16 +475,16 @@ function parseItems(raw: unknown[], prefix: string, depth: number, seen: Set<str
     if (depth >= MAX_FOLDER_DEPTH) {
       throw new Error(`${where}: máximo ${MAX_FOLDER_DEPTH} niveles de carpetas`);
     }
-    return { ...header, type: "folder", buttons: parseItems(item.buttons, `${where} > `, depth + 1, seen, icons) };
+    return { ...header, type: "folder", buttons: parseItems(item.buttons, `${where} > `, depth + 1, seen, mode) };
   });
 }
 
 /** Valida el formato de la versión 1 (lista plana). Lanza Error con el motivo. */
-export function parseButtons(raw: unknown, icons: IconMode = "strict"): Button[] {
+export function parseButtons(raw: unknown, icons: IconMode = "strict", images?: ImageCheck): Button[] {
   if (!isRecord(raw) || !Array.isArray(raw.buttons)) {
     throw new Error('se esperaba un objeto con la lista "buttons"');
   }
-  const items = parseItems(raw.buttons, "", 0, new Set(), icons);
+  const items = parseItems(raw.buttons, "", 0, new Set(), { icons, images });
   if (items.some(isFolder)) throw new Error("las carpetas requieren la versión 2");
   return items as Button[];
 }
@@ -452,8 +492,9 @@ export function parseButtons(raw: unknown, icons: IconMode = "strict"): Button[]
 /**
  * Valida el formato de la versión 2 (perfiles). Lanza Error con el motivo.
  * Es estricto con los íconos salvo que se pida "lenient" (solo al leer el archivo).
+ * En strict, cada iconImage tiene que existir según `images`.
  */
-export function parseDeck(raw: unknown, icons: IconMode = "strict"): Profile[] {
+export function parseDeck(raw: unknown, icons: IconMode = "strict", images?: ImageCheck): Profile[] {
   if (!isRecord(raw) || raw.version !== 2 || !Array.isArray(raw.profiles)) {
     throw new Error('se esperaba { "version": 2, "profiles": [...] }');
   }
@@ -475,7 +516,7 @@ export function parseDeck(raw: unknown, icons: IconMode = "strict"): Profile[] {
       throw new Error(`${where}: "name" debe tener entre 1 y 64 caracteres`);
     }
     if (!Array.isArray(buttons)) throw new Error(`${where}: falta la lista "buttons"`);
-    return { id, name, buttons: parseItems(buttons, `${where}, `, 0, seen, icons) };
+    return { id, name, buttons: parseItems(buttons, `${where}, `, 0, seen, { icons, images }) };
   });
 }
 
@@ -592,11 +633,37 @@ export function unknownIconIds(profiles: Profile[]): string[] {
   return profiles.flatMap((profile) => walk(profile.buttons));
 }
 
-export function toPublic(item: DeckItem): PublicButton {
-  const header = { id: item.id, label: item.label, color: item.color, icon: resolveIcon(item) };
+/** Botones y carpetas, a cualquier profundidad. */
+function allItems(items: DeckItem[]): DeckItem[] {
+  return items.flatMap((item) => [item, ...(isFolder(item) ? allItems(item.buttons) : [])]);
+}
+
+/** Los hashes de imagen que usa algún botón o carpeta. */
+export function iconImageHashes(profiles: Profile[]): Set<string> {
+  const found = new Set<string>();
+  for (const item of allItems(profiles.flatMap((profile) => profile.buttons))) {
+    if (item.iconImage !== undefined) found.add(item.iconImage);
+  }
+  return found;
+}
+
+/** Ids de los botones y carpetas cuya imagen no está (el cliente usa su ícono). */
+export function missingIconImageIds(profiles: Profile[], has: ImageCheck): string[] {
+  return allItems(profiles.flatMap((profile) => profile.buttons))
+    .filter((item) => item.iconImage !== undefined && !has(item.iconImage))
+    .map((item) => item.id);
+}
+
+/**
+ * Lo que ve el cliente de un botón o carpeta. `hasImage` dice qué imágenes
+ * existen: sin él no se manda ningún iconImage.
+ */
+export function toPublic(item: DeckItem, hasImage?: ImageCheck): PublicButton {
+  const header: PublicButton = { id: item.id, label: item.label, color: item.color, icon: resolveIcon(item) };
+  if (item.iconImage !== undefined && hasImage?.(item.iconImage) === true) header.iconImage = item.iconImage;
   if (isFolder(item)) {
     if (item.source === "obs-scenes") return { ...header, type: "folder", source: "obs-scenes", buttons: [] };
-    return { ...header, type: "folder", buttons: item.buttons.map(toPublic) };
+    return { ...header, type: "folder", buttons: item.buttons.map((child) => toPublic(child, hasImage)) };
   }
   if (item.action.type === "multi") {
     return { ...header, type: "multi", steps: countActions(item.action.steps) };
@@ -642,8 +709,8 @@ export function usesMic(items: DeckItem[]): boolean {
   return pressableButtons(items).some((button) => simpleActions(button).some((action) => action.type === "mic"));
 }
 
-export function toPublicProfile(profile: Profile): PublicProfile {
-  return { id: profile.id, name: profile.name, buttons: profile.buttons.map(toPublic) };
+export function toPublicProfile(profile: Profile, hasImage?: ImageCheck): PublicProfile {
+  return { id: profile.id, name: profile.name, buttons: profile.buttons.map((item) => toPublic(item, hasImage)) };
 }
 
 /**
@@ -665,6 +732,7 @@ export function pressableButtons(items: DeckItem[]): Button[] {
 export function serializeItem(item: DeckItem): Record<string, unknown> {
   const header: Record<string, unknown> = { id: item.id, label: item.label, color: item.color };
   if (item.icon !== undefined) header.icon = item.icon;
+  if (item.iconImage !== undefined) header.iconImage = item.iconImage;
   if (isFolder(item)) {
     if (item.source === "obs-scenes") return { ...header, type: "obs-scenes" };
     return { ...header, type: "folder", buttons: item.buttons.map(serializeItem) };

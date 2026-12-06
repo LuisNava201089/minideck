@@ -13,6 +13,10 @@ import { ActionError, abortableSleep } from "../actions.ts";
 import { tokensEqual } from "../auth.ts";
 import { isFolder, parseDeck } from "../buttons.ts";
 import type { Action, DeckDocument } from "../buttons.ts";
+import { IconError } from "../icon-error.ts";
+import { MAX_UPLOAD_BYTES } from "../icon-sources.ts";
+import type { IconRequest } from "../icon-sources.ts";
+import { ICON_HASH_RE } from "../icon-store.ts";
 import { iconsForPanel } from "../icons.ts";
 import { SaveError } from "./store.ts";
 import type { DeckSnapshot } from "./store.ts";
@@ -51,6 +55,37 @@ export interface PanelBackend {
   test(action: Action, signal: AbortSignal): Promise<void>;
   /** Diálogo del sistema para elegir un archivo. Ausente si no hay. */
   pickFile?: () => Promise<string | null>;
+  /** El PNG (ya validado) de ese hash, para la vista previa. null si no hay. */
+  iconImage?: (hash: string) => Buffer | null;
+  /**
+   * "Obtener ícono" y "Subir imagen": guarda la imagen y devuelve su hash.
+   * Rechaza con IconError. Es lo ÚNICO que dispara PowerShell, Steam o la descarga.
+   */
+  obtainIcon?: (request: IconRequest) => Promise<string>;
+  /** Qué fuentes hay en este sistema (el panel habilita los botones según esto). */
+  iconSources?: readonly string[];
+}
+
+/** Largo máximo de una ruta o URL pedida para "Obtener ícono". */
+const MAX_ICON_TARGET = 2048;
+const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+/** Estado HTTP de cada error de imagen; los demás van con 200 y ok: false. */
+const ICON_ERROR_STATUS: Readonly<Partial<Record<string, number>>> = {
+  invalid_image: 400,
+  bad_url: 400,
+  bad_target: 400,
+  too_large: 413,
+  busy: 409,
+};
+
+/** Un pedido de "Obtener ícono" bien formado, o null. */
+function iconFetchRequest(body: Record<string, unknown>): IconRequest | null {
+  const { source } = body;
+  const text = (value: unknown): value is string => typeof value === "string" && value.length >= 1 && value.length <= MAX_ICON_TARGET;
+  if (source === "app") return text(body.target) && body.url === undefined ? { source, target: body.target } : null;
+  if (source === "steam" || source === "web") return text(body.url) && body.target === undefined ? { source, url: body.url } : null;
+  return null;
 }
 
 export interface PanelOptions {
@@ -85,6 +120,9 @@ interface Asset {
   type: string;
   body: Buffer;
 }
+
+/** GET <token>/api/icon-image/<hash>: vista previa de una imagen guardada. */
+const ICON_IMAGE_PREFIX = "/api/icon-image/";
 
 /** Lista cerrada: no hay forma de pedir otro archivo del disco. */
 const ASSET_FILES: Readonly<Record<string, { file: string; type: string }>> = {
@@ -219,7 +257,8 @@ function resultOf(seq: number, err: unknown): TestResult {
 function testableAction(raw: unknown): Action {
   let profiles;
   try {
-    profiles = parseDeck({ version: 2, profiles: [{ id: "prueba", name: "Prueba", buttons: [raw] }] }, "strict");
+    // Probar no usa la imagen: su formato se valida, pero no se exige que exista.
+    profiles = parseDeck({ version: 2, profiles: [{ id: "prueba", name: "Prueba", buttons: [raw] }] }, "strict", () => true);
   } catch (err) {
     throw new HttpError(400, "invalid", (err as Error).message.replace(/^perfil #1, /, ""));
   }
@@ -318,6 +357,7 @@ export function createPanelServer(options: PanelOptions): PanelServer {
           allowShell: backend.allowShell,
           platform: backend.platform,
           canPickFile: backend.pickFile !== undefined,
+          iconSources: backend.obtainIcon ? (backend.iconSources ?? []) : [],
         });
         return;
       }
@@ -329,6 +369,14 @@ export function createPanelServer(options: PanelOptions): PanelServer {
         json(res, 200, { ...backend.status(), test: { pending: testing !== null, seq: testSeq, last: lastTest } });
         return;
       default:
+        if (path.startsWith(ICON_IMAGE_PREFIX)) {
+          // Vista previa: solo un hash exacto y una imagen ya validada; nunca otra ruta del disco.
+          const hash = path.slice(ICON_IMAGE_PREFIX.length);
+          const png = ICON_HASH_RE.test(hash) ? (backend.iconImage?.(hash) ?? null) : null;
+          if (png === null) send(res, 404, "text/plain; charset=utf-8", "no existe");
+          else send(res, 200, "image/png", png);
+          return;
+        }
         // Un endpoint de cambios pedido por GET tampoco se atiende.
         forbidden(res);
     }
@@ -398,8 +446,39 @@ export function createPanelServer(options: PanelOptions): PanelServer {
         }
         return;
       }
+      case "/api/icon/fetch": {
+        const request = iconFetchRequest(body);
+        if (request === null) throw new HttpError(400, "bad_request");
+        await obtainIcon(res, request);
+        return;
+      }
+      case "/api/icon/upload": {
+        const data = body.data;
+        if (typeof data !== "string" || data.length === 0 || !BASE64_RE.test(data)) throw new HttpError(400, "bad_request");
+        // Se mira el largo antes de decodificar: 4 caracteres son 3 bytes.
+        if ((data.length / 4) * 3 - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0) > MAX_UPLOAD_BYTES) {
+          throw new HttpError(413, "too_large");
+        }
+        await obtainIcon(res, { source: "upload", data: Buffer.from(data, "base64") });
+        return;
+      }
       default:
         forbidden(res);
+    }
+  }
+
+  /** Corre una fuente de imagen y responde { ok, hash } o el código del error (nunca rutas ni URLs). */
+  async function obtainIcon(res: ServerResponse, request: IconRequest): Promise<void> {
+    if (!backend.obtainIcon) {
+      json(res, 200, { ok: false, error: "unsupported" });
+      return;
+    }
+    try {
+      json(res, 200, { ok: true, hash: await backend.obtainIcon(request) });
+    } catch (err) {
+      const code = err instanceof IconError ? err.code : "extract_failed";
+      if (!(err instanceof IconError)) log(`panel: error al obtener una imagen (${(err as Error).name})`);
+      json(res, ICON_ERROR_STATUS[code] ?? 200, { ok: false, error: code });
     }
   }
 
