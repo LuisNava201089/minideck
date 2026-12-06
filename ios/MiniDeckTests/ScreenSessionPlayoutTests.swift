@@ -89,15 +89,20 @@ final class ScreenSessionPlayoutTests: XCTestCase {
             ticker.fire()
         }
 
+        /// Acciones de video mandadas (start, stop, resync). Sin "list": la pide
+        /// la vista al engancharse y no es parte del ciclo del video.
         func actions() -> [String] {
             h.drain()
             return h.sent(transport).filter { ($0["type"] as? String) == "screen" }
                 .compactMap { $0["action"] as? String }
+                .filter { $0 != "list" }
         }
 
         func lastScreen() -> [String: Any]? {
             h.drain()
-            return h.sent(transport).filter { ($0["type"] as? String) == "screen" }.last
+            return h.sent(transport).filter {
+                ($0["type"] as? String) == "screen" && ($0["action"] as? String) != "list"
+            }.last
         }
 
         func twoMonitors() {
@@ -678,14 +683,18 @@ final class ScreenSessionPlayoutTests: XCTestCase {
         defaults.removePersistentDomain(forName: suite)
         let rig = Rig()
         let counters = VideoCounters()
+        // El contenedor va sobre una conexión aparte, sin equipo (como en
+        // VideoCountersTests): la del rig ya está conectada y el contenedor le
+        // cambiaría el equipo al cargarse. Solo importa que observe el modo.
+        let other = Harness()
         let root = RootContainerViewController(store: DeviceStore(defaults: defaults), tokens: FakeTokenStore(),
                                                idleTimer: IdleTimerController(provider: PlayoutIdleProvider(), clock: FakeClock()),
-                                               launchedAt: Date(), connection: rig.h.conn, screenSession: rig.session,
+                                               launchedAt: Date(), connection: other.conn, screenSession: rig.session,
                                                settings: AppSettings(defaults: defaults),
                                                brightness: BrightnessController(screen: FakeScreen(0.8)),
                                                stats: AppStats(), counters: counters, clock: FakeClock())
         root.loadViewIfNeeded()
-        rig.h.conn.delegate = rig.h.recorder
+        other.conn.delegate = other.recorder
         rig.session.modeObserver = root
         rig.start()
         rig.goBackground()

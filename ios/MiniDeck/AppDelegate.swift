@@ -29,10 +29,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         KeychainLaunchCleanup.run(defaults: .standard, store: store, tokens: tokens)
 
         let connection = DeckConnection.forApp(tokens: tokens)
-        // Los mismos decodificadores que crearía la sesión, con los contadores enganchados.
-        let session = ScreenSession(connection: connection,
-                                    decoder: ScreenDecoder(counters: videoCounters),
-                                    pipeline: ScreenVideoPipeline(counters: videoCounters))
+        // Decodificadores con los contadores enganchados, entrega en orden y
+        // colchón de reproducción de 60 ms (B3b).
+        let session = ScreenSession.forApp(connection: connection, counters: videoCounters)
         self.connection = connection
         self.screenSession = session
 

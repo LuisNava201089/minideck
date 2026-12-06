@@ -1,7 +1,7 @@
 import CoreVideo
 import Foundation
 
-/// Por qué se cortó el vídeo en el iPad.
+/// Por qué se cortó el video en el iPad.
 enum ScreenVideoFailure: Equatable {
     /// El frame no traía ninguna imagen o tenía forma inválida.
     case badData
@@ -25,7 +25,7 @@ struct ScreenVideoFrame {
     let image: CVPixelBuffer
     /// Reloj del servidor que venía con el cuadro.
     let serverTime: UInt32
-    /// Tamaño real del vídeo, leído del SPS.
+    /// Tamaño real del video, leído del SPS.
     let width: Int
     let height: Int
 }
@@ -39,21 +39,26 @@ struct ScreenVideoFrame {
 /// - Tras un fallo se avisa una vez y se ignora todo hasta el próximo keyframe.
 /// - Si se juntan más de `maxQueued` frames sin decodificar, se sueltan todos
 ///   y se avisa: el iPad no da abasto.
-/// - Hacia la pantalla hay una sola casilla: si el hilo principal no tomó el
-///   cuadro anterior, el nuevo lo reemplaza.
+/// - Hacia la pantalla, según `delivery`:
+///   - `.latest`: una sola casilla; si el hilo principal no tomó el cuadro
+///     anterior, el nuevo lo reemplaza (pisado).
+///   - `.inOrder`: todos los cuadros, en orden, en una sola vuelta al hilo
+///     principal; si se juntan más de `maxPending`, se pisan los más viejos.
+///   Los pisados se cuentan en `VideoCounters.overwritten`.
 final class ScreenVideoPipeline {
 
     static let maxQueued = 30
+    /// Tope de cuadros decodificados esperando al hilo principal en `.inOrder`.
+    static let maxPending = 8
 
-    // B3b: STUB para ver las pruebas en rojo.
     enum Delivery: Equatable {
+        /// Una casilla: solo el más nuevo (modo inmediato).
         case latest
+        /// Todos en orden, para el colchón de reproducción.
         case inOrder
     }
 
-    static let maxPending = 0
     let delivery: Delivery
-    var depth: Int { return 0 }
 
     /// Se llaman a través de `deliver` (en la app: hilo principal).
     var onFrame: ((ScreenVideoFrame) -> Void)?
@@ -65,13 +70,16 @@ final class ScreenVideoPipeline {
     private let lock = NSLock()
     /// Solo para el Diagnóstico; seguros entre hilos por su cuenta.
     private let counters: VideoCounters?
+    /// Reloj de llegada (variación de llegada en el Diagnóstico).
+    private let now: () -> TimeInterval
 
     // Con `lock` tomado:
     /// Frames de la generación vigente que esperan su turno.
     private var queued = 0
     /// Sube en cada reset y en cada desborde: lo encolado antes ya no vale.
     private var generation = 0
-    private var latest: ScreenVideoFrame?
+    /// Decodificados que esperan al hilo principal (uno en `.latest`).
+    private var pending: [ScreenVideoFrame] = []
     private var deliveryScheduled = false
 
     // Solo en `queue`:
@@ -89,12 +97,21 @@ final class ScreenVideoPipeline {
         self.decoder = decoder
         self.counters = counters
         self.delivery = delivery
+        self.now = now
         self.queue = queue
         self.deliver = deliver ?? { DispatchQueue.main.async(execute: $0) }
     }
 
+    /// Payloads de la generación vigente que esperan decodificarse (cualquier hilo).
+    var depth: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return queued
+    }
+
     /// El payload de un frame 0x03 recién llegado. Se puede llamar desde cualquier hilo.
     func submit(_ payload: Data) {
+        let arrivedAt: TimeInterval? = counters == nil ? nil : now()
         lock.lock()
         if queued >= ScreenVideoPipeline.maxQueued {
             // Lo encolado queda sin efecto y hay que volver a empezar desde un keyframe.
@@ -111,7 +128,7 @@ final class ScreenVideoPipeline {
         let submittedIn = generation
         lock.unlock()
         counters?.noteQueued(depth)
-        queue.async { [weak self] in self?.process(payload, generation: submittedIn) }
+        queue.async { [weak self] in self?.process(payload, generation: submittedIn, arrivedAt: arrivedAt) }
     }
 
     /// Descarta lo que esté esperando y suelta la sesión (al detener, pausar o cambiar de formato).
@@ -119,7 +136,7 @@ final class ScreenVideoPipeline {
         lock.lock()
         generation += 1
         queued = 0
-        latest = nil
+        pending.removeAll()
         lock.unlock()
         queue.async { [weak self] in self?.forget() }
     }
@@ -139,7 +156,7 @@ final class ScreenVideoPipeline {
         fail(.tooSlow, generation: generation)
     }
 
-    private func process(_ payload: Data, generation: Int) {
+    private func process(_ payload: Data, generation: Int, arrivedAt: TimeInterval?) {
         lock.lock()
         let stale = generation != self.generation
         // Lo de una generación anterior ya se descontó al cambiarla.
@@ -153,6 +170,9 @@ final class ScreenVideoPipeline {
                 fail(.badData, generation: generation)
             }
             return
+        }
+        if let arrivedAt = arrivedAt {
+            counters?.noteArrival(at: arrivedAt, serverTime: unit.serverTime)
         }
 
         if let newSps = unit.sps, let newPps = unit.pps, unit.hasIDR,
@@ -198,22 +218,35 @@ final class ScreenVideoPipeline {
             lock.unlock()
             return
         }
-        latest = frame
+        let limit = delivery == .latest ? 1 : ScreenVideoPipeline.maxPending
+        pending.append(frame)
+        let overwritten = max(0, pending.count - limit)
+        if overwritten > 0 { pending.removeFirst(overwritten) }
         let schedule = !deliveryScheduled
         if schedule { deliveryScheduled = true }
         lock.unlock()
+        for _ in 0..<overwritten {
+            counters?.noteOverwritten()
+        }
         if schedule {
-            deliver { [weak self] in self?.deliverLatest() }
+            deliver { [weak self] in self?.deliverPending() }
         }
     }
 
-    private func deliverLatest() {
+    /// En el hilo principal: entrega lo pendiente en orden. Si un `onFrame`
+    /// resetea (cambio de escalón o de monitor), el resto de la vuelta no sale.
+    private func deliverPending() {
         lock.lock()
-        let frame = latest
-        latest = nil
+        let frames = pending
+        pending.removeAll()
         deliveryScheduled = false
+        let taken = generation
         lock.unlock()
-        if let frame = frame {
+        for frame in frames {
+            lock.lock()
+            let current = taken == generation
+            lock.unlock()
+            guard current else { return }
             counters?.noteFrameDelivered()
             onFrame?(frame)
         }
@@ -234,7 +267,7 @@ final class ScreenVideoPipeline {
 
 /// Qué pedirle al servidor, y qué hacer cuando el decodificador falla:
 /// primero se pide un keyframe (resync); si vuelve a fallar antes de un rato
-/// de vídeo sano, se baja un escalón: 1440x1080, 1280x960 y por último JPEG.
+/// de video sano, se baja un escalón: 1440x1080, 1280x960 y por último JPEG.
 struct ScreenVideoLadder: Equatable {
 
     enum Step: Equatable {
@@ -265,7 +298,7 @@ struct ScreenVideoLadder: Equatable {
         return index == ScreenVideoLadder.steps.count - 1
     }
 
-    /// Se mostró un cuadro de vídeo.
+    /// Se mostró un cuadro de video.
     mutating func frameDecoded() {
         guard resyncUsed else { return }
         goodFrames += 1
@@ -275,11 +308,42 @@ struct ScreenVideoLadder: Equatable {
         }
     }
 
-    // B3b: STUB para ver las pruebas en rojo.
-    var canLoadDown: Bool { return false }
-    var canLoadUp: Bool { return false }
-    mutating func loadDown() -> Step? { return nil }
-    mutating func loadUp() -> Step? { return nil }
+    // MARK: - Por carga (B3b, punto 3)
+
+    /// Escalones bajados por carga que todavía se pueden deshacer.
+    private(set) var loadDrops = 0
+
+    /// Por carga solo se baja entre escalones H.264: nunca a JPEG.
+    var canLoadDown: Bool {
+        guard index + 1 < ScreenVideoLadder.steps.count else { return false }
+        if case .h264 = ScreenVideoLadder.steps[index + 1] { return true }
+        return false
+    }
+
+    /// Solo se deshace lo bajado por carga; un escalón bajado por fallo es el piso.
+    var canLoadUp: Bool {
+        return loadDrops > 0 && index > 0
+    }
+
+    /// Baja un escalón por carga. nil si no se puede.
+    mutating func loadDown() -> Step? {
+        guard canLoadDown else { return nil }
+        index += 1
+        loadDrops += 1
+        resyncUsed = false
+        goodFrames = 0
+        return current
+    }
+
+    /// Sube un escalón bajado por carga. nil si no hay.
+    mutating func loadUp() -> Step? {
+        guard canLoadUp else { return nil }
+        index -= 1
+        loadDrops -= 1
+        resyncUsed = false
+        goodFrames = 0
+        return current
+    }
 
     /// El decodificador falló. Devuelve qué hacer.
     mutating func failed() -> Action {
@@ -290,6 +354,8 @@ struct ScreenVideoLadder: Equatable {
         }
         resyncUsed = false
         if !isAtBottom { index += 1 }
+        // Lo bajado por fallo no se vuelve a subir por carga.
+        loadDrops = 0
         return .restart(current)
     }
 }

@@ -326,11 +326,12 @@ final class RootContainerViewController: UIViewController, UIScrollViewDelegate,
         lastMode = mode
         counters.modeChanged(from: previous, to: mode)
         if previous == .suspended && mode == .stopped {
-            // El aviso llega antes de que la sesión escriba su mensaje: se lee en
-            // la vuelta siguiente del hilo principal.
+            // El aviso llega antes de que la sesión termine de detenerse: se lee
+            // en la vuelta siguiente del hilo principal. El motivo es la causa
+            // real (B3b); si no hay, el mensaje de la sesión.
             let counters = self.counters
             DispatchQueue.main.async { [weak session] in
-                counters.noteCancelReason(session?.message)
+                counters.noteCancelReason(session?.lastResumeCancel?.text ?? session?.message)
             }
         }
     }
