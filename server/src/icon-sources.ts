@@ -1,7 +1,8 @@
 // De dónde sale la imagen de un botón, SIEMPRE a pedido del panel ("Obtener
 // ícono" o "Subir imagen"); nada de esto corre al cargar, guardar ni arrancar.
 //
-// - app: ícono de un .exe/.lnk local (herramientas del sistema).
+// - app: ícono de un .exe/.lnk local (herramientas del sistema), o de un
+//   acceso .url (leído en node: si es de Steam, la fuente Steam; si no, su IconFile).
 // - steam: ícono de la caché local de Steam para steam://rungameid/N.
 // - web: favicon del sitio (descargador con sus propias protecciones).
 // - upload: una imagen que sube la persona.
@@ -16,6 +17,7 @@ import type { IconStore } from "./icon-store.ts";
 import { MAX_ICON_BYTES, checkPng, sniffImage } from "./png.ts";
 import type { ImageTools } from "./platform/image-tools.ts";
 import { findSteamIcon, steamAppId } from "./platform/steam.ts";
+import { readUrlShortcut } from "./url-shortcut.ts";
 
 /** Tope de una imagen subida desde el panel (antes de convertirla). */
 export const MAX_UPLOAD_BYTES = 512 * 1024;
@@ -112,6 +114,15 @@ export function createIconSources(deps: IconSourcesDeps): IconSources {
       }
       case "app": {
         const tools = requireTools("unsupported");
+        if (/\.url$/i.test(request.target)) {
+          // Se lee en node (nada de PowerShell): Steam o el IconFile, con las reglas de siempre.
+          const shortcut = readUrlShortcut(request.target);
+          if (shortcut.kind === "steam") return fromSteam(shortcut.appId);
+          return withTemps(1, async ([out]) => {
+            await tools.extractIconFile(shortcut.path, shortcut.index, out!);
+            return storeOutput(out!);
+          });
+        }
         return withTemps(1, async ([out]) => {
           await tools.extractFileIcon(request.target, out!);
           return storeOutput(out!);
@@ -120,15 +131,20 @@ export function createIconSources(deps: IconSourcesDeps): IconSources {
       case "steam": {
         const appId = steamAppId(request.url);
         if (appId === null) throw new IconError("bad_target");
-        const tools = requireTools("unsupported");
-        const steamDir = await tools.steamDir();
-        if (steamDir === null) throw new IconError("not_found");
-        const file = findSteam(steamDir, appId);
-        const bytes = file === null ? null : readCapped(file, MAX_STEAM_BYTES);
-        if (bytes === null) throw new IconError("not_found");
-        return fromBytes(bytes);
+        return fromSteam(appId);
       }
     }
+  }
+
+  /** Ícono de la caché local de Steam para `appId`. */
+  async function fromSteam(appId: string): Promise<string> {
+    const tools = requireTools("unsupported");
+    const steamDir = await tools.steamDir();
+    if (steamDir === null) throw new IconError("not_found");
+    const file = findSteam(steamDir, appId);
+    const bytes = file === null ? null : readCapped(file, MAX_STEAM_BYTES);
+    if (bytes === null) throw new IconError("not_found");
+    return fromBytes(bytes);
   }
 
   return {

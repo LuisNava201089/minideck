@@ -11,6 +11,8 @@ import { MAX_UPLOAD_BYTES, createIconSources } from "../src/icon-sources.ts";
 import type { IconSourcesDeps } from "../src/icon-sources.ts";
 import { createIconStore } from "../src/icon-store.ts";
 import type { ImageTools } from "../src/platform/image-tools.ts";
+import { createWindowsImageTools } from "../src/platform/windows-icon.ts";
+import type { SpawnIcon } from "../src/platform/windows-icon.ts";
 import { GIF_BYTES, HTML_BYTES, ICO_BYTES, JPEG_BYTES, makePng } from "./png-helpers.ts";
 
 const cleanups: (() => void)[] = [];
@@ -45,6 +47,10 @@ function fakeTools(output: Buffer | IconError = PNG128, steamDir: string | null 
       calls.push({ op: "extract", args: [path, out] });
       write(out);
     },
+    async extractIconFile(path, index, out) {
+      calls.push({ op: "extractIconFile", args: [path, String(index), out] });
+      write(out);
+    },
     async convertImage(input, kind, out) {
       calls.push({ op: "convert", args: [input, kind, out], inputBytes: readFileSync(input) });
       write(out);
@@ -57,14 +63,16 @@ function fakeTools(output: Buffer | IconError = PNG128, steamDir: string | null 
   return { tools, calls };
 }
 
-function setup(extra: Partial<IconSourcesDeps> & { withTools?: boolean; output?: Buffer | IconError; steamDir?: string | null } = {}) {
+function setup(
+  extra: Partial<IconSourcesDeps> & { withTools?: boolean; output?: Buffer | IconError; steamDir?: string | null; realTools?: ImageTools } = {},
+) {
   const dir = tempDir();
   const store = createIconStore(dir);
   const fake = fakeTools(extra.output, extra.steamDir === undefined ? "C:\\Steam" : extra.steamDir);
   const fetched: string[] = [];
   const sources = createIconSources({
     store,
-    tools: extra.withTools === false ? undefined : fake.tools,
+    tools: extra.withTools === false ? undefined : (extra.realTools ?? fake.tools),
     fetchFavicon: extra.fetchFavicon ?? (async (url) => {
       fetched.push(url);
       return ICO_BYTES;
@@ -224,5 +232,89 @@ describe("obtener ícono", () => {
     release();
     expect(await first).toBe(sha(PNG128));
     expect(await codeOf(sources.obtain({ source: "upload", data: makePng() }))).toBeNull();
+  });
+});
+
+describe("obtener ícono de un acceso .url", () => {
+  function urlFile(name: string, content: string | Buffer): string {
+    const path = join(tempDir(), name);
+    writeFileSync(path, content);
+    return path;
+  }
+
+  /** Herramientas de Windows REALES con un spawn espía: si algo llega a PowerShell, queda anotado. */
+  function spyTools() {
+    const spawned: Record<string, string>[] = [];
+    const spawn: SpawnIcon = (_command, _args, env) => {
+      spawned.push({ ...env });
+      throw new Error("spawn espía: no lanza nada");
+    };
+    return { tools: createWindowsImageTools({ powershell: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", spawn }), spawned };
+  }
+
+  it(".url de Steam: usa la fuente Steam con ese appid (ni extracción ni PowerShell para leerlo)", async () => {
+    const cached = join(tempDir(), "440_icon.jpg");
+    writeFileSync(cached, JPEG_BYTES);
+    const asked: string[][] = [];
+    const { sources, calls, store } = setup({
+      findSteamIcon: (steamDir, appId) => {
+        asked.push([steamDir, appId]);
+        return cached;
+      },
+    });
+    const path = urlFile("Team Fortress 2.url", "[InternetShortcut]\r\nURL=steam://rungameid/440\r\nIconFile=C:\\Steam\\steam\\games\\x.ico\r\n");
+    expect(await sources.obtain({ source: "app", target: path })).toBe(sha(PNG128));
+    expect(asked).toEqual([["C:\\Steam", "440"]]);
+    expect(calls.map((c) => c.op)).toEqual(["steamDir", "convert"]);
+    expect(calls[1]!.inputBytes?.equals(JPEG_BYTES)).toBe(true);
+    expect(leftovers(store)).toEqual([`${sha(PNG128)}.png`]);
+  });
+
+  it(".url con IconFile local: se extrae ese ícono con su índice", async () => {
+    const { sources, calls, store } = setup();
+    const path = urlFile("web.URL", "[InternetShortcut]\nURL=https://ejemplo.com/\nIconFile=D:\\Iconos\\web.ico\nIconIndex=2\n");
+    expect(await sources.obtain({ source: "app", target: path })).toBe(sha(PNG128));
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.op).toBe("extractIconFile");
+    expect(calls[0]!.args.slice(0, 2)).toEqual(["D:\\Iconos\\web.ico", "2"]);
+    expect(calls[0]!.args[2]!.startsWith(store.dir)).toBe(true);
+    expect(leftovers(store)).toEqual([`${sha(PNG128)}.png`]);
+  });
+
+  it(".url con IconFile UNC: bad_target sin lanzar ningún proceso", async () => {
+    const spy = spyTools();
+    const { sources, store } = setup({ realTools: spy.tools });
+    for (const icon of ["\\\\servidor\\compartido\\icono.ico", "//servidor/compartido/icono.ico", "\\\\?\\UNC\\servidor\\x\\icono.ico"]) {
+      const path = urlFile("red.url", `[InternetShortcut]\r\nURL=https://ejemplo.com/\r\nIconFile=${icon}\r\nIconIndex=0\r\n`);
+      expect(await codeOf(sources.obtain({ source: "app", target: path })), icon).toBe("bad_target");
+    }
+    expect(spy.spawned).toEqual([]);
+    expect(leftovers(store)).toEqual([]);
+    // Contraste: el mismo .url con IconFile local SÍ llega a la extracción (el rechazo de arriba es por el UNC).
+    const local = urlFile("local.url", "[InternetShortcut]\r\nURL=https://ejemplo.com/\r\nIconFile=C:\\Iconos\\web.ico\r\nIconIndex=1\r\n");
+    expect(await codeOf(sources.obtain({ source: "app", target: local }))).toBe("extract_failed");
+    expect(spy.spawned).toHaveLength(1);
+    expect(spy.spawned[0]!.MINIDECK_ICON_IN).toBe("C:\\Iconos\\web.ico");
+    expect(spy.spawned[0]!.MINIDECK_ICON_INDEX).toBe("1");
+    expect(leftovers(store)).toEqual([]);
+  });
+
+  it(".url basura o enorme: rechazo sin crash, sin herramientas ni restos", async () => {
+    const spy = spyTools();
+    const { sources, store } = setup({ realTools: spy.tools });
+    const junk = urlFile("basura.url", Buffer.from([0, 1, 2, 0xff, 0xfe, 0xfd, 0]));
+    expect(await codeOf(sources.obtain({ source: "app", target: junk }))).toBe("bad_target");
+    const huge = urlFile("enorme.url", Buffer.concat([Buffer.from("[InternetShortcut]\nURL=steam://rungameid/440\n"), Buffer.alloc(10 * 1024 * 1024, 0x3b)]));
+    expect(await codeOf(sources.obtain({ source: "app", target: huge }))).toBe("too_large");
+    expect(await codeOf(sources.obtain({ source: "app", target: join(tempDir(), "no-existe.url") }))).toBe("not_found");
+    expect(spy.spawned).toEqual([]);
+    expect(leftovers(store)).toEqual([]);
+    // Después de un rechazo se puede seguir usando (no queda "busy").
+    expect(await sources.obtain({ source: "upload", data: makePng({ width: 32, height: 32 }) })).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it(".url sin herramientas (macOS): unsupported sin leer nada", async () => {
+    const { sources } = setup({ withTools: false });
+    expect(await codeOf(sources.obtain({ source: "app", target: "C:\\no\\existe.url" }))).toBe("unsupported");
   });
 });

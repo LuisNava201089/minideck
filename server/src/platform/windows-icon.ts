@@ -79,6 +79,7 @@ export const EXTRACT_ICON_SCRIPT = [
   "if (-not (Test-Path -LiteralPath $in -PathType Leaf)) { exit 4 }",
   "$source = $in",
   "$index = 0",
+  "if ($env:MINIDECK_ICON_INDEX -match '^-?[0-9]{1,6}$') { $index = [int]$env:MINIDECK_ICON_INDEX }",
   "if ($in -match '\\.lnk$') {",
   "  $shell = New-Object -ComObject WScript.Shell",
   "  $shortcut = $shell.CreateShortcut($in)",
@@ -173,6 +174,14 @@ export function isLocalIconTarget(path: string): boolean {
   return isLocalPath(path) && /\.(exe|lnk)$/i.test(path);
 }
 
+/** true si `path` puede ir a extractIconFile: un .ico, .exe o .dll local (nunca un .lnk). */
+export function isLocalIconFile(path: string): boolean {
+  return isLocalPath(path) && /\.(ico|exe|dll)$/i.test(path);
+}
+
+/** Índices que acepta SHDefExtractIconW de un IconFile (negativos: id de recurso). */
+const MAX_ICON_INDEX = 999_999;
+
 export interface WindowsIconDeps {
   /** Ruta completa de powershell.exe (System32). */
   powershell: string;
@@ -236,6 +245,12 @@ export function createWindowsImageTools(deps: WindowsIconDeps): ImageTools {
     async extractFileIcon(path, out) {
       if (!isLocalIconTarget(path) || !isLocalPath(out)) throw new IconError("bad_target");
       check((await run(EXTRACT_ICON_SCRIPT, { MINIDECK_ICON_IN: path, MINIDECK_ICON_OUT: out })).code);
+    },
+    async extractIconFile(path, index, out) {
+      if (!isLocalIconFile(path) || !isLocalPath(out) || !Number.isInteger(index) || Math.abs(index) > MAX_ICON_INDEX) {
+        throw new IconError("bad_target");
+      }
+      check((await run(EXTRACT_ICON_SCRIPT, { MINIDECK_ICON_IN: path, MINIDECK_ICON_OUT: out, MINIDECK_ICON_INDEX: String(index) })).code);
     },
     async convertImage(input, kind, out) {
       if ((kind !== "ico" && kind !== "other") || !isLocalPath(input) || !isLocalPath(out)) throw new IconError("bad_target");

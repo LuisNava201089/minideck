@@ -9,6 +9,9 @@
 //   Una IP literal en la URL se revisa antes (node no llama al lookup).
 // - Redirecciones a mano, como mucho 3, y cada una pasa por lo mismo.
 // - Plazo total de 5 s; como mucho 256 KB (se corta al pasarse).
+// - Si /apple-touch-icon.png y /favicon.ico no sirven, se baja la página (mismos
+//   topes) y se busca su <link rel=icon|apple-touch-icon> con un extractor de
+//   texto; el href se resuelve contra la URL final y se baja por el mismo camino.
 // - Sin cookies ni credenciales: los únicos headers son los de abajo, sin
 //   agente compartido (agent: false) y sin seguir Set-Cookie.
 import dns from "node:dns";
@@ -31,6 +34,8 @@ const HEADERS: Readonly<Record<string, string>> = {
   accept: "image/png,image/x-icon,image/*;q=0.8",
   "accept-encoding": "identity",
 };
+/** Para bajar la página (el último intento): mismos headers, otro Accept. */
+const PAGE_HEADERS: Readonly<Record<string, string>> = { ...HEADERS, accept: "text/html,application/xhtml+xml;q=0.9" };
 const REDIRECTS: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
 /** Estos cortan todo: no se prueba el siguiente candidato. */
 const FATAL: ReadonlySet<string> = new Set(["blocked", "bad_url", "timeout"]);
@@ -111,6 +116,34 @@ export const nodeTransport: HttpTransport = (url, { lookup, signal, headers }) =
     }
   });
 
+// Sin "<" adentro: cada <link sin cerrar corta en el siguiente "<", así el recorrido es lineal.
+const LINK_RE = /<link(?=[\s/>])([^<>]*)>/gi;
+const ATTR_RE = /([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+const ENTITIES: Readonly<Record<string, string>> = { "&amp;": "&", "&quot;": '"', "&#39;": "'", "&apos;": "'", "&lt;": "<", "&gt;": ">" };
+
+/**
+ * El href del mejor <link> de ícono del HTML, sin interpretarlo ni ejecutar
+ * nada: apple-touch-icon antes que icon / shortcut icon; a igual tipo, el
+ * primero. Lo de adentro de comentarios no cuenta. null si no hay.
+ */
+export function findIconHref(html: string): string | null {
+  const text = html.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+  let best: { rank: number; href: string } | null = null;
+  for (const link of text.matchAll(LINK_RE)) {
+    const attrs = new Map<string, string>();
+    for (const attr of link[1]!.matchAll(ATTR_RE)) {
+      const name = attr[1]!.toLowerCase();
+      if (!attrs.has(name)) attrs.set(name, attr[2] ?? attr[3] ?? attr[4] ?? "");
+    }
+    const rel = (attrs.get("rel") ?? "").toLowerCase().split(/\s+/);
+    const rank = rel.includes("apple-touch-icon") ? 0 : rel.includes("icon") ? 1 : -1;
+    const href = (attrs.get("href") ?? "").replace(/&(?:amp|quot|#39|apos|lt|gt);/g, (entity) => ENTITIES[entity]!).trim();
+    if (rank < 0 || href === "") continue;
+    if (best === null || rank < best.rank) best = { rank, href };
+  }
+  return best?.href ?? null;
+}
+
 /** La URL si es http/https sin credenciales; si no, IconError("bad_url"). */
 function webUrl(text: string | URL): URL {
   let url: URL;
@@ -178,14 +211,14 @@ async function readCapped(res: HttpResponse, ctx: Context): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
-/** Un candidato, siguiendo redirecciones. */
-async function fetchOne(start: URL, ctx: Context): Promise<Buffer> {
+/** Un pedido, siguiendo redirecciones: los bytes y la URL final (la que respondió 200). */
+async function fetchOne(start: URL, ctx: Context, headers: Readonly<Record<string, string>> = HEADERS): Promise<{ bytes: Buffer; url: URL }> {
   let url = start;
   for (let redirects = 0; ; redirects++) {
     url = webUrl(url);
     const host = url.hostname.replace(/^\[|\]$/g, "");
     if (isIP(host) !== 0 && isBlockedAddress(host)) throw new IconError("blocked");
-    const res = await untilAbort(ctx.transport(url, { lookup: ctx.lookup, signal: ctx.signal, headers: { ...HEADERS } }), ctx.signal);
+    const res = await untilAbort(ctx.transport(url, { lookup: ctx.lookup, signal: ctx.signal, headers: { ...headers } }), ctx.signal);
     if (REDIRECTS.has(res.status)) {
       res.destroy();
       const location = header(res.headers.location);
@@ -211,8 +244,22 @@ async function fetchOne(start: URL, ctx: Context): Promise<Buffer> {
       res.destroy();
       throw new IconError("too_large");
     }
-    return readCapped(res, ctx);
+    return { bytes: await readCapped(res, ctx), url };
   }
+}
+
+/** El ícono que declara la página en su <link>, bajado por el mismo camino. Rechaza con IconError. */
+async function fetchFromPage(page: URL, ctx: Context): Promise<Buffer> {
+  const { bytes, url } = await fetchOne(page, ctx, PAGE_HEADERS);
+  const href = findIconHref(bytes.toString("utf8"));
+  if (href === null) throw new IconError("not_found");
+  let icon: URL;
+  try {
+    icon = new URL(href, url);
+  } catch {
+    throw new IconError("bad_url");
+  }
+  return (await fetchOne(icon, ctx)).bytes;
 }
 
 /**
@@ -232,9 +279,16 @@ export async function fetchFavicon(pageUrl: string, options: FaviconOptions = {}
   };
   try {
     let firstError: IconError | null = null;
-    for (const path of CANDIDATES) {
+    const page = new URL(base);
+    page.hash = "";
+    // Los dos de siempre en el origen y, si ninguno sirve, lo que declara la página.
+    const attempts = [
+      ...CANDIDATES.map((path) => async () => (await fetchOne(new URL(path, base.origin), ctx)).bytes),
+      () => fetchFromPage(page, ctx),
+    ];
+    for (const attempt of attempts) {
       try {
-        const bytes = await fetchOne(new URL(path, base.origin), ctx);
+        const bytes = await attempt();
         if (sniffImage(bytes) !== null) return bytes;
         firstError ??= new IconError("invalid_image");
       } catch (err) {

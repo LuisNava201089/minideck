@@ -34,6 +34,15 @@ describe("iconFetchRequest: qué pide Obtener ícono", () => {
     });
   });
 
+  it("open con un acceso .url local (Windows, los que crea Steam): app", () => {
+    expect(iconFetchRequest(item({ action: { type: "open", target: "C:\\Users\\Public\\Desktop\\Juego.url" } }), "windows")).toEqual({
+      source: "app",
+      target: "C:\\Users\\Public\\Desktop\\Juego.url",
+    });
+    expect(iconFetchRequest(item({ action: { type: "open", target: "\\\\servidor\\Juego.url" } }), "windows")).toBeNull();
+    expect(iconFetchRequest(item({ action: { type: "open", target: "C:\\Juego.url" } }), "macos")).toBeNull();
+  });
+
   it("steam://rungameid/N en open o url: steam", () => {
     for (const action of [{ type: "url", url: "steam://rungameid/440" }, { type: "open", target: "steam://rungameid/440" }]) {
       expect(iconFetchRequest(item({ action }), "windows")).toEqual({ source: "steam", url: "steam://rungameid/440" });

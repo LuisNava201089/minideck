@@ -219,7 +219,7 @@ export function iconImageProblem(item) {
 
 const STEAM_RE = /^steam:\/\/rungameid\/\d{1,10}\/?$/;
 const WEB_RE = /^https?:\/\//i;
-const LOCAL_APP_RE = /^[a-zA-Z]:[\\/].*\.(exe|lnk)$/i;
+const LOCAL_APP_RE = /^[a-zA-Z]:[\\/].*\.(exe|lnk|url)$/i;
 
 /**
  * Qué pide "Obtener ícono" para este ítem (el cuerpo de POST api/icon/fetch),

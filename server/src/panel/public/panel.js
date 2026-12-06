@@ -989,7 +989,7 @@ function iconImageField(item) {
     fetchBtn.disabled = S.iconBusy || !canFetch;
     fetchBtn.title = canFetch
       ? "Saca el ícono del programa, del juego de Steam o de la web del botón"
-      : "Esta acción no tiene de dónde sacar un ícono (sirve con un .exe o .lnk, steam://rungameid/… o una web)";
+      : "Esta acción no tiene de dónde sacar un ícono (sirve con un .exe, .lnk o .url, steam://rungameid/… o una web)";
     uploadBtn.disabled = S.iconBusy || !S.iconSources.includes("upload");
     removeBtn.disabled = S.iconBusy || item.iconImage === undefined;
     const problem = iconImageProblem(item);

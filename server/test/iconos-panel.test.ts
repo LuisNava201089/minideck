@@ -249,6 +249,9 @@ function countingTools() {
     async extractFileIcon() {
       calls.push("extract");
     },
+    async extractIconFile() {
+      calls.push("extractIconFile");
+    },
     async convertImage() {
       calls.push("convert");
     },

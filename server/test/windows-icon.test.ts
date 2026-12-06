@@ -12,6 +12,7 @@ import {
   ICON_TIMEOUT_MS,
   STEAM_PATH_SCRIPT,
   createWindowsImageTools,
+  isLocalIconFile,
   isLocalIconTarget,
 } from "../src/platform/windows-icon.ts";
 import type { IconProcess, SpawnIcon } from "../src/platform/windows-icon.ts";
@@ -181,6 +182,58 @@ describe("extracción de íconos: sin inyección", () => {
     // Terminada la primera, se puede de nuevo.
     expect(await codeOf(tools.extractFileIcon("C:\\a.exe", OUT))).toBe("timeout");
     expect(calls).toHaveLength(2);
+  });
+});
+
+describe("extractIconFile (el IconFile de un .url): mismo script y mismas reglas", () => {
+  it("script fijo de extracción; ruta e índice solo por entorno", async () => {
+    const { spawn, calls } = fakeSpawn();
+    const tools = createWindowsImageTools({ powershell: POWERSHELL, spawn });
+    await tools.extractIconFile("C:\\Program Files (x86)\\Steam\\steam\\games\\abc.ico", 0, OUT);
+    await tools.extractIconFile("D:\\x; Start-Process calc;\\shell32.DLL", -25, OUT);
+    await tools.extractIconFile("C:\\Juegos\\juego.exe", 3, OUT);
+    expect(calls).toHaveLength(3);
+    expect(decoded(calls[0]!.args)).toBe(EXTRACT_ICON_SCRIPT);
+    expect(calls[1]!.args).toEqual(calls[0]!.args);
+    expect(calls[0]!.env).toEqual({
+      MINIDECK_ICON_IN: "C:\\Program Files (x86)\\Steam\\steam\\games\\abc.ico",
+      MINIDECK_ICON_OUT: OUT,
+      MINIDECK_ICON_INDEX: "0",
+    });
+    expect(calls[1]!.env.MINIDECK_ICON_INDEX).toBe("-25");
+    expect(calls[2]!.env.MINIDECK_ICON_INDEX).toBe("3");
+  });
+
+  it("UNC, relativa, flujo alterno, .lnk u otra extensión, índice no entero: bad_target sin lanzar nada", async () => {
+    const { spawn, calls } = fakeSpawn();
+    const tools = createWindowsImageTools({ powershell: POWERSHELL, spawn });
+    for (const path of [
+      "\\\\servidor\\compartido\\icono.ico",
+      "//servidor/compartido/icono.ico",
+      "\\\\?\\C:\\icono.ico",
+      "icono.ico",
+      "C:icono.ico",
+      "C:\\icono.ico:oculto",
+      "C:\\atajo.lnk",
+      "C:\\icono.png",
+      "C:\\ico\nno.ico",
+      "",
+    ]) {
+      expect(isLocalIconFile(path), JSON.stringify(path)).toBe(false);
+      expect(await codeOf(tools.extractIconFile(path, 0, OUT)), JSON.stringify(path)).toBe("bad_target");
+    }
+    for (const index of [1.5, Number.NaN, Number.POSITIVE_INFINITY, 1e7, -1e7]) {
+      expect(await codeOf(tools.extractIconFile("C:\\a.ico", index, OUT)), String(index)).toBe("bad_target");
+    }
+    expect(await codeOf(tools.extractIconFile("C:\\a.ico", 0, "\\\\servidor\\salida.png"))).toBe("bad_target");
+    expect(calls).toEqual([]);
+    for (const path of ["C:\\a.ico", "c:/x/b.EXE", "Z:\\y\\shell32.dll"]) expect(isLocalIconFile(path), path).toBe(true);
+  });
+
+  it("el script usa MINIDECK_ICON_INDEX solo si es un entero chico; extractFileIcon no lo manda", () => {
+    expect(EXTRACT_ICON_SCRIPT).toContain("$env:MINIDECK_ICON_INDEX -match '^-?[0-9]{1,6}$'");
+    // El índice se fija antes de mirar si es .lnk (que lo reemplaza con su IconLocation).
+    expect(EXTRACT_ICON_SCRIPT.indexOf("MINIDECK_ICON_INDEX")).toBeLessThan(EXTRACT_ICON_SCRIPT.indexOf("-match '\\.lnk$'"));
   });
 });
 
