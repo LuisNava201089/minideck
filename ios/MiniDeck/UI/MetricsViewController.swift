@@ -279,9 +279,10 @@ final class MetricsCardView: UIView {
 
             let line = UIStackView(arrangedSubviews: [name, value])
             line.axis = .horizontal
-            // Con la cifra grande, alineado por la línea de base la fila no
-            // crece y la cifra se monta sobre la de arriba: va centrada.
-            line.alignment = row.label == "Uso" && kind != .header ? .center : .firstBaseline
+            // Centrada: alineada por la línea de base, la fila toma el alto de la
+            // etiqueta chica y el valor (sobre todo la cifra grande) se monta
+            // sobre la fila de arriba.
+            line.alignment = .center
             line.spacing = 12
             rowsStack.addArrangedSubview(line)
             valueLabels.append(value)
