@@ -313,6 +313,78 @@ final class ScreenLoadGovernorTests: XCTestCase {
         XCTAssertEqual(governor.stableNeeded, 60)
     }
 
+    // MARK: - Verificador 4: recaídas dentro de 10 min
+
+    func testARelapseWithinTenMinutesOfTheRaiseDoublesTheWait() {
+        var governor = ScreenLoadGovernor()
+        _ = sample(&governor, 12, at: 0)
+        XCTAssertEqual(sample(&governor, 12, at: 1.5), .down)
+        _ = sample(&governor, 1, at: 2)
+        XCTAssertEqual(sample(&governor, 1, at: 62), .up)
+        // Vuelve a atascarse 9 min 57 s después de subir: es una recaída.
+        _ = sample(&governor, 12, at: 659)
+        XCTAssertEqual(sample(&governor, 12, at: 660.5), .down)
+        XCTAssertEqual(governor.stableNeeded, 120, "una recaída dentro de 10 min duplica la espera")
+    }
+
+    func testTheWaitGoesBackToSixtyOnlyAfterTenStableMinutes() {
+        var governor = ScreenLoadGovernor()
+        var now: TimeInterval = 0
+        var upAt: TimeInterval = 0
+        for _ in 0..<3 {
+            _ = sample(&governor, 12, at: now)
+            XCTAssertEqual(sample(&governor, 12, at: now + 1.5), .down)
+            now += 2
+            _ = sample(&governor, 1, at: now)
+            now += governor.stableNeeded
+            XCTAssertEqual(sample(&governor, 1, at: now), .up)
+            upAt = now
+            now += 10
+        }
+        XCTAssertEqual(governor.stableNeeded, 240, "de partida, dos recaídas: 60 → 120 → 240")
+        _ = sample(&governor, 1, at: upAt + 599, up: false)
+        XCTAssertEqual(governor.stableNeeded, 240, "antes de 10 min estables la espera sigue")
+        _ = sample(&governor, 1, at: upAt + 600, up: false)
+        XCTAssertEqual(governor.stableNeeded, 60, "tras 10 min estables vuelve a 60 s")
+        _ = sample(&governor, 12, at: upAt + 700)
+        XCTAssertEqual(sample(&governor, 12, at: upAt + 701.5), .down)
+        XCTAssertEqual(governor.stableNeeded, 60, "una bajada después de eso no es recaída")
+    }
+
+    /// Una carga justo al límite: arriba aguanta 150 s y se vuelve a atascar;
+    /// abajo va holgada. Pasada la rampa (60, 120, 240, 480, 600) no alterna
+    /// más de una vez cada 10 min.
+    func testALoadAtTheLimitAlternatesAtMostOncePerTenMinutes() {
+        var governor = ScreenLoadGovernor()
+        var atTop = true
+        var topSince: TimeInterval = 0
+        var ups: [TimeInterval] = []
+        var waits: [TimeInterval] = []
+        var now: TimeInterval = 0
+        while now < 3 * 3600 {
+            let depth = atTop ? (now - topSince >= 150 ? 20 : 2) : 1
+            switch sample(&governor, depth, at: now, down: atTop, up: !atTop) {
+            case .down:
+                atTop = false
+                waits.append(governor.stableNeeded)
+            case .up:
+                atTop = true
+                topSince = now
+                ups.append(now)
+            case .stay:
+                break
+            }
+            now += 0.5
+        }
+        XCTAssertEqual(Array(waits.prefix(6)), [60, 120, 240, 480, 600, 600])
+        XCTAssertGreaterThan(ups.count, 5)
+        let gaps = zip(ups.dropFirst(), ups).map { $0 - $1 }
+        for (index, gap) in gaps.enumerated().dropFirst(2) {
+            XCTAssertGreaterThanOrEqual(gap, 600, "subida \(index + 1): \(gap) s desde la anterior")
+        }
+        XCTAssertEqual(gaps, gaps.sorted(), "la espera nunca se acorta mientras recae")
+    }
+
     func testInterruptionClearsThePartialWindows() {
         var governor = ScreenLoadGovernor()
         _ = sample(&governor, 12, at: 0)

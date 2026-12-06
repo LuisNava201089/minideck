@@ -21,9 +21,12 @@ final class ScreenSessionPlayoutTests: XCTestCase {
         let ticker = FakeTicker()
         let counters = VideoCounters()
         let videoQueue = DispatchQueue(label: "test.playout.video")
+        let jpegQueue = DispatchQueue(label: "test.playout.decode")
         private let lock = NSLock()
         private var videoDeliveries: [() -> Void] = []
         var pipeline: ScreenVideoPipeline!
+        /// El decodificador JPEG de la sesión: entrega en la misma lista que el video.
+        var jpeg: ScreenDecoder!
         var session: ScreenSession!
         var transport: FakeTransport!
 
@@ -34,8 +37,14 @@ final class ScreenSessionPlayoutTests: XCTestCase {
                 self.videoDeliveries.append(block)
                 self.lock.unlock()
             }, counters: counters, delivery: .inOrder)
+            jpeg = ScreenDecoder(queue: jpegQueue, deliver: { [weak self] block in
+                guard let self = self else { return }
+                self.lock.lock()
+                self.videoDeliveries.append(block)
+                self.lock.unlock()
+            })
             session = ScreenSession(connection: h.conn, clock: clock,
-                                    decoder: ScreenDecoder(queue: DispatchQueue(label: "test.playout.decode"), deliver: { _ in }),
+                                    decoder: jpeg,
                                     pipeline: pipeline,
                                     playout: ScreenSession.Playout(config: ScreenPlayoutConfig(targetDelay: target),
                                                                    ticker: ticker))
@@ -61,6 +70,7 @@ final class ScreenSessionPlayoutTests: XCTestCase {
 
         func flush() {
             videoQueue.sync {}
+            jpegQueue.sync {}
             lock.lock()
             let blocks = videoDeliveries
             videoDeliveries = []
@@ -143,13 +153,22 @@ final class ScreenSessionPlayoutTests: XCTestCase {
         private(set) var shown: [UInt32] = []
         private(set) var widths: [Int] = []
         private(set) var halts = 0
+        private(set) var jpegs = 0
+        /// Lo que dijo la píldora técnica en cada aviso y en cada cuadro.
+        var pills: [String] = []
 
-        func screenSessionDidChange(_ session: ScreenSession) {}
+        func screenSessionDidChange(_ session: ScreenSession) {
+            pills.append(session.indicatorText())
+        }
         func screenSession(_ session: ScreenSession, show frame: ScreenFrame) {
-            if case .video(let video) = frame {
+            switch frame {
+            case .video(let video):
                 shown.append(video.serverTime)
                 widths.append(video.width)
+            case .jpeg:
+                jpegs += 1
             }
+            pills.append(session.indicatorText())
         }
         func screenSessionDidHalt(_ session: ScreenSession) {
             halts += 1
@@ -162,10 +181,12 @@ final class ScreenSessionPlayoutTests: XCTestCase {
     /// mostrado, el tick en que se vio.
     @discardableResult
     private func play(_ rig: Rig, _ view: ViewSpy, arrivals: [Int: [UInt32]], ticks: Int,
-                      keyframeAt firstMs: UInt32? = nil) -> [UInt32: Int] {
+                      keyframeAt firstMs: UInt32? = nil, hooks: [Int: () -> Void] = [:]) -> [UInt32: Int] {
         var seenAt: [UInt32: Int] = [:]
         for index in 0...ticks {
             if index > 0 { rig.clock.advance(by: 1.0 / 60) }
+            // Lo que pasa en ese latido antes de que lleguen los cuadros.
+            hooks[index]?()
             for ms in arrivals[index] ?? [] {
                 rig.pipeline.submit(ms == firstMs ? H264Fixture.keyframe(time: ms) : H264Fixture.pFrame(time: ms))
             }
@@ -764,6 +785,323 @@ final class ScreenSessionPlayoutTests: XCTestCase {
         rig.tick(after: 0.1)
         let delay = rig.session.bufferDelay
         XCTAssertEqual(delay?.p50 ?? -1, 100, accuracy: 0.5, "ms reales de llegada a pantalla")
+    }
+
+    // MARK: - Verificador 1: cambiar de escalón olvida el cuadro y el tamaño viejos
+
+    /// En vivo a 1440×1080 con la vista enganchada, y después la vista se suelta.
+    private func liveThenDetached(_ rig: Rig, _ view: ViewSpy, width: Int = 1440, height: Int = 1080) {
+        rig.fake.size = (width: width, height: height)
+        rig.feed(H264Fixture.keyframe(time: 0))
+        rig.tick(after: 0.07)
+        XCTAssertEqual(view.widths.last, width, "de partida se ve el tamaño viejo con la vista enganchada")
+        rig.session.detach(view)
+        XCTAssertNotNil(rig.session.lastFrame, "de partida queda guardado un cuadro del tamaño viejo")
+        XCTAssertTrue(rig.session.indicatorText().contains("\(width)×\(height)"), "de partida la píldora dice el tamaño viejo")
+    }
+
+    /// Enganchar antes del primer keyframe nuevo: ni un cuadro ni la píldora
+    /// con el tamaño de antes.
+    private func assertAttachShowsNothingOld(_ rig: Rig, _ view: ViewSpy, old: String,
+                                             file: StaticString = #file, line: UInt = #line) {
+        let shownBefore = view.shown.count
+        let jpegsBefore = view.jpegs
+        view.pills = []
+        rig.session.attach(view)
+        XCTAssertEqual(view.shown.count, shownBefore, "no se entrega ningún cuadro del tamaño anterior", file: file, line: line)
+        XCTAssertEqual(view.jpegs, jpegsBefore, file: file, line: line)
+        XCTAssertNil(rig.session.lastFrame, "el cuadro guardado se borró", file: file, line: line)
+        XCTAssertNil(rig.session.shownSize, "el tamaño mostrado se borró", file: file, line: line)
+        XCTAssertFalse(rig.session.indicatorText().contains(old), rig.session.indicatorText(), file: file, line: line)
+        XCTAssertFalse(view.pills.contains(where: { $0.contains(old) }), "\(view.pills)", file: file, line: line)
+    }
+
+    func testAStepDownForLoadOffscreenNeverShowsTheOldSizeOnAttach() {
+        let rig = Rig()
+        let view = ViewSpy()
+        rig.start()
+        rig.session.attach(view)
+        liveThenDetached(rig, view)
+        // Cola alta sostenida sin vista: se mide al llegar cada cuadro.
+        rig.videoQueue.suspend()
+        for k in 0..<ScreenLoadGovernor.highDepth {
+            rig.pipeline.submit(H264Fixture.pFrame(time: playoutMs(100 + k)))
+        }
+        let late = ScreenVideoFrame(image: FakeH264Decoder.makeBuffer(), serverTime: 50, width: 1440, height: 1080)
+        rig.pipeline.onFrame?(late)
+        rig.clock.advance(by: ScreenLoadGovernor.sustain)
+        rig.pipeline.onFrame?(late)
+        rig.videoQueue.resume()
+        rig.flush()
+        XCTAssertEqual(rig.session.ladder.current, .h264(width: 1280, height: 960), "de partida bajó por carga")
+        XCTAssertEqual(rig.actions(), ["start", "start"])
+
+        assertAttachShowsNothingOld(rig, view, old: "1440×1080")
+
+        rig.fake.size = (width: 1280, height: 960)
+        rig.feed(H264Fixture.keyframe(time: 3000))
+        rig.tick(after: 0.07)
+        XCTAssertEqual(view.shown.last, 3000, "el keyframe nuevo se muestra normal")
+        XCTAssertEqual(view.widths.last, 1280)
+        XCTAssertTrue(rig.session.indicatorText().contains("1280×960"), rig.session.indicatorText())
+        XCTAssertEqual(rig.session.mode, .running)
+    }
+
+    func testAStepDownForFailuresOffscreenNeverShowsTheOldSizeOnAttach() {
+        let rig = Rig()
+        let view = ViewSpy()
+        rig.start()
+        rig.session.attach(view)
+        liveThenDetached(rig, view)
+        rig.pipeline.onFailure?(.tooSlow)   // resync
+        rig.pipeline.onFailure?(.tooSlow)   // un escalón menos
+        XCTAssertEqual(rig.session.ladder.current, .h264(width: 1280, height: 960), "de partida bajó por fallo")
+        XCTAssertEqual(rig.actions(), ["start", "resync", "start"])
+
+        assertAttachShowsNothingOld(rig, view, old: "1440×1080")
+
+        rig.fake.size = (width: 1280, height: 960)
+        rig.feed(H264Fixture.keyframe(time: 3000))
+        rig.tick(after: 0.07)
+        XCTAssertEqual(view.shown.last, 3000, "el keyframe nuevo se muestra normal")
+        XCTAssertEqual(view.widths.last, 1280)
+        XCTAssertTrue(rig.session.indicatorText().contains("1280×960"), rig.session.indicatorText())
+    }
+
+    func testAFallToJpegOffscreenNeverShowsTheOldSizeOnAttach() {
+        let rig = Rig()
+        let view = ViewSpy()
+        rig.start()
+        rig.session.attach(view)
+        rig.pipeline.onFailure?(.tooSlow)
+        rig.pipeline.onFailure?(.tooSlow)
+        XCTAssertEqual(rig.session.ladder.current, .h264(width: 1280, height: 960))
+        liveThenDetached(rig, view, width: 1280, height: 960)
+        rig.pipeline.onFailure?(.tooSlow)   // resync
+        rig.pipeline.onFailure?(.tooSlow)   // a JPEG
+        XCTAssertEqual(rig.session.ladder.current, .jpeg, "de partida bajó a JPEG")
+        XCTAssertEqual(rig.actions(), ["start", "resync", "start", "resync", "start"])
+
+        assertAttachShowsNothingOld(rig, view, old: "1280×960")
+
+        rig.jpeg.submit(screenTestJPEG(width: 32, height: 24))
+        rig.flush()
+        XCTAssertEqual(view.jpegs, 1, "el primer JPEG se muestra normal")
+        XCTAssertTrue(rig.session.indicatorText().contains("JPEG"), rig.session.indicatorText())
+        XCTAssertEqual(view.widths.last, 1280, "ningún cuadro de video después del cambio")
+    }
+
+    // MARK: - Verificador 2: desconexión al frente con el colchón lleno
+
+    func testDisconnectInForegroundWithAFullBufferEmptiesItAndShowsNothingLater() {
+        let rig = Rig()
+        let view = ViewSpy()
+        rig.start()
+        rig.session.attach(view)
+        rig.feed(H264Fixture.keyframe(time: 0))
+        rig.feed(H264Fixture.pFrame(time: 33))
+        rig.feed(H264Fixture.pFrame(time: 67))
+        XCTAssertEqual(rig.session.bufferedCount, 3, "de partida, colchón lleno")
+        XCTAssertTrue(rig.ticker.isRunning)
+        XCTAssertEqual(rig.session.playoutConfig?.targetDelay, 0.060)
+
+        rig.deliver(.waitingRetry(seconds: 1, reason: "El servidor cerró la conexión"))
+        XCTAssertEqual(rig.session.mode, .stopped)
+        XCTAssertEqual(rig.session.message, ScreenSession.lostText)
+        XCTAssertEqual(rig.session.bufferedCount, 0, "colchón vacío")
+        XCTAssertFalse(rig.ticker.isRunning, "ticker detenido")
+        XCTAssertNil(rig.session.lastFrame)
+        XCTAssertEqual(view.halts, 1)
+
+        // Rezagados: un cuadro ya decodificado y latidos que llegan tarde.
+        rig.pipeline.onFrame?(ScreenVideoFrame(image: FakeH264Decoder.makeBuffer(), serverTime: 99, width: 64, height: 48))
+        rig.clock.advance(by: 1)
+        rig.ticker.onTick?()
+        rig.tick(after: 1)
+        XCTAssertEqual(view.shown, [], "nada se muestra después")
+        XCTAssertEqual(rig.session.bufferedCount, 0)
+        XCTAssertNil(rig.session.lastFrame)
+    }
+
+    // MARK: - Verificador 3: el aviso de memoria también vacía lo pendiente del pipeline
+
+    func testMemoryWarningAlsoDropsThePipelinePendingFrames() {
+        let rig = Rig()
+        let view = ViewSpy()
+        rig.start()
+        rig.session.attach(view)
+        rig.feed(H264Fixture.keyframe(time: 0))
+        rig.feed(H264Fixture.pFrame(time: 33))
+        rig.feed(H264Fixture.pFrame(time: 67))
+        // Dos más decodificados que todavía no llegan al hilo principal.
+        rig.pipeline.submit(H264Fixture.pFrame(time: 100))
+        rig.pipeline.submit(H264Fixture.pFrame(time: 133))
+        rig.videoQueue.sync {}
+        XCTAssertEqual(rig.pendingDeliveries, 1, "de partida hay cuadros decodificados sin entregar")
+        XCTAssertEqual(rig.session.stats.framesDecoded, 3)
+
+        rig.session.didReceiveMemoryWarning()
+        rig.flush()
+        XCTAssertEqual(rig.session.stats.framesDecoded, 3, "lo pendiente no llega a la sesión")
+        XCTAssertEqual(rig.session.bufferedCount, 1, "el colchón sigue en un cuadro")
+        XCTAssertEqual(rig.session.stats.framesDropped, 4, "2 del colchón y 2 pendientes")
+        XCTAssertNil(rig.session.lastFrame)
+        XCTAssertEqual(rig.session.mode, .running)
+        XCTAssertEqual(rig.fake.invalidateCount, 0, "el decodificador sigue: el video no se corta")
+        XCTAssertEqual(rig.fake.decodeCalls.count, 5)
+
+        rig.feed(H264Fixture.pFrame(time: 167))
+        rig.tick(after: 0.2)
+        rig.tick()
+        XCTAssertEqual(view.shown, [67, 167], "el video sigue con el siguiente")
+        XCTAssertEqual(rig.actions(), ["start"])
+    }
+
+    // MARK: - Verificador 6: el colchón real (60 ms) con un ticker a 60 Hz
+
+    /// Cuadros parejos a 30 fps: el cuadro k llega en el tick 2k.
+    private func steady(_ frames: Range<Int>) -> [Int: [UInt32]] {
+        var arrivals: [Int: [UInt32]] = [:]
+        for k in frames { arrivals[2 * k, default: []].append(playoutMs(k)) }
+        return arrivals
+    }
+
+    func testAt60HzSwitchingViewsNeitherStopsNorRestarts() {
+        let rig = Rig()
+        let view = ViewSpy()
+        XCTAssertEqual(rig.session.playoutConfig?.targetDelay, 0.060)
+        rig.start()
+        rig.session.attach(view)
+        var bufferedAtDetach = -1
+        var tickerWhileAway = true
+        play(rig, view, arrivals: steady(0..<30), ticks: 62, keyframeAt: 0, hooks: [
+            21: {
+                bufferedAtDetach = rig.session.bufferedCount
+                rig.session.detach(view)
+            },
+            26: { tickerWhileAway = rig.ticker.isRunning },
+            30: { rig.session.attach(view) }
+        ])
+        XCTAssertGreaterThan(bufferedAtDetach, 0, "de partida el colchón tenía cuadros al soltar la vista")
+        XCTAssertFalse(tickerWhileAway, "fuera de vista el ticker se pausa")
+        XCTAssertTrue(rig.ticker.isRunning, "al volver, el ticker sigue")
+        XCTAssertEqual(rig.actions(), ["start"], "ni stop ni un segundo start")
+        XCTAssertEqual(rig.fake.invalidateCount, 0, "ni reinicio del decodificador")
+        XCTAssertEqual(rig.fake.decodeCalls.count, 30, "se decodificó todo, también fuera de vista")
+        XCTAssertEqual(rig.session.mode, .running)
+        XCTAssertEqual(view.halts, 0)
+        XCTAssertEqual(view.shown, view.shown.sorted(), "nunca hacia atrás")
+        XCTAssertEqual(Set(view.shown).count, view.shown.count, "ninguno dos veces")
+        XCTAssertTrue(view.shown.contains(playoutMs(14)), "al volver se ve al instante el último guardado")
+        XCTAssertEqual(view.shown.last, playoutMs(29), "y el video sigue hasta el final")
+    }
+
+    func testAt60HzBackgroundWithAFullBufferShowsNothingAfterwards() {
+        let rig = Rig()
+        let view = ViewSpy()
+        rig.start()
+        rig.session.attach(view)
+        var bufferedAtBackground = -1
+        var shownAtBackground = -1
+        play(rig, view, arrivals: steady(0..<11), ticks: 50, keyframeAt: 0, hooks: [
+            21: {
+                bufferedAtBackground = rig.session.bufferedCount
+                shownAtBackground = view.shown.count
+                XCTAssertEqual(rig.actions(), ["start"])
+                rig.goBackground()
+            }
+        ])
+        XCTAssertGreaterThan(bufferedAtBackground, 0, "de partida el colchón tenía cuadros")
+        XCTAssertEqual(view.shown.count, shownAtBackground, "nada se muestra después del segundo plano")
+        XCTAssertEqual(rig.session.mode, .suspended)
+        XCTAssertEqual(rig.session.bufferedCount, 0)
+        XCTAssertNil(rig.session.lastFrame)
+        XCTAssertFalse(rig.ticker.isRunning)
+
+        rig.comeBack()
+        XCTAssertEqual(rig.session.mode, .running)
+        XCTAssertTrue(rig.ticker.isRunning)
+        rig.feed(H264Fixture.keyframe(time: 9000))
+        rig.tick(after: 0.07)
+        XCTAssertEqual(view.shown.last, 9000)
+    }
+
+    func testAt60HzStopWithAFullBufferShowsNothingAfterwards() {
+        let rig = Rig()
+        let view = ViewSpy()
+        rig.start()
+        rig.session.attach(view)
+        var bufferedAtStop = -1
+        var shownAtStop = -1
+        play(rig, view, arrivals: steady(0..<30), ticks: 62, keyframeAt: 0, hooks: [
+            21: {
+                bufferedAtStop = rig.session.bufferedCount
+                shownAtStop = view.shown.count
+                rig.session.stop()
+            }
+        ])
+        XCTAssertGreaterThan(bufferedAtStop, 0, "de partida el colchón tenía cuadros")
+        XCTAssertEqual(view.shown.count, shownAtStop, "nada se muestra después de Detener")
+        XCTAssertEqual(rig.session.mode, .stopped)
+        XCTAssertEqual(rig.session.bufferedCount, 0)
+        XCTAssertNil(rig.session.lastFrame)
+        XCTAssertFalse(rig.ticker.isRunning)
+        XCTAssertEqual(view.halts, 1)
+        XCTAssertEqual(rig.actions(), ["start", "stop"])
+    }
+
+    func testAt60HzABurstOfSixComesOutEvenly() {
+        let rig = Rig()
+        let view = ViewSpy()
+        rig.start()
+        rig.session.attach(view)
+        var arrivals = steady(0..<10)
+        // 10..15 retenidos por la Wi-Fi: llegan los 6 en un solo latido.
+        for k in 10..<16 { arrivals[31, default: []].append(playoutMs(k)) }
+        for (tick, frames) in steady(16..<30) { arrivals[tick, default: []] += frames }
+        let seenAt = play(rig, view, arrivals: arrivals, ticks: 64, keyframeAt: 0)
+
+        XCTAssertEqual(view.shown, (0..<30).map { playoutMs($0) }, "todos, en orden, una vez")
+        let burst = (10..<16).compactMap { seenAt[playoutMs($0)] }
+        XCTAssertEqual(burst.count, 6)
+        XCTAssertEqual(burst.first, 31, "el primero de la ráfaga sale apenas llega (ya estaba atrasado)")
+        for i in 1..<burst.count {
+            XCTAssertEqual(burst[i] - burst[i - 1], 1, "uno por latido: ni dos juntos ni un hueco")
+        }
+        for k in 18..<30 {
+            XCTAssertEqual((seenAt[playoutMs(k)] ?? -99) - (seenAt[playoutMs(k - 1)] ?? -99), 2,
+                           "después de la ráfaga vuelve a 30 fps parejos (cuadro \(k))")
+        }
+        XCTAssertEqual(view.halts, 0)
+        XCTAssertEqual(rig.actions(), ["start"], "ni stop ni resync")
+        XCTAssertEqual(rig.fake.invalidateCount, 0)
+    }
+
+    // MARK: - Verificador 7: el CADisplayLink real late en `.common`
+
+    /// Corre el runloop principal en `mode` hasta que `done` o se acaba el plazo.
+    private func spinMain(_ mode: RunLoop.Mode, seconds: TimeInterval = 2, until done: () -> Bool) {
+        let end = Date().addingTimeInterval(seconds)
+        while !done() && Date() < end {
+            _ = RunLoop.main.run(mode: mode, before: Date().addingTimeInterval(0.05))
+        }
+    }
+
+    /// Mientras se desliza, el runloop principal corre en modo tracking: un link
+    /// agregado solo en `.default` deja de latir ahí y el video se congela.
+    func testTheRealDisplayLinkKeepsBeatingWhileScrolling() throws {
+        let ticker = DisplayLinkTicker()
+        var beats = 0
+        ticker.onTick = { beats += 1 }
+        ticker.start()
+        defer { ticker.stop() }
+        spinMain(.default) { beats >= 1 }
+        guard beats >= 1 else {
+            throw XCTSkip("el simulador no dio latidos de pantalla: se cubre con la configuración inyectada")
+        }
+        beats = 0
+        spinMain(.tracking) { beats >= 3 }
+        XCTAssertGreaterThanOrEqual(beats, 3, "en modo tracking (deslizando) el link sigue latiendo")
     }
 
     // MARK: - App

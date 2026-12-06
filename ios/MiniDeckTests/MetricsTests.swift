@@ -430,3 +430,130 @@ final class MetricsConnectionTests: XCTestCase {
 private final class MetricsIdleProvider: IdleTimerProvider {
     var isIdleTimerDisabled = false
 }
+
+/// Verificador 5: Métricas se suscribe solo con la página asentada (sin
+/// deslizamiento en curso) y a la vista 1 s o más. Asomarla al deslizar no suscribe.
+final class MetricsSettleTests: XCTestCase {
+    private let suite = "test.metrics.settle"
+    private var defaults: UserDefaults!
+    private var h: Harness!
+    private var clock: FakeClock!
+    private var sender: FakeMetricsSender!
+    private var sub: MetricsSubscription!
+    private var root: RootContainerViewController!
+
+    override func setUp() {
+        super.setUp()
+        defaults = UserDefaults(suiteName: suite)
+        defaults.removePersistentDomain(forName: suite)
+        h = Harness()
+        clock = FakeClock()
+        sender = FakeMetricsSender()
+        sub = MetricsSubscription(sender: sender, clock: clock)
+        root = RootContainerViewController(store: DeviceStore(defaults: defaults), tokens: FakeTokenStore(),
+                                           idleTimer: IdleTimerController(provider: MetricsIdleProvider(), clock: FakeClock()),
+                                           launchedAt: Date(), connection: h.conn,
+                                           screenSession: ScreenSession(connection: h.conn, clock: FakeClock()),
+                                           settings: AppSettings(defaults: defaults), clock: clock,
+                                           metricsSubscription: sub)
+        h.conn.metricsDelegate = nil
+        h.conn.iconDelegate = nil
+        root.view.frame = CGRect(x: 0, y: 0, width: 1024, height: 768)
+        root.view.layoutIfNeeded()
+        root.beginAppearanceTransition(true, animated: false)
+        root.endAppearanceTransition()
+        sub.connectionChanged(.connected(host: ""))
+    }
+
+    override func tearDown() {
+        root = nil
+        sub = nil
+        h = nil
+        defaults.removePersistentDomain(forName: suite)
+        super.tearDown()
+    }
+
+    private var width: CGFloat {
+        return root.scrollView.bounds.width
+    }
+
+    /// El dedo mueve el contenido hasta `page` (fracción de página), sin soltar.
+    private func drag(to page: CGFloat) {
+        root.scrollView.contentOffset = CGPoint(x: width * page, y: 0)
+        root.scrollViewDidScroll(root.scrollView)
+    }
+
+    func testSettledOnMetricsSubscribesAfterOneSecond() {
+        root.select(.metrics)
+        XCTAssertEqual(sender.sent, [], "recién llegada no se suscribe")
+        clock.advance(by: 0.9)
+        XCTAssertEqual(sender.sent, [])
+        clock.advance(by: 0.1)
+        XCTAssertEqual(sender.sent, ["sub"], "asentada y a la vista 1 s")
+        clock.advance(by: 5)
+        XCTAssertEqual(sender.sent, ["sub"], "un solo subscribe")
+    }
+
+    func testPeekingAtMetricsWhileSwipingNeverSubscribes() {
+        root.select(.screen)
+        clock.advance(by: 2)
+        root.scrollViewWillBeginDragging(root.scrollView)
+        drag(to: 1.6)
+        XCTAssertTrue(root.metrics.isViewLoaded)
+        clock.advance(by: 3)
+        XCTAssertEqual(sender.sent, [], "asomarla al deslizar no suscribe")
+        drag(to: 1.0)
+        root.scrollViewDidEndDragging(root.scrollView, willDecelerate: false)
+        clock.advance(by: 3)
+        XCTAssertEqual(sender.sent, [], "volvió a Pantalla: nada")
+        XCTAssertEqual(root.currentPage, .screen)
+    }
+
+    func testDraggingOntoMetricsSubscribesOnlyOnceItSettles() {
+        root.select(.screen)
+        root.scrollViewWillBeginDragging(root.scrollView)
+        drag(to: 2.0)
+        clock.advance(by: 3)
+        XCTAssertEqual(sender.sent, [], "con el dedo todavía encima no está asentada")
+        root.scrollViewDidEndDragging(root.scrollView, willDecelerate: true)
+        clock.advance(by: 3)
+        XCTAssertEqual(sender.sent, [], "frenando todavía no está asentada")
+        root.scrollViewDidEndDecelerating(root.scrollView)
+        XCTAssertEqual(root.currentPage, .metrics)
+        clock.advance(by: 0.5)
+        XCTAssertEqual(sender.sent, [])
+        clock.advance(by: 0.5)
+        XCTAssertEqual(sender.sent, ["sub"])
+    }
+
+    func testLeavingBeforeOneSecondNeverSubscribes() {
+        root.select(.metrics)
+        clock.advance(by: 0.5)
+        root.select(.screen)
+        clock.advance(by: 3)
+        XCTAssertEqual(sender.sent, [])
+        root.select(.metrics)
+        clock.advance(by: 0.5)
+        root.scrollViewWillBeginDragging(root.scrollView)
+        drag(to: 1.8)
+        clock.advance(by: 3)
+        XCTAssertEqual(sender.sent, [], "empezar a deslizar antes de 1 s cancela la espera")
+    }
+
+    func testLeavingAfterSubscribingUnsubscribesAndAPeekBackDoesNotChurn() {
+        root.select(.metrics)
+        clock.advance(by: 1)
+        XCTAssertEqual(sender.sent, ["sub"])
+        // Un deslizamiento que asoma Pantalla y vuelve: sigue suscrita, sin vaivén.
+        root.scrollViewWillBeginDragging(root.scrollView)
+        drag(to: 1.7)
+        drag(to: 2.0)
+        root.scrollViewDidEndDragging(root.scrollView, willDecelerate: false)
+        clock.advance(by: 2)
+        XCTAssertEqual(sender.sent, ["sub"])
+        root.select(.screen)
+        XCTAssertEqual(sender.sent, ["sub", "unsub"], "al salir de la página se desuscribe")
+        clock.advance(by: 3)
+        XCTAssertEqual(sender.sent, ["sub", "unsub"])
+    }
+}
