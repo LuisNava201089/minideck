@@ -13,7 +13,7 @@ final class PagingScrollView: UIScrollView {
 ///
 /// Las tres vistas se cargan una vez y no se destruyen. Cambiar de vista solo
 /// reenvía apariciones (viewWillAppear / viewDidDisappear) a la que entra y a
-/// la que sale: el vídeo es de ScreenSession y nunca se detiene ni se reinicia
+/// la que sale: el video es de ScreenSession y nunca se detiene ni se reinicia
 /// por un cambio de vista. Usar desde el hilo principal.
 final class RootContainerViewController: UIViewController, UIScrollViewDelegate, BottomBarHosting, ScreenSessionModeObserver {
 
@@ -31,7 +31,11 @@ final class RootContainerViewController: UIViewController, UIScrollViewDelegate,
 
     let deck: DeckViewController
     let screen: ScreenViewController
-    let metrics = MetricsViewController()
+    let metrics: MetricsViewController
+    /// Imágenes reales de los botones (las pide la Botonera, las guarda en disco).
+    let icons: IconImageStore
+    /// Suscripción a las métricas: solo con Métricas a la vista y la app al frente.
+    let metricsSubscription: MetricsSubscription
     let scrollView: UIScrollView = PagingScrollView()
     let bottomBar = BottomBar(titles: Page.allCases.map { $0.title })
     private(set) var currentPage: Page = .deck
@@ -55,6 +59,18 @@ final class RootContainerViewController: UIViewController, UIScrollViewDelegate,
     /// Tamaño del último layout: el desplazamiento se recoloca solo si cambia.
     private var laidOutSize = CGSize.zero
 
+    /// Cuánto tiene que estar Métricas asentada y a la vista para suscribirse.
+    static let metricsDwellTime: TimeInterval = 1
+    private let clock: Clock
+    /// Un dedo arrastra o el paginado todavía frena (hasta `settle`).
+    private var dragging = false
+    /// Un cambio animado desde la barra que todavía no termina.
+    private var scrollingToPage = false
+    /// La espera de 1 s con Métricas asentada.
+    private var metricsDwell: Cancellable?
+    /// Lo último que se le dijo a la suscripción.
+    private var metricsShown = false
+
     /// Sin conexión ni sesión (pruebas) crea las suyas; la app le pasa las de AppDelegate.
     init(store: DeviceStore, tokens: TokenStore, idleTimer: IdleTimerController, launchedAt: Date,
          connection: DeckConnection? = nil, screenSession: ScreenSession? = nil,
@@ -62,7 +78,9 @@ final class RootContainerViewController: UIViewController, UIScrollViewDelegate,
          brightness: BrightnessController = BrightnessController(screen: UIScreen.main),
          stats: AppStats = AppStats(),
          counters: VideoCounters = VideoCounters(),
-         clock: Clock = DispatchClock(queue: .main)) {
+         clock: Clock = DispatchClock(queue: .main),
+         icons: IconImageStore? = nil,
+         metricsSubscription: MetricsSubscription? = nil) {
         let connection = connection ?? DeckConnection.forApp(tokens: tokens)
         let session = screenSession ?? ScreenSession(connection: connection)
         self.store = store
@@ -74,9 +92,21 @@ final class RootContainerViewController: UIViewController, UIScrollViewDelegate,
         self.brightness = brightness
         self.stats = stats
         self.counters = counters
+        self.clock = clock
         lastMode = session.mode
+        // La cola del video se lee, nunca se escribe: solo para el Diagnóstico de íconos.
+        let iconStore = icons ?? IconImageStore(requester: connection, disk: IconDiskCache.appDefault(), clock: clock,
+                                                videoSample: { [counters] in
+            IconImageStore.VideoSample(maxQueued: counters.maxQueued, overflows: counters.overflows)
+        })
+        let subscription = metricsSubscription ?? MetricsSubscription(sender: connection, clock: clock)
+        connection.iconDelegate = iconStore
+        connection.metricsDelegate = subscription
+        self.icons = iconStore
+        self.metricsSubscription = subscription
+        metrics = MetricsViewController(subscription: subscription)
         deck = DeckViewController(store: store, tokens: tokens, brightness: brightness,
-                                  connection: connection, stats: stats)
+                                  connection: connection, stats: stats, icons: iconStore)
         screen = ScreenViewController(session: session, diagnostics: {
             IdleDiagnostics.text(isDisabled: idleTimer.currentValue, launchedAt: launchedAt,
                                  revertCount: idleTimer.revertCount, lastRevert: idleTimer.lastRevert)
@@ -86,6 +116,10 @@ final class RootContainerViewController: UIViewController, UIScrollViewDelegate,
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) no se usa: la UI es programática")
+    }
+
+    deinit {
+        metricsDwell?.cancel()
     }
 
     private func viewController(for page: Page) -> UIViewController {
@@ -142,6 +176,9 @@ final class RootContainerViewController: UIViewController, UIScrollViewDelegate,
         }
         settings.onChange = { [weak self] in
             self?.applySettings()
+        }
+        icons.onImageReady = { [weak self] hash in
+            self?.deck.iconImageReady(hash)
         }
         session.modeObserver = self
         bottomBar.isLiveDotVisible = session.mode == .running
@@ -208,6 +245,45 @@ final class RootContainerViewController: UIViewController, UIScrollViewDelegate,
             child.endAppearanceTransition()
             appeared.insert(page)
         }
+        updateMetricsVisibility()
+    }
+
+    // MARK: - Suscripción de Métricas
+
+    /// Métricas asentada: es la actual, se ve entera y nada se está moviendo.
+    private var isMetricsSettled: Bool {
+        return !dragging && !scrollingToPage && currentPage == .metrics && visiblePages() == [.metrics]
+    }
+
+    /// Se suscribe con Métricas asentada y a la vista `metricsDwellTime`;
+    /// asomarla al deslizar no cuenta. Se desuscribe cuando deja de verse del
+    /// todo (un deslizamiento que asoma la vecina y vuelve no hace vaivén).
+    private func updateMetricsVisibility() {
+        guard visiblePages().contains(.metrics) else {
+            cancelMetricsDwell()
+            if metricsShown {
+                metricsShown = false
+                metricsSubscription.setVisible(false)
+            }
+            return
+        }
+        guard isMetricsSettled else {
+            cancelMetricsDwell()
+            return
+        }
+        guard !metricsShown, metricsDwell == nil else { return }
+        metricsDwell = clock.schedule(after: RootContainerViewController.metricsDwellTime) { [weak self] in
+            guard let self = self else { return }
+            self.metricsDwell = nil
+            guard self.isMetricsSettled, !self.metricsShown else { return }
+            self.metricsShown = true
+            self.metricsSubscription.setVisible(true)
+        }
+    }
+
+    private func cancelMetricsDwell() {
+        metricsDwell?.cancel()
+        metricsDwell = nil
     }
 
     /// Cambia de vista desde la barra (botón o deslizar sobre ella).
@@ -216,8 +292,15 @@ final class RootContainerViewController: UIViewController, UIScrollViewDelegate,
         let animate = animated && view.window != nil
         let previous = currentPage
         currentPage = page
+        // Fijar el desplazamiento corta cualquier frenado: ya no llega su fin.
+        dragging = false
         if width > 0 {
-            scrollView.setContentOffset(CGPoint(x: CGFloat(page.rawValue) * width, y: 0), animated: animate)
+            let target = CGPoint(x: CGFloat(page.rawValue) * width, y: 0)
+            // Sin movimiento no llega el fin de la animación: no se marca.
+            if animate && scrollView.contentOffset != target {
+                scrollingToPage = true
+            }
+            scrollView.setContentOffset(target, animated: animate)
         }
         if !animate {
             updateVisiblePages(animated: false)
@@ -233,17 +316,23 @@ final class RootContainerViewController: UIViewController, UIScrollViewDelegate,
 
     /// El paginado se detuvo: la vista centrada pasa a ser la actual.
     private func settle(source: PageChangeSource) {
+        dragging = false
+        scrollingToPage = false
         let width = scrollView.bounds.width
-        guard width > 0 else { return }
+        guard width > 0 else {
+            updateMetricsVisibility()
+            return
+        }
         let index = Int((scrollView.contentOffset.x / width).rounded())
         guard let page = Page(rawValue: min(max(index, 0), Page.allCases.count - 1)) else { return }
         updateVisiblePages(animated: false)
         let previous = currentPage
         currentPage = page
         pageDidChange(from: previous, source: source)
+        updateMetricsVisibility()
     }
 
-    /// Lo que pasa en cada cambio de vista. Nada aquí toca el vídeo.
+    /// Lo que pasa en cada cambio de vista. Nada aquí toca el video.
     private func pageDidChange(from previous: Page, source: PageChangeSource) {
         guard previous != currentPage else { return }
         if previous == .deck {
@@ -266,7 +355,9 @@ final class RootContainerViewController: UIViewController, UIScrollViewDelegate,
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        dragging = true
         deck.pagingDidBegin()
+        updateMetricsVisibility()
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
@@ -299,18 +390,19 @@ final class RootContainerViewController: UIViewController, UIScrollViewDelegate,
 
     // MARK: - ScreenSessionModeObserver
 
-    /// El punto verde de Pantalla sigue al vídeo aunque esté en otra vista.
+    /// El punto verde de Pantalla sigue al video aunque esté en otra vista.
     func screenSession(_ session: ScreenSession, didChangeMode mode: ScreenSession.Mode) {
         bottomBar.isLiveDotVisible = mode == .running
         let previous = lastMode
         lastMode = mode
         counters.modeChanged(from: previous, to: mode)
         if previous == .suspended && mode == .stopped {
-            // El aviso llega antes de que la sesión escriba su mensaje: se lee en
-            // la vuelta siguiente del hilo principal.
+            // El aviso llega antes de que la sesión termine de detenerse: se lee
+            // en la vuelta siguiente del hilo principal. El motivo es la causa
+            // real (B3b); si no hay, el mensaje de la sesión.
             let counters = self.counters
             DispatchQueue.main.async { [weak session] in
-                counters.noteCancelReason(session?.message)
+                counters.noteCancelReason(session?.lastResumeCancel?.text ?? session?.message)
             }
         }
     }
@@ -341,10 +433,11 @@ final class RootContainerViewController: UIViewController, UIScrollViewDelegate,
         let tokens = self.tokens
         let idle = self.idleTimer
         let launchedAt = self.launchedAt
+        let icons = self.icons
         return DiagnosticsViewController(report: {
             DiagnosticsReport.text(system: SystemSnapshot.current(launchedAt: launchedAt, stats: stats),
                                    session: session, stats: stats, store: store, tokens: tokens,
-                                   idle: idle, launchedAt: launchedAt, counters: counters)
+                                   idle: idle, launchedAt: launchedAt, counters: counters, icons: icons)
         }, copy: { text in
             UIPasteboard.general.string = text
         })

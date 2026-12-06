@@ -2,8 +2,8 @@ name: iOS build
 
 on:
   push:
-    # ios-tanda1: rama de trabajo de la tanda iOS 1 (en main el comportamiento es el mismo).
-    branches: [main, ios-tanda1]
+    # ios-tanda1 / ios-tanda2: ramas de trabajo de las tandas iOS (en main el comportamiento es el mismo).
+    branches: [main, ios-tanda1, ios-tanda2]
     # Solo compila cuando cambia la app, los íconos y su script, o este workflow.
     # El escaneo de secretos vive en gitleaks.yml y corre en todos los push.
     paths:
@@ -54,6 +54,10 @@ jobs:
 
       - name: Probar el detector con casos buenos y malos
         run: bash scripts/test-check-ios-apis.sh
+
+      # "video" sin tilde en toda la app, sin excepciones (desde B3b).
+      - name: Sin "vídeo" con tilde
+        run: bash scripts/check-ios-video-word.sh
 
   # El IPA solo se arma y publica si pasan las pruebas, los íconos están al día
   # y no hay APIs prohibidas.

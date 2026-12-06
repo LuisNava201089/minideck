@@ -65,6 +65,45 @@ final class ButtonCell: UICollectionViewCell {
         return detailLabel.isHidden ? nil : detailLabel.text
     }
 
+    /// Imagen real del botón (prioridad sobre el ícono del set).
+    let iconImageView = UIImageView()
+
+    var showsIconImage: Bool {
+        return !iconImageView.isHidden && iconImageView.image != nil
+    }
+
+    /// Color con el que se dibuja la etiqueta ahora.
+    var titleColor: UIColor? {
+        guard let text = titleLabel.attributedText, text.length > 0 else { return nil }
+        return text.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor
+    }
+
+    /// Blanca si llega a 4,5:1 (WCAG AA) sobre `background`; si no, la oscura (#0D1015).
+    static func labelColor(on background: UIColor) -> UIColor {
+        return Theme.contrastRatio(.white, background) >= Theme.minContrast ? .white : Theme.darkLabel
+    }
+
+    /// Cuánto aclara el presionado (velo blanco).
+    static let pressedAmount: CGFloat = 0.14
+
+    /// Fondo opaco del botón según su estado (sin el presionado).
+    private var fillColor = Theme.background
+
+    /// El fondo que hay detrás de la etiqueta ahora: el del estado, aclarado si está presionado.
+    private var labelBackground: UIColor {
+        return isHighlighted ? Theme.blend(.white, over: fillColor, amount: ButtonCell.pressedAmount) : fillColor
+    }
+
+    /// La imagen real; nil vuelve al ícono del set.
+    func setIconImage(_ image: UIImage?) {
+        iconImageView.image = image
+        iconImageView.isHidden = image == nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        iconLayer.isHidden = image != nil
+        CATransaction.commit()
+    }
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         contentView.layer.cornerRadius = Theme.radius
@@ -75,6 +114,13 @@ final class ButtonCell: UICollectionViewCell {
         iconLayer.lineJoin = .round
         iconLayer.lineWidth = 2 * Theme.buttonIconSide / 24
         contentView.layer.addSublayer(iconLayer)
+
+        iconImageView.contentMode = .scaleAspectFit
+        iconImageView.clipsToBounds = true
+        iconImageView.layer.cornerRadius = 8
+        iconImageView.isHidden = true
+        iconImageView.isAccessibilityElement = false
+        contentView.addSubview(iconImageView)
 
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.font = Theme.font(Theme.FontSize.body, weight: .semibold)
@@ -169,10 +215,15 @@ final class ButtonCell: UICollectionViewCell {
         iconLayer.frame = CGRect(x: ButtonCell.inset, y: ButtonCell.inset,
                                  width: Theme.buttonIconSide, height: Theme.buttonIconSide)
         CATransaction.commit()
+        iconImageView.frame = iconLayer.frame
     }
 
     override var isHighlighted: Bool {
-        didSet { pressOverlay.alpha = isHighlighted ? 0.14 : 0 }
+        didSet {
+            pressOverlay.alpha = isHighlighted ? ButtonCell.pressedAmount : 0
+            // El fondo real cambia: la etiqueta se recalcula con él.
+            if oldValue != isHighlighted { setTitle() }
+        }
     }
 
     override func prepareForReuse() {
@@ -190,19 +241,22 @@ final class ButtonCell: UICollectionViewCell {
         flashToken += 1
         button = nil
         iconLayer.path = nil
+        setIconImage(nil)
     }
 
     /// `progress` no nil: hay una multi corriendo en este botón. `obs`: estado
     /// de OBS para los botones que lo reflejan (nil = desconocido). `online`: el
     /// servidor está conectado. `obsDown`: el servidor está pero OBS no.
     func configure(with button: DeckButton, progress: String? = nil, obs: ObsState? = nil, micMuted: Bool? = nil,
-                   online: Bool = true, obsDown: Bool = false, fraction: CGFloat? = nil) {
+                   online: Bool = true, obsDown: Bool = false, fraction: CGFloat? = nil, image: UIImage? = nil) {
         self.button = button
         self.online = online
         self.obsDown = obsDown
         accessibilityLabel = button.label
         look = button.mic ? ObsLook.mic(muted: micMuted) : ObsLook.make(button.obs, state: obs)
         drawIcon(named: button.icon)
+        // Prioridad: imagen real > ícono del set > genérico.
+        setIconImage(image)
         applyLook()
         showingProgress = false
         showIdle()
@@ -247,7 +301,7 @@ final class ButtonCell: UICollectionViewCell {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         iconLayer.path = path.cgPath
-        iconLayer.isHidden = false
+        iconLayer.isHidden = iconImageView.image != nil
         CATransaction.commit()
     }
 
@@ -265,12 +319,13 @@ final class ButtonCell: UICollectionViewCell {
         let base = HexColor.parse(button.color) ?? Theme.accent
         let border: UIColor
         if look.live {
-            contentView.backgroundColor = Theme.live
+            fillColor = Theme.live
             border = Theme.live
         } else {
-            contentView.backgroundColor = Theme.blend(base, over: Theme.background, amount: Theme.buttonFillAmount)
+            fillColor = Theme.blend(base, over: Theme.background, amount: Theme.buttonFillAmount)
             border = Theme.blend(base, over: Theme.background, amount: Theme.buttonBorderAmount)
         }
+        contentView.backgroundColor = fillColor
         contentView.layer.borderWidth = look.marked ? 4 : 1.5
         contentView.layer.borderColor = look.marked ? UIColor.white.cgColor : border.cgColor
         CATransaction.begin()
@@ -288,15 +343,19 @@ final class ButtonCell: UICollectionViewCell {
             idleDetail = showsObsDown ? ButtonCell.obsDownBadge : look.badge
         }
         accessibilityValue = idleDetail
+        // El fondo pudo cambiar (al aire o no): la etiqueta se recalcula.
+        setTitle()
     }
 
-    /// Título blanco; tachado si el micro está muteado.
+    /// Título blanco, u oscuro si el blanco no llega a 4,5:1 sobre el fondo real;
+    /// tachado si el micro está muteado.
     private func setTitle() {
         let text = button?.label ?? ""
-        var attributes: [NSAttributedString.Key: Any] = [.foregroundColor: UIColor.white]
+        let color = ButtonCell.labelColor(on: labelBackground)
+        var attributes: [NSAttributedString.Key: Any] = [.foregroundColor: color]
         if look.struck {
             attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-            attributes[.strikethroughColor] = UIColor.white
+            attributes[.strikethroughColor] = color
             // Sin esto, algunas versiones de UILabel no dibujan el tachado.
             attributes[.baselineOffset] = 0
         }

@@ -1,11 +1,11 @@
 import XCTest
 @testable import MiniDeck
 
-/// Como ScreenRecorder, pero también anota los frames de vídeo y el desfase
+/// Como ScreenRecorder, pero también anota los frames de video y el desfase
 /// de reloj. Todo ocurre en la cola del Harness: se lee con `h.queue.sync`.
 final class VideoScreenRecorder: DeckScreenDelegate {
     var screens: [ScreenState] = []
-    /// Payloads de frames 0x03 entregados al handler de vídeo.
+    /// Payloads de frames 0x03 entregados al handler de video.
     var videos: [Data] = []
     var jpegs: [Data] = []
     var offsets: [Double] = []
@@ -103,7 +103,7 @@ final class ScreenVideoConnectionTests: XCTestCase {
         let payload = H264Fixture.keyframe()
         h.emit(t, .data(H264Fixture.frame(payload)))
         XCTAssertTrue(videos(h, rec).isEmpty)
-        XCTAssertTrue(isConnected(h.state), "un frame de vídeo sin pedir se descarta sin cortar")
+        XCTAssertTrue(isConnected(h.state), "un frame de video sin pedir se descarta sin cortar")
 
         h.conn.startScreen(monitor: 0, video: request)
         h.drain()

@@ -56,6 +56,30 @@ enum Theme {
     /// Lado del ícono, en el color pleno.
     static let buttonIconSide: CGFloat = 52
 
+    // MARK: - Contraste (WCAG 2.x)
+
+    /// Etiqueta oscura para fondos donde el blanco no llega al contraste mínimo.
+    static let darkLabel = Theme.background
+    /// Contraste mínimo del texto normal (WCAG AA).
+    static let minContrast: CGFloat = 4.5
+
+    /// Luminancia relativa de WCAG 2.x (sRGB linealizado). Se usa con colores opacos.
+    static func relativeLuminance(_ color: UIColor) -> CGFloat {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { return 0 }
+        func linear(_ c: CGFloat) -> CGFloat {
+            let v = min(max(c, 0), 1)
+            return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    }
+
+    /// Contraste WCAG entre dos colores (1 a 21); el orden no importa.
+    static func contrastRatio(_ a: UIColor, _ b: UIColor) -> CGFloat {
+        let la = relativeLuminance(a), lb = relativeLuminance(b)
+        return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+    }
+
     /// `color` al `amount` (0…1) sobre `base`, opaco.
     static func blend(_ color: UIColor, over base: UIColor, amount: CGFloat) -> UIColor {
         var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0

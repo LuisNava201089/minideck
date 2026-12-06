@@ -4,7 +4,15 @@ import CoreVideo
 
 /// ScreenVideoPipeline con un decodificador falso, una cola serie propia y
 /// la entrega hacia el hilo principal hecha a mano (`flush`).
-final class ScreenVideoPipelineTests: XCTestCase {
+///
+/// No es `final`: ScreenVideoPipelineInOrderTests hereda todas estas pruebas y
+/// cambia solo la configuración (la entrega).
+class ScreenVideoPipelineTests: XCTestCase {
+
+    /// Configuración de la entrega. Las subclases la cambian; nada más.
+    var delivery: ScreenVideoPipeline.Delivery {
+        return .latest
+    }
 
     private var queue: DispatchQueue!
     private var fake: FakeH264Decoder!
@@ -26,7 +34,7 @@ final class ScreenVideoPipelineTests: XCTestCase {
             self.deliveriesLock.lock()
             self.deliveries.append(block)
             self.deliveriesLock.unlock()
-        })
+        }, delivery: delivery)
         pipeline.onFrame = { [weak self] frame in self?.frames.append(frame) }
         pipeline.onFailure = { [weak self] failure in self?.failures.append(failure) }
     }
@@ -394,6 +402,69 @@ final class ScreenVideoPipelineTests: XCTestCase {
     }
 
     // MARK: - Una sola casilla hacia la pantalla
+    // (testTwoDecodedFramesBeforeDeliveryShowOnlyTheLast vive en
+    // ScreenVideoPipelineLatestTests: describe solo `.latest` y no se hereda.)
+
+    func testANewDeliveryIsScheduledAfterTheSlotWasTaken() {
+        pipeline.submit(H264Fixture.keyframe(time: 1))
+        queue.sync {}
+        flush()
+        pipeline.submit(H264Fixture.pFrame(time: 2))
+        queue.sync {}
+        XCTAssertEqual(pendingDeliveries, 1)
+        flush()
+        XCTAssertEqual(frames.map { $0.serverTime }, [1, 2])
+    }
+}
+
+/// Lo que es propio de la entrega `.latest` (una sola casilla). Clase `final`
+/// aparte para que ScreenVideoPipelineInOrderTests no la herede: en `.inOrder`
+/// se entregan todos los cuadros a propósito (B3b).
+final class ScreenVideoPipelineLatestTests: XCTestCase {
+
+    private var queue: DispatchQueue!
+    private var fake: FakeH264Decoder!
+    private var pipeline: ScreenVideoPipeline!
+    private var deliveries: [() -> Void] = []
+    private let deliveriesLock = NSLock()
+    private var frames: [ScreenVideoFrame] = []
+
+    override func setUp() {
+        super.setUp()
+        queue = DispatchQueue(label: "test.screen-video.latest")
+        fake = FakeH264Decoder()
+        deliveries = []
+        frames = []
+        pipeline = ScreenVideoPipeline(decoder: fake, queue: queue, deliver: { [weak self] block in
+            guard let self = self else { return }
+            self.deliveriesLock.lock()
+            self.deliveries.append(block)
+            self.deliveriesLock.unlock()
+        }, delivery: .latest)
+        pipeline.onFrame = { [weak self] frame in self?.frames.append(frame) }
+    }
+
+    override func tearDown() {
+        pipeline = nil
+        fake = nil
+        queue = nil
+        super.tearDown()
+    }
+
+    private func flush() {
+        queue.sync {}
+        deliveriesLock.lock()
+        let blocks = deliveries
+        deliveries = []
+        deliveriesLock.unlock()
+        blocks.forEach { $0() }
+    }
+
+    private var pendingDeliveries: Int {
+        deliveriesLock.lock()
+        defer { deliveriesLock.unlock() }
+        return deliveries.count
+    }
 
     func testTwoDecodedFramesBeforeDeliveryShowOnlyTheLast() {
         pipeline.submit(H264Fixture.keyframe(time: 1))
@@ -405,16 +476,5 @@ final class ScreenVideoPipelineTests: XCTestCase {
         flush()
         XCTAssertEqual(frames.count, 1)
         XCTAssertEqual(frames.first?.serverTime, 2)
-    }
-
-    func testANewDeliveryIsScheduledAfterTheSlotWasTaken() {
-        pipeline.submit(H264Fixture.keyframe(time: 1))
-        queue.sync {}
-        flush()
-        pipeline.submit(H264Fixture.pFrame(time: 2))
-        queue.sync {}
-        XCTAssertEqual(pendingDeliveries, 1)
-        flush()
-        XCTAssertEqual(frames.map { $0.serverTime }, [1, 2])
     }
 }

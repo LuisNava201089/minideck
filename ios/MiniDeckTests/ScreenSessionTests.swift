@@ -2,12 +2,25 @@ import XCTest
 import UIKit
 @testable import MiniDeck
 
-/// Revisión adversarial del ciclo del vídeo (docs/plan-ios-tanda1.md, sección 5).
+/// Revisión adversarial del ciclo del video (docs/plan-ios-tanda1.md, sección 5).
 ///
 /// La sesión vive sin vista. Los avisos de la conexión se le entregan a mano en
 /// el hilo principal, en el orden en que llegarían en la app; la conexión real
 /// (con transporte falso) se usa para ver qué se mandó y a qué socket.
-final class ScreenSessionTests: XCTestCase {
+///
+/// No es `final`: ScreenSessionBufferedTests hereda todas estas pruebas y
+/// cambia solo la configuración (colchón y entrega).
+class ScreenSessionTests: XCTestCase {
+
+    /// Configuración de la entrega del pipeline. Las subclases la cambian; nada más.
+    var delivery: ScreenVideoPipeline.Delivery {
+        return .latest
+    }
+
+    /// Colchón de reproducción; nil = modo inmediato. Las subclases lo cambian.
+    func makePlayout() -> ScreenSession.Playout? {
+        return nil
+    }
 
     private var h: Harness!
     private var transport: FakeTransport!
@@ -42,8 +55,9 @@ final class ScreenSessionTests: XCTestCase {
             self.lock.lock()
             self.videoDeliveries.append(block)
             self.lock.unlock()
-        })
-        session = ScreenSession(connection: h.conn, clock: clock, decoder: decoder, pipeline: pipeline)
+        }, delivery: delivery)
+        session = ScreenSession(connection: h.conn, clock: clock, decoder: decoder, pipeline: pipeline,
+                                playout: makePlayout())
         // Los avisos se entregan a mano: el Harness los daría en su cola, no en el hilo principal.
         h.conn.screenDelegate = nil
         transport = h.connectToWelcome()
@@ -400,7 +414,7 @@ final class ScreenSessionTests: XCTestCase {
     private func assertNoResume(file: StaticString = #file, line: UInt = #line) {
         XCTAssertEqual(session.mode, .stopped, file: file, line: line)
         let fresh = comeBack()
-        XCTAssertEqual(actions(fresh), [], "un .connected posterior no arranca el vídeo", file: file, line: line)
+        XCTAssertEqual(actions(fresh), [], "un .connected posterior no arranca el video", file: file, line: line)
         XCTAssertEqual(session.mode, .stopped, file: file, line: line)
     }
 
@@ -474,7 +488,7 @@ final class ScreenSessionTests: XCTestCase {
         comeBack()
         XCTAssertEqual(session.mode, .running)
         clock.advance(by: ScreenSession.resumeTimeout + 1)
-        XCTAssertEqual(session.mode, .running, "el plazo vencido no apaga un vídeo ya reanudado")
+        XCTAssertEqual(session.mode, .running, "el plazo vencido no apaga un video ya reanudado")
     }
 
     func testBackgroundAgainDuringTheResumeWindowRestartsTheWindow() {
@@ -555,7 +569,7 @@ final class ScreenSessionTests: XCTestCase {
         session.didReceiveMemoryWarning()
         XCTAssertFalse(hasFrame())
         XCTAssertEqual(session.mode, .running)
-        XCTAssertEqual(fake.invalidateCount, 0, "el vídeo sigue: no se resetea")
+        XCTAssertEqual(fake.invalidateCount, 0, "el video sigue: no se resetea")
         feedVideo(H264Fixture.pFrame(time: 2))
         XCTAssertTrue(hasFrame())
         XCTAssertEqual(actions(), ["start"])

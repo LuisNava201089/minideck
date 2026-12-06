@@ -36,7 +36,7 @@ struct SystemSnapshot {
 enum DiagnosticsReport {
     static func text(system: SystemSnapshot, session: ScreenSession, stats: AppStats,
                      store: DeviceStore, tokens: TokenStore, idle: IdleTimerController, launchedAt: Date,
-                     counters: VideoCounters = VideoCounters()) -> String {
+                     counters: VideoCounters = VideoCounters(), icons: IconImageStore? = nil) -> String {
         let video = session.stats
         var lines: [String] = []
 
@@ -51,8 +51,14 @@ enum DiagnosticsReport {
         lines.append("  estado: \(modeText(session.mode))")
         lines.append("  indicador: \(session.indicatorText().trimmingCharacters(in: .whitespaces))")
         lines.append("  cuadros decodificados: \(video.framesDecoded) · mostrados: \(video.framesShown) · fuera de vista: \(video.framesOffscreen)")
+        lines.append("  fps decodificados: \(Int(session.decodedFps.rounded())) · mostrados: \(Int(session.shownFps.rounded()))")
+        lines.append("  cuadros pisados en la entrega: \(counters.overwritten) · soltados del colchón: \(video.framesDropped)")
+        lines.append("  colchón: \(bufferText(session))")
+        lines.append("  variación de llegada (30 s): \(percentText(counters.arrivalJitter))")
         lines.append("  fallos del decodificador: \(video.decoderFailures) · resyncs: \(video.resyncs) · escalones bajados: \(video.ladderDrops)")
+        lines.append("  último fallo del decodificador: \(session.lastDecoderError ?? "—")")
         lines.append("  escalón: \(stepText(session.ladder.current))")
+        lines.append("  escalones automáticos: bajadas \(video.loadDrops) · subidas \(video.loadRaises) · espera para subir: \(Int(session.loadWait)) s")
         lines.append("  último aviso: \(session.notice ?? "—")")
         lines.append("  latencia: \(session.latencyMs.map { "~\(Int($0.rounded())) ms" } ?? "—")")
         lines.append("  cola máxima: \(counters.maxQueued) · desbordes: \(counters.overflows)")
@@ -78,10 +84,28 @@ enum DiagnosticsReport {
         lines.append("  equipos: \(store.devices.count) · token del elegido: \(hasToken ? "sí" : "no")")
 
         lines.append("")
+        lines.append("Íconos")
+        let iconCounters = icons?.counters ?? IconImageStore.Counters()
+        lines.append("  pedidos: \(iconCounters.requested) · recibidos: \(iconCounters.received) · fallidos: \(iconCounters.failed)")
+        lines.append("  cola máxima del video mientras se bajaban íconos: \(icons?.videoDuringIcons?.text ?? "—")")
+
+        lines.append("")
         lines.append("Pantalla encendida")
         lines.append("  " + IdleDiagnostics.text(isDisabled: idle.currentValue, launchedAt: launchedAt,
                                                  revertCount: idle.revertCount, lastRevert: idle.lastRevert))
         return lines.joined(separator: "\n")
+    }
+
+    /// "objetivo 60 ms · real p50 62 ms · p95 80 ms · vacíos 3", o "apagado".
+    private static func bufferText(_ session: ScreenSession) -> String {
+        guard let config = session.playoutConfig else { return "apagado" }
+        let target = Int((config.targetDelay * 1000).rounded())
+        return "objetivo \(target) ms · real \(percentText(session.bufferDelay)) · vacíos \(session.stats.underruns)"
+    }
+
+    private static func percentText(_ value: (p50: Double, p95: Double)?) -> String {
+        guard let value = value else { return "—" }
+        return "p50 \(Int(value.p50.rounded())) ms · p95 \(Int(value.p95.rounded())) ms"
     }
 
     private static func resumeText(_ result: VideoCounters.ResumeResult?) -> String {

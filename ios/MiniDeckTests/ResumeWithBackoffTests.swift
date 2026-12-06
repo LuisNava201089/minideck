@@ -1,7 +1,7 @@
 import XCTest
 @testable import MiniDeck
 
-/// Revisión adversarial: la reanudación del vídeo (60 s desde que la app vuelve)
+/// Revisión adversarial: la reanudación del video (60 s desde que la app vuelve)
 /// mezclada con el backoff de la conexión. La conexión es la real (con
 /// transporte falso); los avisos a la sesión se entregan a mano en el hilo
 /// principal, como en ScreenSessionTests.
@@ -118,7 +118,7 @@ final class ResumeWithBackoffTests: XCTestCase {
     }
 
     /// Seis intentos fallidos (61 s de espera): la ventana vence antes y el
-    /// .connected posterior no arranca el vídeo.
+    /// .connected posterior no arranca el video.
     func testConnectingAfterTheWindowSendsNoStart() {
         roundTrip()
         for _ in 0..<6 {

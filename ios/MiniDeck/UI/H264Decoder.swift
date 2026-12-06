@@ -7,7 +7,7 @@ import VideoToolbox
 /// Por qué no se pudo decodificar. Los números son códigos OSStatus de
 /// VideoToolbox / CoreMedia (por ejemplo -12910: formato no soportado).
 enum VideoDecodeError: Error, Equatable {
-    /// El SPS/PPS no describe un vídeo válido.
+    /// El SPS/PPS no describe un video válido.
     case badParameters(Int32)
     /// No se pudo crear la sesión (resolución o perfil que el equipo no decodifica).
     case sessionFailed(Int32)

@@ -2,11 +2,11 @@ import XCTest
 import UIKit
 @testable import MiniDeck
 
-/// Pantalla completa, vídeo H.264 y respaldo en la pestaña Pantalla.
+/// Pantalla completa, video H.264 y respaldo en la pestaña Pantalla.
 ///
 /// Igual que ScreenViewControllerTests: los avisos de la conexión se entregan a
 /// mano desde el hilo principal, el reloj es manual y las entregas de los dos
-/// decodificadores (JPEG y vídeo) se corren con `flushDecoder` / `flushVideo`.
+/// decodificadores (JPEG y video) se corren con `flushDecoder` / `flushVideo`.
 final class ScreenFullScreenTests: XCTestCase {
 
     private var h: Harness!
@@ -106,7 +106,7 @@ final class ScreenFullScreenTests: XCTestCase {
         blocks.forEach { $0() }
     }
 
-    /// Manda un payload de vídeo al pipeline y entrega lo que salga.
+    /// Manda un payload de video al pipeline y entrega lo que salga.
     private func feedVideo(_ payload: Data) {
         pipeline.submit(payload)
         flushVideo()
@@ -467,7 +467,7 @@ final class ScreenFullScreenTests: XCTestCase {
         XCTAssertFalse(tabs.barHidden)
     }
 
-    // MARK: - Respaldo cuando falla el vídeo
+    // MARK: - Respaldo cuando falla el video
 
     func testVideoFailuresClimbTheLadderResyncThenSmallerH264ThenJpeg() {
         // decode 1: keyframe bueno; 2: P que falla; 3, 4 y 5: keyframes que fallan.
@@ -672,7 +672,7 @@ final class ScreenFullScreenTests: XCTestCase {
         XCTAssertTrue(text.contains("JPEG 16×8"), text)
         XCTAssertFalse(text.contains("ms"), text)
         XCTAssertFalse(text.contains("H.264"), text)
-        XCTAssertTrue(vc.videoView.isHidden, "el JPEG tapa al vídeo")
+        XCTAssertTrue(vc.videoView.isHidden, "el JPEG tapa al video")
     }
 
     // MARK: - Cuadros tardíos

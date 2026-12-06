@@ -1,6 +1,6 @@
 import UIKit
 
-/// Un cuadro listo para mostrar: JPEG o vídeo.
+/// Un cuadro listo para mostrar: JPEG o video.
 enum ScreenFrame {
     case jpeg(UIImage)
     case video(ScreenVideoFrame)
@@ -28,13 +28,13 @@ protocol ScreenSessionModeObserver: AnyObject {
 
 /// Contadores para el Diagnóstico. Solo suman; ninguna decisión los lee.
 struct ScreenSessionStats: Equatable {
-    /// Cuadros listos (JPEG o vídeo) que llegaron en `running`.
+    /// Cuadros listos (JPEG o video) que llegaron en `running`.
     var framesDecoded = 0
     /// De esos, los que se entregaron a una vista enganchada.
     var framesShown = 0
     /// Y los que llegaron sin vista (Pantalla fuera de vista): solo se guardan.
     var framesOffscreen = 0
-    /// Fallos del decodificador de vídeo en `running`.
+    /// Fallos del decodificador de video en `running`.
     var decoderFailures = 0
     /// Keyframes pedidos por un fallo.
     var resyncs = 0
@@ -48,6 +48,16 @@ struct ScreenSessionStats: Equatable {
     var resumesCancelled = 0
     /// Avisos de memoria.
     var memoryWarnings = 0
+    /// Decodificados que salieron del colchón sin mostrarse (recorte, memoria,
+    /// cambio de vista), más los pendientes del pipeline que soltó un aviso
+    /// de memoria; el decodificador los recibió igual.
+    var framesDropped = 0
+    /// Veces que el colchón se vació esperando el siguiente cuadro.
+    var underruns = 0
+    /// Escalones bajados por cola alta sostenida (B3b, punto 3).
+    var loadDrops = 0
+    /// Escalones recuperados tras un período estable.
+    var loadRaises = 0
 }
 
 /// Dueño del espejo de pantalla: vive en AppDelegate junto con la conexión,
@@ -66,6 +76,15 @@ struct ScreenSessionStats: Equatable {
 ///   ausente, o el plazo vencido.
 /// - Desconexión con la app al frente → `stopped` con mensaje; no se reanuda.
 /// La sesión nunca actúa al volver al frente: solo al llegar `.connected`.
+///
+/// Colchón de reproducción (B3b), si se pasa `playout`:
+/// - Con la vista enganchada y en `running`, los cuadros de video entran al
+///   colchón y salen a ritmo parejo con cada latido del ticker.
+/// - Sin vista, el ticker se pausa y los cuadros van directo a `lastFrame`.
+/// - Al enganchar o soltar la vista el colchón parte vacío (lo retenido más
+///   nuevo pasa a `lastFrame`). Al salir de `running`, o al resetear el
+///   pipeline, lo retenido se descarta.
+/// Sin `playout` (modo inmediato) cada cuadro se muestra apenas llega.
 final class ScreenSession: DeckScreenDelegate {
 
     enum Mode: Equatable {
@@ -97,8 +116,12 @@ final class ScreenSession: DeckScreenDelegate {
     private(set) var stats = ScreenSessionStats()
 
     private(set) var mode: Mode = .stopped {
-        // Solo observa: cuenta y avisa. No toca estado, transiciones ni timers.
-        didSet { modeDidChange(from: oldValue) }
+        // modeDidChange solo observa: cuenta y avisa. playoutModeChanged vacía
+        // el colchón al salir de `running` y prende o pausa el ticker.
+        didSet {
+            modeDidChange(from: oldValue)
+            playoutModeChanged()
+        }
     }
     private(set) var monitors: [ScreenMonitor] = []
     /// Posición elegida en la lista de monitores; -1 sin lista.
@@ -112,7 +135,7 @@ final class ScreenSession: DeckScreenDelegate {
     /// Formato y tamaño de lo que se está mostrando; nil hasta el primer cuadro.
     private(set) var shownCodec: ScreenCodec?
     private(set) var shownSize: (width: Int, height: Int)?
-    /// Latencia estimada del vídeo, suavizada; nil si todavía no se puede estimar.
+    /// Latencia estimada del video, suavizada; nil si todavía no se puede estimar.
     private(set) var latencyMs: Double?
     /// Texto sobre la imagen; nil cuando hay cuadros.
     private(set) var message: String? = ScreenSession.idleText
@@ -134,14 +157,104 @@ final class ScreenSession: DeckScreenDelegate {
     private var resumeArmed = false
     private var resumeTimer: Cancellable?
 
+    /// El colchón de reproducción: su configuración y quién late.
+    struct Playout {
+        var config: ScreenPlayoutConfig
+        let ticker: FrameTicker
+    }
+
+    /// Por qué se canceló una reanudación pendiente (Diagnóstico).
+    enum ResumeCancel: Equatable {
+        case stopped
+        case deviceChanged
+        case authRejected
+        case missingToken
+        case timedOut
+        case droppedBeforeBackground
+
+        var text: String {
+            switch self {
+            case .stopped: return "se tocó Detener"
+            case .deviceChanged: return "se cambió o se quitó el equipo"
+            case .authRejected: return "el equipo rechazó el emparejamiento"
+            case .missingToken: return "falta el token del equipo"
+            case .timedOut: return "no reconectó dentro de 60 s"
+            case .droppedBeforeBackground: return "se cortó antes de pasar a segundo plano"
+            }
+        }
+    }
+
+    /// Ventana de los percentiles del retraso real del colchón.
+    static let bufferDelayWindow: TimeInterval = 30
+
+    /// La sesión de la app: colchón de 60 ms con CADisplayLink y entrega en orden.
+    static func forApp(connection: DeckConnection, counters: VideoCounters) -> ScreenSession {
+        let playout = Playout(config: ScreenPlayoutConfig(targetDelay: ScreenPlayoutConfig.appTargetDelay),
+                              ticker: DisplayLinkTicker())
+        return ScreenSession(connection: connection,
+                             decoder: ScreenDecoder(counters: counters),
+                             pipeline: ScreenVideoPipeline(counters: counters, delivery: .inOrder),
+                             playout: playout)
+    }
+
+    private let playout: Playout?
+    private var buffer: ScreenPlayoutBuffer<ScreenVideoFrame>?
+    private var decodedMeter = FpsMeter()
+    private var governor = ScreenLoadGovernor()
+    private var bufferDelaySamples = WindowedSamples(window: ScreenSession.bufferDelayWindow)
+    /// Texto del último fallo del decodificador de video en `running`.
+    private(set) var lastDecoderError: String?
+    /// Motivo de la última reanudación cancelada; nil al empezar otra suspensión.
+    private(set) var lastResumeCancel: ResumeCancel?
+
+    var playoutConfig: ScreenPlayoutConfig? {
+        return playout?.config
+    }
+
+    var playoutTicker: FrameTicker? {
+        return playout?.ticker
+    }
+
+    var videoDelivery: ScreenVideoPipeline.Delivery {
+        return pipeline.delivery
+    }
+
+    /// Cuadros por segundo que llegan decodificados (2 s).
+    var decodedFps: Double {
+        return decodedMeter.value(at: clock.now)
+    }
+
+    /// Cuadros por segundo que salen a la pantalla (o a `lastFrame` fuera de vista).
+    var shownFps: Double {
+        return meter.value(at: clock.now)
+    }
+
+    /// Retraso real del colchón (llegada → pantalla), en ms, últimos 30 s.
+    var bufferDelay: (p50: Double, p95: Double)? {
+        return bufferDelaySamples.percentiles(at: clock.now)
+    }
+
+    var bufferedCount: Int {
+        return buffer?.count ?? 0
+    }
+
+    /// Lo que hay que esperar tranquilo para volver a subir de escalón.
+    var loadWait: TimeInterval {
+        return governor.stableNeeded
+    }
+
     init(connection: DeckConnection,
          clock: Clock = DispatchClock(queue: .main),
          decoder: ScreenDecoder = ScreenDecoder(),
-         pipeline: ScreenVideoPipeline = ScreenVideoPipeline()) {
+         pipeline: ScreenVideoPipeline = ScreenVideoPipeline(),
+         playout: Playout? = nil) {
         self.connection = connection
         self.clock = clock
         self.decoder = decoder
         self.pipeline = pipeline
+        self.playout = playout
+        self.buffer = playout.map { ScreenPlayoutBuffer<ScreenVideoFrame>(config: $0.config) }
+        playout?.ticker.onTick = { [weak self] in self?.tick() }
         connection.screenDelegate = self
         decoder.onImage = { [weak self] image in self?.received(.jpeg(image)) }
         pipeline.onFrame = { [weak self] frame in self?.received(.video(frame)) }
@@ -153,13 +266,16 @@ final class ScreenSession: DeckScreenDelegate {
 
     deinit {
         resumeTimer?.cancel()
+        playout?.ticker.stop()
     }
 
     // MARK: - Vista
 
-    /// Engancha la vista: recibe el estado y, en el mismo momento, el último cuadro.
+    /// Engancha la vista: recibe el estado y, en el mismo momento, el último
+    /// cuadro. El colchón parte vacío y el ticker se reanuda si corre el video.
     func attach(_ observer: ScreenSessionObserver) {
         self.observer = observer
+        moveBufferToLastFrame()
         if connected, monitors.isEmpty {
             connection.requestMonitors(refresh: false)
         }
@@ -167,11 +283,16 @@ final class ScreenSession: DeckScreenDelegate {
         if let frame = lastFrame {
             observer.screenSession(self, show: frame)
         }
+        syncTicker()
     }
 
+    /// Suelta la vista: lo retenido más nuevo queda en `lastFrame` y el ticker
+    /// se pausa. El video sigue (no se manda nada ni se resetea el pipeline).
     func detach(_ observer: ScreenSessionObserver) {
         if self.observer === observer {
             self.observer = nil
+            moveBufferToLastFrame()
+            syncTicker()
         }
     }
 
@@ -188,7 +309,7 @@ final class ScreenSession: DeckScreenDelegate {
     func start() -> Bool {
         guard connected, mode == .stopped || mode == .paused else { return false }
         mode = .running
-        meter.reset()
+        resetMeters()
         if shownCodec == nil {
             message = "Iniciando…"
         }
@@ -204,13 +325,16 @@ final class ScreenSession: DeckScreenDelegate {
         sendStop()
         mode = .paused
         decoder.reset()
-        pipeline.reset()
+        resetPipeline()
         changed()
         return true
     }
 
     /// Detener: también cancela una reanudación pendiente.
     func stop() {
+        if mode == .suspended {
+            lastResumeCancel = .stopped
+        }
         halt()
     }
 
@@ -223,8 +347,8 @@ final class ScreenSession: DeckScreenDelegate {
         case .running:
             // Cambio en caliente: el servidor baja del monitor anterior y sube al nuevo.
             decoder.reset()
-            pipeline.reset()
-            meter.reset()
+            resetPipeline()
+            resetMeters()
             latencyMs = nil
             lastFrame = nil
             requestStart()
@@ -264,11 +388,12 @@ final class ScreenSession: DeckScreenDelegate {
         clockOffsetMs = nil
         switch mode {
         case .running:
+            lastResumeCancel = nil
             mode = .suspended
             awaitingPause = true
             decoder.reset()
-            pipeline.reset()
-            meter.reset()
+            resetPipeline()
+            resetMeters()
             latencyMs = nil
             lastFrame = nil
         case .suspended:
@@ -290,17 +415,129 @@ final class ScreenSession: DeckScreenDelegate {
             guard let self = self else { return }
             self.resumeTimer = nil
             guard self.mode == .suspended else { return }
+            self.lastResumeCancel = .timedOut
             self.halt(message: ScreenSession.resumeFailedText)
         }
     }
 
-    /// Aviso de memoria: se suelta el cuadro guardado; el vídeo sigue.
+    /// Aviso de memoria: se suelta el cuadro guardado, el colchón queda en un
+    /// cuadro y se sueltan los decodificados que esperan al hilo principal.
+    /// El decodificador no se toca: el video sigue.
     func didReceiveMemoryWarning() {
         stats.memoryWarnings += 1
         lastFrame = nil
+        stats.framesDropped += buffer?.trim(keepingLast: 1) ?? 0
+        stats.framesDropped += pipeline.dropPending()
     }
 
     // MARK: - Internos
+
+    /// Resetea el pipeline y descarta lo retenido en el colchón (otra generación).
+    private func resetPipeline() {
+        pipeline.reset()
+        buffer?.reset()
+    }
+
+    private func resetMeters() {
+        meter.reset()
+        decodedMeter.reset()
+    }
+
+    // MARK: - Colchón
+
+    /// Ticker prendido solo en `running` con una vista enganchada.
+    private func syncTicker() {
+        guard let ticker = playout?.ticker else { return }
+        let wanted = mode == .running && observer != nil
+        if wanted && !ticker.isRunning {
+            ticker.start()
+        } else if !wanted && ticker.isRunning {
+            ticker.stop()
+        }
+    }
+
+    /// Desde el didSet de `mode`.
+    private func playoutModeChanged() {
+        if mode != .running {
+            buffer?.reset()
+            governor.interrupted()
+        }
+        syncTicker()
+    }
+
+    /// El colchón parte vacío: lo retenido más nuevo pasa a `lastFrame`
+    /// (cuenta como fuera de vista) y el resto se suelta.
+    private func moveBufferToLastFrame() {
+        guard var current = buffer else { return }
+        if let newest = current.newest, mode == .running {
+            lastFrame = .video(newest)
+            stats.framesOffscreen += 1
+            stats.framesDropped += current.count - 1
+        }
+        current.reset()
+        buffer = current
+    }
+
+    /// Un latido de pantalla: mide la carga y saca el cuadro que toca.
+    private func tick() {
+        guard mode == .running, observer != nil else {
+            // Latido rezagado (o la vista se soltó sin avisar).
+            moveBufferToLastFrame()
+            syncTicker()
+            return
+        }
+        sampleLoad()
+        guard mode == .running, observer != nil, buffer != nil else { return }
+        let released = buffer?.pop(at: clock.now)
+        stats.underruns = buffer?.underruns ?? stats.underruns
+        guard let next = released else { return }
+        bufferDelaySamples.add(next.waited * 1000, at: clock.now)
+        present(.video(next.item))
+    }
+
+    // MARK: - Escalón por carga
+
+    /// Mira la cola de espera del pipeline y baja o sube de escalón H.264.
+    private func sampleLoad() {
+        guard mode == .running, case .h264 = ladder.current else { return }
+        let decision = governor.sample(depth: pipeline.depth, at: clock.now,
+                                       canGoDown: ladder.canLoadDown, canGoUp: ladder.canLoadUp)
+        switch decision {
+        case .stay:
+            break
+        case .down:
+            guard let step = ladder.loadDown() else { return }
+            stats.loadDrops += 1
+            changeStepForLoad(step, text: { "El iPad se atrasaba al decodificar: se bajó a \($0)" })
+            observer?.screenSessionWantsControls(self)
+        case .up:
+            guard let step = ladder.loadUp() else { return }
+            stats.loadRaises += 1
+            changeStepForLoad(step, text: { "Video estable: se volvió a \($0)" })
+        }
+    }
+
+    private func changeStepForLoad(_ step: ScreenVideoLadder.Step, text: (String) -> String) {
+        resetPipeline()
+        forgetShownFrame()
+        switch step {
+        case .h264(let width, let height):
+            notice = text("\(width)×\(height)")
+        case .jpeg:
+            notice = text("JPEG")
+        }
+        requestStart()
+        changed()
+    }
+
+    /// Cambio de escalón (por carga o por fallo): el cuadro guardado y el
+    /// tamaño de la píldora son del escalón anterior. Una vista que se engancha
+    /// antes del primer keyframe nuevo no recibe nada viejo.
+    private func forgetShownFrame() {
+        lastFrame = nil
+        shownSize = nil
+        latencyMs = nil
+    }
 
     private func cancelResumeTimer() {
         resumeTimer?.cancel()
@@ -333,8 +570,8 @@ final class ScreenSession: DeckScreenDelegate {
         resumeArmed = false
         cancelResumeTimer()
         decoder.reset()
-        pipeline.reset()
-        meter.reset()
+        resetPipeline()
+        resetMeters()
         lastFrame = nil
         shownCodec = nil
         shownSize = nil
@@ -354,7 +591,7 @@ final class ScreenSession: DeckScreenDelegate {
         resumeArmed = false
         cancelResumeTimer()
         mode = .running
-        meter.reset()
+        resetMeters()
         message = shownCodec == nil ? "Iniciando…" : message
         requestStart()
         changed()
@@ -366,6 +603,24 @@ final class ScreenSession: DeckScreenDelegate {
         // Un cuadro que terminó de decodificarse después de pausar, detener o suspender.
         guard mode == .running else { return }
         stats.framesDecoded += 1
+        decodedMeter.tick(at: clock.now)
+        if case .video = frame {
+            // Video sano para la escalera: cuenta al decodificarse, se vea o no.
+            ladder.frameDecoded()
+        }
+        if case .video(let video) = frame, buffer != nil, observer != nil {
+            // Con la vista a la vista: al colchón; sale con el latido que le toque.
+            stats.framesDropped += buffer?.push(video, serverTime: video.serverTime, at: clock.now) ?? 0
+            sampleLoad()
+            playout?.ticker.frameArrived()
+            return
+        }
+        present(frame)
+        sampleLoad()
+    }
+
+    /// Muestra un cuadro (o lo guarda, sin vista) y lo deja como el último.
+    private func present(_ frame: ScreenFrame) {
         if observer == nil {
             stats.framesOffscreen += 1
         } else {
@@ -379,7 +634,6 @@ final class ScreenSession: DeckScreenDelegate {
         case .video(let video):
             shownCodec = .h264
             shownSize = (video.width, video.height)
-            ladder.frameDecoded()
             updateLatency(serverTime: video.serverTime)
         }
         lastFrame = frame
@@ -404,22 +658,24 @@ final class ScreenSession: DeckScreenDelegate {
         }
     }
 
-    /// El decodificador de vídeo falló: resync y, si repite, un escalón menos.
+    /// El decodificador de video falló: resync y, si repite, un escalón menos.
     /// Corre igual sin vista enganchada; el aviso queda guardado.
     private func videoFailed(_ failure: ScreenVideoFailure) {
         guard mode == .running else { return }
         stats.decoderFailures += 1
+        lastDecoderError = failure.text
+        governor.disturbed()
         switch ladder.failed() {
         case .resync:
             stats.resyncs += 1
             connection.resyncScreen()
         case .restart(let step):
             stats.ladderDrops += 1
-            pipeline.reset()
-            latencyMs = nil
+            resetPipeline()
+            forgetShownFrame()
             switch step {
             case .h264(let width, let height):
-                notice = "El iPad no pudo con el vídeo (\(failure.text)): se bajó a \(width)×\(height)"
+                notice = "El iPad no pudo con el video (\(failure.text)): se bajó a \(width)×\(height)"
             case .jpeg:
                 notice = "El iPad no pudo decodificar H.264 (\(failure.text)): se usa JPEG"
             }
@@ -490,11 +746,17 @@ final class ScreenSession: DeckScreenDelegate {
             }
             resume()
         case .authRejected, .missingToken, .idle:
+            switch state {
+            case .authRejected: lastResumeCancel = .authRejected
+            case .missingToken: lastResumeCancel = .missingToken
+            default: lastResumeCancel = .deviceChanged
+            }
             mode = .stopped
             halt(message: ScreenSession.idleText)
         case .connecting, .handshaking, .waitingRetry, .disconnected:
             // Antes del .paused es un corte que pasó con la app todavía al frente.
             if awaitingPause {
+                lastResumeCancel = .droppedBeforeBackground
                 mode = .stopped
                 halt(message: ScreenSession.lostText)
             }
@@ -523,7 +785,7 @@ final class ScreenSession: DeckScreenDelegate {
         if screen.active {
             // Se pidió H.264 y el equipo manda JPEG: se dice por qué.
             if mode == .running, let fallback = screen.fallback {
-                pipeline.reset()
+                resetPipeline()
                 notice = Messages.screenFallbackText(fallback)
                 observer?.screenSessionWantsControls(self)
                 changed()
@@ -549,6 +811,7 @@ final class ScreenSession: DeckScreenDelegate {
     /// Otro equipo: una reanudación pendiente ya no tiene sentido.
     func connection(_ connection: DeckConnection, didChangeTarget target: ConnectionTarget?) {
         if mode == .suspended {
+            lastResumeCancel = .deviceChanged
             mode = .stopped
             halt(message: ScreenSession.idleText)
         }

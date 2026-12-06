@@ -8,7 +8,7 @@ import UIKit
 final class ScreenSessionAdditionsTests: XCTestCase {
 
     /// Sesión con conexión real (transporte falso), reloj manual y decodificador
-    /// de vídeo falso. Los avisos de la conexión se entregan a mano.
+    /// de video falso. Los avisos de la conexión se entregan a mano.
     private final class Rig {
         let h = Harness()
         let clock = FakeClock()

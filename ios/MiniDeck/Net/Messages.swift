@@ -30,9 +30,11 @@ struct DeckButton: Equatable {
     let mic: Bool
     /// Nombre del ícono (ver `Icons.path(named:)`); nil con un servidor anterior.
     let icon: String?
+    /// sha256 de la imagen real del botón (`iconImage`); nil sin imagen o con un hash mal formado.
+    let iconImage: String?
 
     init(id: String, label: String, color: String, kind: Kind = .action, obs: ObsBinding? = nil, mic: Bool = false,
-         icon: String? = nil) {
+         icon: String? = nil, iconImage: String? = nil) {
         self.id = id
         self.label = label
         self.color = color
@@ -40,6 +42,7 @@ struct DeckButton: Equatable {
         self.obs = obs
         self.mic = mic
         self.icon = icon
+        self.iconImage = iconImage
     }
 
     var isMulti: Bool {
@@ -149,12 +152,15 @@ enum ServerMessage: Equatable {
     /// Monitores disponibles; `error` si no se pudieron listar.
     case screenList(monitors: [ScreenMonitor], error: String?)
     case screenState(ScreenState)
-    /// `serverTime`: reloj del servidor en ms (el mismo de los frames de vídeo); nil con un servidor anterior.
+    /// `serverTime`: reloj del servidor en ms (el mismo de los frames de video); nil con un servidor anterior.
     case pong(serverTime: Int?)
     /// `detail` aclara algunos errores (p. ej. `pairing_off`).
     case error(String, detail: String?)
     /// Respuesta a `pair`: el token para guardar en el Keychain. Nunca se loguea.
     case paired(token: String, host: String)
+    /// Respuesta a un pedido de imagen: `png` sin validar, o `error`. `hash` nil si venía mal formado.
+    case iconImage(hash: String?, png: Data?, error: String?)
+    case metrics(HostMetrics)
     case unknown(String)
 }
 
@@ -211,6 +217,16 @@ enum Messages {
     }
 
     static let ping: [String: Any] = ["type": "ping"]
+
+    /// Tope del base64 de una imagen: 256 KB de PNG son ~342 KB en base64.
+    static let maxIconBase64 = 360_000
+
+    static func iconImage(hash: String) -> [String: Any] {
+        return ["type": "iconImage", "hash": hash]
+    }
+
+    static let metricsSubscribe: [String: Any] = ["type": "metrics_subscribe"]
+    static let metricsUnsubscribe: [String: Any] = ["type": "metrics_unsubscribe"]
 
     /// Pide el espejo de un monitor. Sin `video` llega en JPEG, y fps y calidad
     /// los decide el servidor; con `video`, en H.264 dentro de esa caja.
@@ -272,9 +288,33 @@ enum Messages {
             return .error(dict["error"] as? String ?? "", detail: dict["detail"] as? String)
         case "paired":
             return .paired(token: dict["token"] as? String ?? "", host: dict["host"] as? String ?? "")
+        case "iconImage":
+            return iconImageResponse(in: dict)
+        case "metrics":
+            return .metrics(HostMetrics.parse(dict))
         default:
             return .unknown(type)
         }
+    }
+
+    /// Respuesta a `iconImage`. El base64 se decodifica solo si cabe en el tope
+    /// (una respuesta gigante se rechaza sin tocarlo); el PNG se valida después,
+    /// fuera de la conexión. Un hash mal formado llega como nil.
+    private static func iconImageResponse(in dict: [String: Any]) -> ServerMessage {
+        let hash = (dict["hash"] as? String).flatMap { IconHash.isValid($0) ? $0 : nil }
+        if let error = dict["error"] as? String {
+            return .iconImage(hash: hash, png: nil, error: String(error.prefix(32)))
+        }
+        guard let base64 = dict["png"] as? String else {
+            return .iconImage(hash: hash, png: nil, error: "bad_response")
+        }
+        guard base64.utf8.count <= maxIconBase64 else {
+            return .iconImage(hash: hash, png: nil, error: "too_large")
+        }
+        guard let png = Data(base64Encoded: base64) else {
+            return .iconImage(hash: hash, png: nil, error: "bad_png")
+        }
+        return .iconImage(hash: hash, png: png, error: nil)
     }
 
     /// Los perfiles del welcome. Un servidor anterior solo manda `buttons`: forman "General".
@@ -380,7 +420,8 @@ enum Messages {
                 kind = .action
             }
             return DeckButton(id: id, label: label, color: b["color"] as? String ?? "", kind: kind, obs: obsBinding(b),
-                              mic: strictBool(b["mic"]) ?? false, icon: b["icon"] as? String)
+                              mic: strictBool(b["mic"]) ?? false, icon: b["icon"] as? String,
+                              iconImage: (b["iconImage"] as? String).flatMap { IconHash.isValid($0) ? $0 : nil })
         }
     }
 
