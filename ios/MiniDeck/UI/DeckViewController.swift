@@ -11,12 +11,8 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
     private(set) var navigator = DeckNavigator()
     /// Multi en curso: id → texto de avance. Vive aquí porque las celdas se reciclan.
     private(set) var runningMultis: [String: String] = [:]
-    // ESQUELETO (sesión 4)
+    /// Multi en curso: id → avance (0…1) para la barra de la celda.
     private(set) var runningFractions: [String: CGFloat] = [:]
-
-    func availability(of button: DeckButton) -> (online: Bool, obsDown: Bool) {
-        return (true, false)
-    }
     private var buttons: [DeckButton] { return navigator.visible }
     /// Último obsState del servidor; nil sin conexión o si el servidor no manda.
     private(set) var obsState: ObsState?
@@ -24,8 +20,11 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
     private(set) var micMuted: Bool?
     private var serverConnected = false
     private var observers: [NSObjectProtocol] = []
+    private var laidOutGridSize = CGSize.zero
 
     private let deviceButton = UIButton(type: .system)
+    /// Equipo y estado de la conexión, juntos en una píldora.
+    private let statusPill = UIView()
     private let statusDot = UIView()
     let statusLabel = UILabel()
     let retryButton = UIButton(type: .system)
@@ -103,37 +102,43 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
     // MARK: - Layout
 
     private func buildLayout() {
-        deviceButton.setTitleColor(Theme.accent, for: .normal)
-        deviceButton.titleLabel?.font = UIFont.systemFont(ofSize: 20, weight: .semibold)
+        deviceButton.setTitleColor(Theme.text, for: .normal)
+        deviceButton.titleLabel?.font = Theme.font(Theme.FontSize.body, weight: .semibold)
         deviceButton.addTarget(self, action: #selector(showDevices), for: .touchUpInside)
         deviceButton.setContentHuggingPriority(.required, for: .horizontal)
 
-        statusDot.layer.cornerRadius = 6
-        statusDot.widthAnchor.constraint(equalToConstant: 12).isActive = true
-        statusDot.heightAnchor.constraint(equalToConstant: 12).isActive = true
+        statusDot.layer.cornerRadius = 5
+        statusDot.widthAnchor.constraint(equalToConstant: 10).isActive = true
+        statusDot.heightAnchor.constraint(equalToConstant: 10).isActive = true
 
-        statusLabel.textColor = Theme.text
-        statusLabel.font = UIFont.systemFont(ofSize: 16, weight: .regular)
+        statusLabel.textColor = Theme.secondaryText
+        statusLabel.font = Theme.font(Theme.FontSize.callout)
         statusLabel.numberOfLines = 2
-        statusLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        statusLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         retryButton.setTitle("Reintentar", for: .normal)
         retryButton.setTitleColor(Theme.accent, for: .normal)
-        retryButton.titleLabel?.font = UIFont.systemFont(ofSize: 18, weight: .semibold)
+        retryButton.titleLabel?.font = Theme.font(Theme.FontSize.body, weight: .semibold)
         retryButton.addTarget(self, action: #selector(retry), for: .touchUpInside)
         retryButton.isHidden = true
         retryButton.setContentHuggingPriority(.required, for: .horizontal)
 
         pairButton.setTitle("Emparejar", for: .normal)
         pairButton.setTitleColor(Theme.accent, for: .normal)
-        pairButton.titleLabel?.font = UIFont.systemFont(ofSize: 18, weight: .semibold)
+        pairButton.titleLabel?.font = Theme.font(Theme.FontSize.body, weight: .semibold)
         pairButton.addTarget(self, action: #selector(pairAgain), for: .touchUpInside)
         pairButton.isHidden = true
         pairButton.setContentHuggingPriority(.required, for: .horizontal)
 
-        dimButton.setTitleColor(Theme.accent, for: .normal)
-        dimButton.titleLabel?.font = UIFont.systemFont(ofSize: 18, weight: .medium)
+        dimButton.setTitleColor(Theme.text, for: .normal)
+        dimButton.titleLabel?.font = Theme.font(Theme.FontSize.callout, weight: .semibold)
+        dimButton.backgroundColor = Theme.surface
+        dimButton.layer.cornerRadius = Theme.minTouch / 2
+        dimButton.layer.borderWidth = 1
+        dimButton.layer.borderColor = Theme.border.cgColor
+        dimButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
+        dimButton.heightAnchor.constraint(equalToConstant: Theme.minTouch).isActive = true
         dimButton.addTarget(self, action: #selector(cycleBrightness), for: .touchUpInside)
         dimButton.setContentHuggingPriority(.required, for: .horizontal)
         updateDimButton()
@@ -141,7 +146,30 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         settingsButton.accessibilityLabel = "Ajustes"
         settingsButton.addTarget(self, action: #selector(openSettings), for: .touchUpInside)
 
-        let topBar = UIStackView(arrangedSubviews: [deviceButton, statusDot, statusLabel, retryButton, pairButton,
+        // Píldora: equipo · punto · estado.
+        let pillStack = UIStackView(arrangedSubviews: [deviceButton, statusDot, statusLabel])
+        pillStack.translatesAutoresizingMaskIntoConstraints = false
+        pillStack.axis = .horizontal
+        pillStack.alignment = .center
+        pillStack.spacing = 10
+        statusPill.backgroundColor = Theme.surface
+        statusPill.layer.cornerRadius = Theme.minTouch / 2
+        statusPill.layer.borderWidth = 1
+        statusPill.layer.borderColor = Theme.border.cgColor
+        statusPill.addSubview(pillStack)
+        NSLayoutConstraint.activate([
+            statusPill.heightAnchor.constraint(equalToConstant: Theme.minTouch),
+            pillStack.leadingAnchor.constraint(equalTo: statusPill.leadingAnchor, constant: 16),
+            pillStack.trailingAnchor.constraint(equalTo: statusPill.trailingAnchor, constant: -18),
+            pillStack.topAnchor.constraint(equalTo: statusPill.topAnchor),
+            pillStack.bottomAnchor.constraint(equalTo: statusPill.bottomAnchor)
+        ])
+        statusPill.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        let spacer = UIView()
+        spacer.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
+        spacer.setContentCompressionResistancePriority(UILayoutPriority(1), for: .horizontal)
+
+        let topBar = UIStackView(arrangedSubviews: [statusPill, retryButton, pairButton, spacer,
                                                     dimButton, settingsButton])
         topBar.translatesAutoresizingMaskIntoConstraints = false
         topBar.axis = .horizontal
@@ -149,13 +177,19 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         topBar.spacing = 14
         view.addSubview(topBar)
 
-        messageLabel.textColor = Theme.secondaryText
-        messageLabel.font = UIFont.systemFont(ofSize: 14)
+        messageLabel.textColor = Theme.auxText
+        messageLabel.font = Theme.font(Theme.FontSize.caption)
 
         profileControl.translatesAutoresizingMaskIntoConstraints = false
+        // Perfiles como píldoras: el control entero redondeado, el elegido relleno.
         profileControl.tintColor = Theme.accent
+        profileControl.backgroundColor = Theme.surface
+        profileControl.layer.cornerRadius = 20
+        profileControl.layer.borderWidth = 1
+        profileControl.layer.borderColor = Theme.accent.cgColor
+        profileControl.layer.masksToBounds = true
         profileControl.apportionsSegmentWidthsByContent = true
-        profileControl.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 17, weight: .medium)], for: .normal)
+        profileControl.setTitleTextAttributes([.font: Theme.font(Theme.FontSize.callout, weight: .semibold)], for: .normal)
         profileControl.addTarget(self, action: #selector(profileChanged), for: .valueChanged)
         profileScroll.showsHorizontalScrollIndicator = false
         profileScroll.addSubview(profileControl)
@@ -163,11 +197,11 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
 
         backButton.setTitle("‹ Volver", for: .normal)
         backButton.setTitleColor(Theme.accent, for: .normal)
-        backButton.titleLabel?.font = UIFont.systemFont(ofSize: 20, weight: .semibold)
+        backButton.titleLabel?.font = Theme.font(Theme.FontSize.body, weight: .semibold)
         backButton.addTarget(self, action: #selector(goBack), for: .touchUpInside)
         backButton.setContentHuggingPriority(.required, for: .horizontal)
         folderLabel.textColor = Theme.text
-        folderLabel.font = UIFont.systemFont(ofSize: 20, weight: .semibold)
+        folderLabel.font = Theme.font(Theme.FontSize.title, weight: .semibold)
         folderBar.addArrangedSubview(backButton)
         folderBar.addArrangedSubview(folderLabel)
         folderBar.axis = .horizontal
@@ -176,7 +210,7 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
 
         obsLabel.text = "● OBS desconectado"
         obsLabel.textColor = Theme.warning
-        obsLabel.font = UIFont.systemFont(ofSize: 14, weight: .medium)
+        obsLabel.font = Theme.font(Theme.FontSize.caption, weight: .medium)
         obsLabel.isHidden = true
 
         // En un stack: lo que está oculto no deja hueco.
@@ -199,7 +233,7 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
 
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
         emptyLabel.textColor = Theme.secondaryText
-        emptyLabel.font = UIFont.systemFont(ofSize: 20)
+        emptyLabel.font = Theme.font(Theme.FontSize.body)
         emptyLabel.textAlignment = .center
         emptyLabel.numberOfLines = 0
         view.addSubview(emptyLabel)
@@ -213,7 +247,7 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
             topBar.topAnchor.constraint(equalTo: guide.topAnchor, constant: 12),
             topBar.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 20),
             topBar.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -20),
-            topBar.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            topBar.heightAnchor.constraint(greaterThanOrEqualToConstant: Theme.minTouch),
 
             header.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 8),
             header.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 20),
@@ -249,6 +283,7 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         if force || target == nil {
             navigator.reset()
             runningMultis = [:]
+            runningFractions = [:]
         }
         refreshDeck()
         connection.setTarget(target, forceRestart: force)
@@ -343,6 +378,12 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         return obs
     }
 
+    /// Si el botón se puede usar ahora: el servidor conectado y, si depende de
+    /// OBS, OBS conectado del otro lado.
+    func availability(of button: DeckButton) -> (online: Bool, obsDown: Bool) {
+        return (serverConnected, serverConnected && liveObs == nil && button.usesObs)
+    }
+
     private func updateObsLabel() {
         obsLabel.isHidden = !(serverConnected && navigator.profileUsesObs && liveObs == nil)
     }
@@ -350,7 +391,10 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
     /// Repinta los botones sin recargar la grilla (no corta destellos ni avances).
     private func applyObs() {
         updateObsLabel()
-        for case let cell as ButtonCell in collectionView.visibleCells {
+        for path in collectionView.indexPathsForVisibleItems where path.item < buttons.count {
+            guard let cell = collectionView.cellForItem(at: path) as? ButtonCell else { continue }
+            let state = availability(of: buttons[path.item])
+            cell.updateAvailability(online: state.online, obsDown: state.obsDown)
             cell.updateObs(liveObs)
             cell.updateMic(muted: micMuted)
         }
@@ -460,14 +504,18 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
 
     func connection(_ connection: DeckConnection, press id: String, step: Int, of total: Int) {
         guard runningMultis[id] != nil else { return }
-        let text = "paso \(step)/\(total)"
+        let text = "Paso \(step) de \(total)"
         runningMultis[id] = text
-        visibleCell(for: id)?.showProgress(text)
+        runningFractions[id] = total > 0 ? CGFloat(step) / CGFloat(total) : nil
+        visibleCell(for: id)?.showProgress(text, fraction: runningFractions[id])
     }
 
     func connection(_ connection: DeckConnection, press id: String, finished outcome: PressOutcome) {
         runningMultis[id] = nil
-        visibleCell(for: id)?.flash(ok: outcome == .ok)
+        runningFractions[id] = nil
+        var shortReason: String?
+        if case .failed(let reason) = outcome { shortReason = reason }
+        visibleCell(for: id)?.flash(ok: outcome == .ok, reason: shortReason)
         if case .failed(let reason) = outcome {
             // Puede haber cambiado de perfil o de carpeta mientras corría.
             let label = navigator.button(id: id)?.label ?? id
@@ -492,7 +540,9 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: ButtonCell.reuseID, for: indexPath)
         if let buttonCell = cell as? ButtonCell {
             let button = buttons[indexPath.item]
-            buttonCell.configure(with: button, progress: runningMultis[button.id], obs: liveObs, micMuted: micMuted)
+            let state = availability(of: button)
+            buttonCell.configure(with: button, progress: runningMultis[button.id], obs: liveObs, micMuted: micMuted,
+                                 online: state.online, obsDown: state.obsDown, fraction: runningFractions[button.id])
         }
         return cell
     }
@@ -512,7 +562,8 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
             // Un segundo toque mientras corre no manda nada.
             guard runningMultis[button.id] == nil else { return }
             runningMultis[button.id] = "iniciando…"
-            cell?.showProgress("iniciando…")
+            runningFractions[button.id] = 0
+            cell?.showProgress("iniciando…", fraction: 0)
         } else {
             cell?.showPending()
         }
@@ -540,12 +591,18 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
     }
 
     private let spacing: CGFloat = 14
+    /// Grilla de 5 × 3 (plan, sección 1); con más botones, se desplaza en vertical.
+    static let columns = 5
+    static let rows = 3
 
     func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
-        let available = collectionView.bounds.width - spacing * 2
-        let columns = max(2, Int(available / 180))
-        let width = floor((available - spacing * CGFloat(columns - 1)) / CGFloat(columns))
-        return CGSize(width: max(width, 60), height: max(width * 0.7, 60))
+        let columns = CGFloat(DeckViewController.columns)
+        let rows = CGFloat(DeckViewController.rows)
+        let width = floor((collectionView.bounds.width - spacing * 2 - spacing * (columns - 1)) / columns)
+        let fit = floor((collectionView.bounds.height - spacing * 2 - spacing * (rows - 1)) / rows)
+        // Sin alto todavía (antes del primer layout) se usa el ancho.
+        let height = fit > 0 ? min(fit, width) : width
+        return CGSize(width: max(width, Theme.minTouch), height: max(height, Theme.minTouch))
     }
 
     func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, insetForSectionAt section: Int) -> UIEdgeInsets {
@@ -563,5 +620,14 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
         collectionView.collectionViewLayout.invalidateLayout()
+    }
+
+    /// El alto de la grilla cambia con la cabecera (perfiles, carpeta, avisos).
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        if collectionView.bounds.size != laidOutGridSize {
+            laidOutGridSize = collectionView.bounds.size
+            collectionView.collectionViewLayout.invalidateLayout()
+        }
     }
 }

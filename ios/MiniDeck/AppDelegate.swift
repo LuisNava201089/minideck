@@ -14,6 +14,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     private var connection: DeckConnection?
     /// Dueño del espejo de pantalla: no depende de ninguna vista.
     private var screenSession: ScreenSession?
+    /// Contadores del Diagnóstico (cola, desbordes, reanudación).
+    private let videoCounters = VideoCounters()
 
     func application(
         _ application: UIApplication,
@@ -25,7 +27,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         KeychainLaunchCleanup.run(defaults: .standard, store: store, tokens: tokens)
 
         let connection = DeckConnection.forApp(tokens: tokens)
-        let session = ScreenSession(connection: connection)
+        // Los mismos decodificadores que crearía la sesión, con los contadores enganchados.
+        let session = ScreenSession(connection: connection,
+                                    decoder: ScreenDecoder(counters: videoCounters),
+                                    pipeline: ScreenVideoPipeline(counters: videoCounters))
         self.connection = connection
         self.screenSession = session
 
@@ -33,7 +38,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         window.backgroundColor = Theme.background
         window.rootViewController = RootContainerViewController(store: store, tokens: tokens,
                                                                 idleTimer: idleTimer, launchedAt: launchedAt,
-                                                                connection: connection, screenSession: session)
+                                                                connection: connection, screenSession: session,
+                                                                counters: videoCounters)
         window.makeKeyAndVisible()
         self.window = window
         idleTimer.activate()
@@ -56,6 +62,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     // Primero la sesión (arma el plazo de reanudación), después la conexión
     // (reconecta). La sesión solo actúa cuando llega el `.connected`.
     func applicationWillEnterForeground(_ application: UIApplication) {
+        videoCounters.noteForeground()
         screenSession?.enterForeground()
         connection?.enterForeground()
     }

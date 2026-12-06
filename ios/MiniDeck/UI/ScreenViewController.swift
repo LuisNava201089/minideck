@@ -6,21 +6,20 @@ import UIKit
 /// que vive en AppDelegate. Al aparecer se engancha y recibe el último cuadro;
 /// al desaparecer (o si se destruye) se desengancha sin detener nada.
 ///
-/// Vista normal: la imagen ocupa todo el espacio con su aspecto correcto y
-/// abajo hay una barra con el selector de monitor, los botones y una línea
-/// chica de diagnóstico.
+/// Vista normal: la imagen ocupa toda la página con su aspecto correcto; los
+/// controles (selector de monitor, botones y una línea chica de diagnóstico)
+/// flotan en una cápsula abajo, encima de la imagen. Los datos técnicos van en
+/// una píldora arriba a la derecha.
 ///
-/// Pantalla completa (entra sola al Iniciar): se ocultan la barra inferior,
-/// la de estado y los controles; la imagen llega a los cuatro bordes. Un toque
-/// con tres dedos muestra u oculta los controles, que se esconden solos a los
-/// pocos segundos. Los toques de uno y dos dedos no se usan: quedan para el
-/// control de mouse.
+/// Pantalla completa (entra sola al Iniciar): se ocultan la barra inferior y la
+/// de estado; la imagen llega a los cuatro bordes. Un toque (un dedo) o un toque
+/// con tres dedos muestra u oculta la cápsula, que se esconde sola a los 3 s.
 final class ScreenViewController: UIViewController, ScreenSessionObserver, UIGestureRecognizerDelegate {
 
     static let idleText = ScreenSession.idleText
     static let fpsInterval: TimeInterval = 0.5
     /// Cuánto quedan a la vista los controles en pantalla completa.
-    static let controlsTimeout: TimeInterval = 4
+    static let controlsTimeout: TimeInterval = 3
 
     let session: ScreenSession
     private let diagnostics: () -> String
@@ -39,7 +38,8 @@ final class ScreenViewController: UIViewController, ScreenSessionObserver, UIGes
 
     let imageView = UIImageView()
     let videoView = ScreenVideoView()
-    let fpsLabel = UILabel()
+    /// Píldora técnica: formato, tamaño, fps y retraso.
+    let fpsLabel: UILabel = PillLabel()
     let noticeLabel = UILabel()
     let messageLabel = UILabel()
     let controlsView = UIView()
@@ -51,24 +51,8 @@ final class ScreenViewController: UIViewController, ScreenSessionObserver, UIGes
     let stopButton = UIButton(type: .system)
     let diagnosticsLabel = UILabel()
     private(set) var threeFingerTap: UITapGestureRecognizer?
-    // ESQUELETO (sesión 4)
+    /// Un dedo, un toque: muestra u oculta la cápsula en pantalla completa.
     private(set) var singleTap: UITapGestureRecognizer?
-
-    @objc func singleTapped() {}
-
-    func shouldHandleSingleTap(touchIn view: UIView) -> Bool {
-        return false
-    }
-
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                           shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        return false
-    }
-
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        return false
-    }
     /// Enganchada a la sesión: su página está (al menos en parte) a la vista.
     private(set) var isAttached = false
 
@@ -166,15 +150,15 @@ final class ScreenViewController: UIViewController, ScreenSessionObserver, UIGes
 
         messageLabel.translatesAutoresizingMaskIntoConstraints = false
         messageLabel.textColor = Theme.secondaryText
-        messageLabel.font = UIFont.systemFont(ofSize: 20)
+        messageLabel.font = Theme.font(Theme.FontSize.body)
         messageLabel.textAlignment = .center
         messageLabel.numberOfLines = 0
         view.addSubview(messageLabel)
 
         fpsLabel.translatesAutoresizingMaskIntoConstraints = false
         fpsLabel.textColor = Theme.text
-        fpsLabel.backgroundColor = UIColor(white: 0, alpha: 0.55)
-        fpsLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+        fpsLabel.backgroundColor = Theme.surface.withAlphaComponent(0.85)
+        fpsLabel.font = UIFont.monospacedDigitSystemFont(ofSize: Theme.FontSize.caption, weight: .medium)
         fpsLabel.textAlignment = .center
         fpsLabel.isHidden = true
         view.addSubview(fpsLabel)
@@ -182,7 +166,9 @@ final class ScreenViewController: UIViewController, ScreenSessionObserver, UIGes
         noticeLabel.translatesAutoresizingMaskIntoConstraints = false
         noticeLabel.textColor = Theme.warning
         noticeLabel.backgroundColor = UIColor(white: 0, alpha: 0.7)
-        noticeLabel.font = UIFont.systemFont(ofSize: 14, weight: .medium)
+        noticeLabel.font = Theme.font(Theme.FontSize.caption, weight: .medium)
+        noticeLabel.layer.cornerRadius = 8
+        noticeLabel.clipsToBounds = true
         noticeLabel.textAlignment = .center
         noticeLabel.numberOfLines = 2
         noticeLabel.isHidden = true
@@ -190,7 +176,7 @@ final class ScreenViewController: UIViewController, ScreenSessionObserver, UIGes
 
         monitorControl.tintColor = Theme.accent
         monitorControl.apportionsSegmentWidthsByContent = true
-        monitorControl.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 15, weight: .medium)], for: .normal)
+        monitorControl.setTitleTextAttributes([.font: Theme.font(Theme.FontSize.callout, weight: .medium)], for: .normal)
         monitorControl.addTarget(self, action: #selector(monitorChanged), for: .valueChanged)
         monitorControl.isHidden = true
 
@@ -200,14 +186,16 @@ final class ScreenViewController: UIViewController, ScreenSessionObserver, UIGes
         style(pauseButton, title: "Pausar", action: #selector(pauseTapped))
         style(stopButton, title: "Detener", action: #selector(stopTapped))
 
-        // Barra y diagnóstico van juntos: en pantalla completa se muestran y ocultan a la vez.
+        // La cápsula flota sobre la imagen; botones y diagnóstico se muestran y
+        // ocultan juntos.
         controlsView.translatesAutoresizingMaskIntoConstraints = false
-        controlsView.backgroundColor = Theme.background
+        controlsView.backgroundColor = Theme.surface.withAlphaComponent(0.92)
+        controlsView.layer.borderWidth = 1
+        controlsView.layer.borderColor = Theme.border.cgColor
+        controlsView.clipsToBounds = true
         view.addSubview(controlsView)
 
-        let spacer = UIView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let bar = UIStackView(arrangedSubviews: [monitorControl, refreshButton, spacer,
+        let bar = UIStackView(arrangedSubviews: [monitorControl, refreshButton,
                                                  fullScreenButton, startButton, pauseButton, stopButton])
         bar.translatesAutoresizingMaskIntoConstraints = false
         bar.axis = .horizontal
@@ -216,17 +204,32 @@ final class ScreenViewController: UIViewController, ScreenSessionObserver, UIGes
         controlsView.addSubview(bar)
 
         diagnosticsLabel.translatesAutoresizingMaskIntoConstraints = false
-        diagnosticsLabel.textColor = Theme.secondaryText
+        diagnosticsLabel.textColor = Theme.auxText
         diagnosticsLabel.font = UIFont.systemFont(ofSize: 11, weight: .regular)
         diagnosticsLabel.textAlignment = .center
+        // El ancho de la cápsula lo dan los botones; la línea se acorta si no cabe.
+        diagnosticsLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        diagnosticsLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         controlsView.addSubview(diagnosticsLabel)
 
-        // Tres dedos: uno y dos quedan libres para el control de mouse.
+        // Tres dedos: muestra u oculta la cápsula (se conserva tal cual).
         let tap = UITapGestureRecognizer(target: self, action: #selector(threeFingerTapped))
         tap.numberOfTouchesRequired = 3
         tap.numberOfTapsRequired = 1
         view.addGestureRecognizer(tap)
         threeFingerTap = tap
+
+        // Un dedo: lo mismo. Espera a que falle el de tres dedos, nunca frena al
+        // paginado del contenedor y no recibe los toques de la cápsula.
+        let single = UITapGestureRecognizer(target: self, action: #selector(singleTapped))
+        single.numberOfTouchesRequired = 1
+        single.numberOfTapsRequired = 1
+        single.cancelsTouchesInView = false
+        single.delaysTouchesBegan = false
+        single.delegate = self
+        single.require(toFail: tap)
+        view.addGestureRecognizer(single)
+        singleTap = single
 
         let guide = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
@@ -242,43 +245,43 @@ final class ScreenViewController: UIViewController, ScreenSessionObserver, UIGes
             messageLabel.centerYAnchor.constraint(equalTo: imageView.centerYAnchor),
             messageLabel.widthAnchor.constraint(lessThanOrEqualTo: imageView.widthAnchor, constant: -80),
 
-            fpsLabel.topAnchor.constraint(equalTo: imageView.topAnchor, constant: 8),
-            fpsLabel.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -8),
-            fpsLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 64),
-            fpsLabel.heightAnchor.constraint(equalToConstant: 22),
+            fpsLabel.topAnchor.constraint(equalTo: imageView.topAnchor, constant: 12),
+            fpsLabel.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -12),
+            fpsLabel.heightAnchor.constraint(equalToConstant: 26),
 
-            noticeLabel.topAnchor.constraint(equalTo: imageView.topAnchor, constant: 8),
+            noticeLabel.topAnchor.constraint(equalTo: imageView.topAnchor, constant: 12),
             noticeLabel.centerXAnchor.constraint(equalTo: imageView.centerXAnchor),
             noticeLabel.widthAnchor.constraint(lessThanOrEqualTo: imageView.widthAnchor, constant: -360),
 
-            controlsView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            controlsView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            // La cápsula: centrada, tan ancha como sus botones, nunca más que la vista.
+            controlsView.centerXAnchor.constraint(equalTo: guide.centerXAnchor),
+            controlsView.widthAnchor.constraint(lessThanOrEqualTo: guide.widthAnchor, constant: -32),
 
-            bar.topAnchor.constraint(equalTo: controlsView.topAnchor, constant: 4),
-            bar.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
-            bar.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
-            bar.heightAnchor.constraint(equalToConstant: 40),
+            bar.topAnchor.constraint(equalTo: controlsView.topAnchor, constant: 8),
+            bar.leadingAnchor.constraint(equalTo: controlsView.leadingAnchor, constant: 28),
+            bar.trailingAnchor.constraint(equalTo: controlsView.trailingAnchor, constant: -28),
+            bar.heightAnchor.constraint(equalToConstant: Theme.minTouch),
             bar.bottomAnchor.constraint(equalTo: diagnosticsLabel.topAnchor, constant: -2),
 
-            diagnosticsLabel.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 16),
-            diagnosticsLabel.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
-            diagnosticsLabel.bottomAnchor.constraint(equalTo: controlsView.bottomAnchor, constant: -4),
+            diagnosticsLabel.leadingAnchor.constraint(equalTo: controlsView.leadingAnchor, constant: 28),
+            diagnosticsLabel.trailingAnchor.constraint(equalTo: controlsView.trailingAnchor, constant: -28),
+            diagnosticsLabel.bottomAnchor.constraint(equalTo: controlsView.bottomAnchor, constant: -10),
             diagnosticsLabel.heightAnchor.constraint(equalToConstant: 14)
         ])
 
-        // Vista normal: la imagen termina donde empiezan los controles, y estos
-        // quedan sobre la barra inferior.
+        // Vista normal: la imagen ocupa la página y la cápsula flota encima,
+        // sobre la barra inferior.
         windowedConstraints = [
             imageView.topAnchor.constraint(equalTo: guide.topAnchor),
-            imageView.bottomAnchor.constraint(equalTo: controlsView.topAnchor),
-            controlsView.bottomAnchor.constraint(equalTo: guide.bottomAnchor)
+            imageView.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
+            controlsView.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -16)
         ]
-        // Pantalla completa: la imagen llega a los cuatro bordes y los controles
-        // (cuando se muestran) van encima, abajo.
+        // Pantalla completa: la imagen llega a los cuatro bordes y la cápsula
+        // (cuando se muestra) va encima, abajo.
         fullScreenConstraints = [
             imageView.topAnchor.constraint(equalTo: view.topAnchor),
             imageView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            controlsView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+            controlsView.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -24)
         ]
         NSLayoutConstraint.activate(windowedConstraints)
     }
@@ -287,9 +290,15 @@ final class ScreenViewController: UIViewController, ScreenSessionObserver, UIGes
         button.setTitle(title, for: .normal)
         button.setTitleColor(Theme.accent, for: .normal)
         button.setTitleColor(Theme.secondaryText, for: .disabled)
-        button.titleLabel?.font = UIFont.systemFont(ofSize: 18, weight: .semibold)
+        button.titleLabel?.font = Theme.font(Theme.FontSize.body, weight: .semibold)
         button.addTarget(self, action: action, for: .touchUpInside)
         button.setContentHuggingPriority(.required, for: .horizontal)
+        button.heightAnchor.constraint(greaterThanOrEqualToConstant: Theme.minTouch).isActive = true
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        controlsView.layer.cornerRadius = controlsView.bounds.height / 2
     }
 
 
@@ -341,6 +350,15 @@ final class ScreenViewController: UIViewController, ScreenSessionObserver, UIGes
 
     /// Tres dedos: muestra u oculta los controles en pantalla completa.
     @objc func threeFingerTapped() {
+        toggleControls()
+    }
+
+    /// Un dedo: igual que tres dedos.
+    @objc func singleTapped() {
+        toggleControls()
+    }
+
+    private func toggleControls() {
         guard isFullScreen else { return }
         if controlsVisible {
             hideControls()
@@ -358,7 +376,6 @@ final class ScreenViewController: UIViewController, ScreenSessionObserver, UIGes
         // juntas se contradicen.
         NSLayoutConstraint.deactivate(on ? windowedConstraints : fullScreenConstraints)
         NSLayoutConstraint.activate(on ? fullScreenConstraints : windowedConstraints)
-        controlsView.backgroundColor = on ? UIColor(white: 0, alpha: 0.78) : Theme.background
         bottomBarHost?.setBottomBarHidden(on)
         setNeedsStatusBarAppearanceUpdate()
         if on {
@@ -477,17 +494,35 @@ final class ScreenViewController: UIViewController, ScreenSessionObserver, UIGes
     }
 
     private func refreshDiagnostics() {
-        diagnosticsLabel.text = "\(ScreenViewController.versionText()) · \(diagnostics())"
+        diagnosticsLabel.text = diagnostics()
         diagnosticsTimer?.cancel()
         diagnosticsTimer = clock.schedule(after: IdleDiagnostics.refreshInterval) { [weak self] in
             self?.refreshDiagnostics()
         }
     }
 
-    private static func versionText() -> String {
-        let info = Bundle.main.infoDictionary
-        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
-        let build = info?["CFBundleVersion"] as? String ?? "?"
-        return "MiniDeck v\(version) (\(build))"
+    // MARK: - Toque único (UIGestureRecognizerDelegate)
+
+    /// Un toque sobre la cápsula es de sus botones, no del gesto.
+    func shouldHandleSingleTap(touchIn touched: UIView) -> Bool {
+        if touched is UIControl { return false }
+        return !touched.isDescendant(of: controlsView)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard gestureRecognizer === singleTap, let touched = touch.view else { return true }
+        return shouldHandleSingleTap(touchIn: touched)
+    }
+
+    /// El toque simple espera a que falle el de tres dedos.
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        return gestureRecognizer === singleTap && otherGestureRecognizer === threeFingerTap
+    }
+
+    /// Nunca frena al paginado: si el dedo se mueve, el toque falla y el deslizar sigue.
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        return gestureRecognizer === singleTap && otherGestureRecognizer is UIPanGestureRecognizer
     }
 }

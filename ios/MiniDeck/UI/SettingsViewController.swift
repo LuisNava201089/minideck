@@ -1,7 +1,7 @@
 import UIKit
 
 /// Ajustes: hoja modal que se abre con el engranaje de la Botonera.
-/// Secciones: Deslizar, Información (versión) y Diagnóstico.
+/// Secciones: Deslizar, Información (versión y licencias) y Diagnóstico.
 final class SettingsViewController: UITableViewController {
 
     private let settings: AppSettings
@@ -21,7 +21,7 @@ final class SettingsViewController: UITableViewController {
         super.viewDidLoad()
         title = "Ajustes"
         tableView.backgroundColor = Theme.background
-        tableView.separatorColor = Theme.bar
+        tableView.separatorColor = Theme.border
         navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(close))
     }
 
@@ -43,7 +43,7 @@ final class SettingsViewController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        return section == 0 ? 2 : 1
+        return section == 2 ? 1 : 2
     }
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
@@ -69,10 +69,13 @@ final class SettingsViewController: UITableViewController {
             let mode: AppSettings.SwipeMode = indexPath.row == 0 ? .everywhere : .barOnly
             cell.textLabel?.text = mode == .everywhere ? "En toda la pantalla" : "Solo en la barra"
             cell.accessoryType = settings.swipeMode == mode ? .checkmark : .none
-        case 1:
+        case 1 where indexPath.row == 0:
             cell.textLabel?.text = "Versión"
             cell.detailTextLabel?.text = SettingsViewController.versionText()
             cell.selectionStyle = .none
+        case 1:
+            cell.textLabel?.text = "Licencias"
+            cell.accessoryType = .disclosureIndicator
         default:
             cell.textLabel?.text = "Diagnóstico"
             cell.accessoryType = .disclosureIndicator
@@ -86,6 +89,9 @@ final class SettingsViewController: UITableViewController {
         case 0:
             settings.swipeMode = indexPath.row == 0 ? .everywhere : .barOnly
             tableView.reloadData()
+        case 1 where indexPath.row == 1:
+            let licenses = LicensesViewController(text: Licenses.lucide() ?? "No se encontró el texto de la licencia.")
+            navigationController?.pushViewController(licenses, animated: true)
         case 2:
             navigationController?.pushViewController(makeDiagnostics(), animated: true)
         default:

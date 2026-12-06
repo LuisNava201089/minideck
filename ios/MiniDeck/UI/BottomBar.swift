@@ -33,11 +33,24 @@ final class BottomBar: UIView {
         buttons = titles.map { title in
             let button = UIButton(type: .system)
             button.setTitle(title, for: .normal)
-            button.titleLabel?.font = UIFont.systemFont(ofSize: 17, weight: .semibold)
+            button.titleLabel?.font = Theme.font(Theme.FontSize.callout, weight: .semibold)
             return button
         }
         super.init(frame: .zero)
-        backgroundColor = Theme.bar
+        backgroundColor = Theme.surface
+
+        // Línea fina arriba, en el color de borde.
+        let hairline = UIView()
+        hairline.translatesAutoresizingMaskIntoConstraints = false
+        hairline.backgroundColor = Theme.border
+        hairline.isUserInteractionEnabled = false
+        addSubview(hairline)
+        NSLayoutConstraint.activate([
+            hairline.topAnchor.constraint(equalTo: topAnchor),
+            hairline.leadingAnchor.constraint(equalTo: leadingAnchor),
+            hairline.trailingAnchor.constraint(equalTo: trailingAnchor),
+            hairline.heightAnchor.constraint(equalToConstant: 1)
+        ])
 
         let stack = UIStackView(arrangedSubviews: buttons)
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -96,7 +109,7 @@ final class BottomBar: UIView {
 
     private func updateSelection() {
         for (index, button) in buttons.enumerated() {
-            button.setTitleColor(index == selectedIndex ? Theme.accent : Theme.secondaryText, for: .normal)
+            button.setTitleColor(index == selectedIndex ? Theme.accent : Theme.auxText, for: .normal)
         }
     }
 }

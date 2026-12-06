@@ -44,6 +44,9 @@ final class RootContainerViewController: UIViewController, UIScrollViewDelegate,
     private let settings: AppSettings
     private let brightness: BrightnessController
     private let stats: AppStats
+    private let counters: VideoCounters
+    /// Último modo que avisó la sesión, para que los contadores vean de dónde viene.
+    private var lastMode: ScreenSession.Mode
 
     /// Está en pantalla (entre su viewWillAppear y su viewWillDisappear).
     private var isOnScreen = false
@@ -70,6 +73,8 @@ final class RootContainerViewController: UIViewController, UIScrollViewDelegate,
         self.settings = settings
         self.brightness = brightness
         self.stats = stats
+        self.counters = counters
+        lastMode = session.mode
         deck = DeckViewController(store: store, tokens: tokens, brightness: brightness,
                                   connection: connection, stats: stats)
         screen = ScreenViewController(session: session, diagnostics: {
@@ -297,6 +302,17 @@ final class RootContainerViewController: UIViewController, UIScrollViewDelegate,
     /// El punto verde de Pantalla sigue al vídeo aunque esté en otra vista.
     func screenSession(_ session: ScreenSession, didChangeMode mode: ScreenSession.Mode) {
         bottomBar.isLiveDotVisible = mode == .running
+        let previous = lastMode
+        lastMode = mode
+        counters.modeChanged(from: previous, to: mode)
+        if previous == .suspended && mode == .stopped {
+            // El aviso llega antes de que la sesión escriba su mensaje: se lee en
+            // la vuelta siguiente del hilo principal.
+            let counters = self.counters
+            DispatchQueue.main.async { [weak session] in
+                counters.noteCancelReason(session?.message)
+            }
+        }
     }
 
     // MARK: - Ajustes
@@ -320,6 +336,7 @@ final class RootContainerViewController: UIViewController, UIScrollViewDelegate,
     private func makeDiagnostics() -> UIViewController {
         let session = self.session
         let stats = self.stats
+        let counters = self.counters
         let store = self.store
         let tokens = self.tokens
         let idle = self.idleTimer
@@ -327,7 +344,7 @@ final class RootContainerViewController: UIViewController, UIScrollViewDelegate,
         return DiagnosticsViewController(report: {
             DiagnosticsReport.text(system: SystemSnapshot.current(launchedAt: launchedAt, stats: stats),
                                    session: session, stats: stats, store: store, tokens: tokens,
-                                   idle: idle, launchedAt: launchedAt)
+                                   idle: idle, launchedAt: launchedAt, counters: counters)
         }, copy: { text in
             UIPasteboard.general.string = text
         })

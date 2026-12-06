@@ -53,6 +53,8 @@ final class ScreenVideoPipeline {
     private let queue: DispatchQueue
     private let deliver: (@escaping () -> Void) -> Void
     private let lock = NSLock()
+    /// Solo para el Diagnóstico; seguros entre hilos por su cuenta.
+    private let counters: VideoCounters?
 
     // Con `lock` tomado:
     /// Frames de la generación vigente que esperan su turno.
@@ -73,6 +75,7 @@ final class ScreenVideoPipeline {
          deliver: ((@escaping () -> Void) -> Void)? = nil,
          counters: VideoCounters? = nil) {
         self.decoder = decoder
+        self.counters = counters
         self.queue = queue
         self.deliver = deliver ?? { DispatchQueue.main.async(execute: $0) }
     }
@@ -86,12 +89,15 @@ final class ScreenVideoPipeline {
             queued = 0
             let now = generation
             lock.unlock()
+            counters?.noteOverflow()
             queue.async { [weak self] in self?.overflowed(generation: now) }
             return
         }
         queued += 1
+        let depth = queued
         let submittedIn = generation
         lock.unlock()
+        counters?.noteQueued(depth)
         queue.async { [weak self] in self?.process(payload, generation: submittedIn) }
     }
 
@@ -195,6 +201,7 @@ final class ScreenVideoPipeline {
         deliveryScheduled = false
         lock.unlock()
         if let frame = frame {
+            counters?.noteFrameDelivered()
             onFrame?(frame)
         }
     }

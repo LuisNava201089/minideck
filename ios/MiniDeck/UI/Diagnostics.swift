@@ -55,11 +55,12 @@ enum DiagnosticsReport {
         lines.append("  escalón: \(stepText(session.ladder.current))")
         lines.append("  último aviso: \(session.notice ?? "—")")
         lines.append("  latencia: \(session.latencyMs.map { "~\(Int($0.rounded())) ms" } ?? "—")")
-        lines.append("  cola máxima y desbordes: — (pendiente)")
+        lines.append("  cola máxima: \(counters.maxQueued) · desbordes: \(counters.overflows)")
 
         lines.append("")
         lines.append("Segundo plano")
         lines.append("  ciclos: \(video.backgroundCycles) · reanudaciones: \(video.resumes) · canceladas: \(video.resumesCancelled)")
+        lines.append("  última reanudación: \(resumeText(counters.lastResume))")
 
         lines.append("")
         lines.append("Gesto")
@@ -81,6 +82,14 @@ enum DiagnosticsReport {
         lines.append("  " + IdleDiagnostics.text(isDisabled: idle.currentValue, launchedAt: launchedAt,
                                                  revertCount: idle.revertCount, lastRevert: idle.lastRevert))
         return lines.joined(separator: "\n")
+    }
+
+    private static func resumeText(_ result: VideoCounters.ResumeResult?) -> String {
+        switch result {
+        case .none: return "—"
+        case .some(.firstFrame(let ms)): return "\(ms) ms hasta el primer cuadro"
+        case .some(.cancelled(let reason)): return "cancelada" + (reason.map { " (\($0))" } ?? "")
+        }
     }
 
     private static func duration(_ seconds: TimeInterval) -> String {
