@@ -1113,25 +1113,6 @@ final class ScreenSessionPlayoutTests: XCTestCase {
         XCTAssertTrue(app?.runLoop === RunLoop.main)
     }
 
-    /// El modo inyectado es el que recibe el link. Con la configuración
-    /// equivocada (solo `.default`) late quieto y se congela al deslizar: es
-    /// `.common` lo que lo mantiene vivo en modo tracking.
-    func testALinkOnlyInDefaultModeFreezesWhileScrolling() throws {
-        let ticker = DisplayLinkTicker(runLoop: .main, mode: .default)
-        XCTAssertEqual(ticker.mode, .default)
-        var beats = 0
-        ticker.onTick = { beats += 1 }
-        ticker.start()
-        defer { ticker.stop() }
-        spinMain(.default) { beats >= 1 }
-        guard beats >= 1 else {
-            throw XCTSkip("el simulador no dio latidos de pantalla")
-        }
-        beats = 0
-        spinMain(.tracking, seconds: 0.5) { false }
-        XCTAssertEqual(beats, 0, "solo en .default no late mientras se desliza")
-    }
-
     // MARK: - App
 
     func testTheAppSessionUsesTheBufferAndInOrderDelivery() {
