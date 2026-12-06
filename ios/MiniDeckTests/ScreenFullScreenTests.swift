@@ -233,11 +233,13 @@ final class ScreenFullScreenTests: XCTestCase {
 
     func testRevealingAgainRestartsTheCountdown() {
         startRunning()
-        advance(3)
-        vc.refreshTapped()                       // vuelve a mostrar y reinicia los 3 s
-        advance(2)                                // t = 5: el temporizador viejo ya habría vencido
+        XCTAssertEqual(ScreenViewController.controlsTimeout, 3)
+        advance(2)                                // t = 2: siguen a la vista
         XCTAssertTrue(controlsAreShown())
-        advance(2.1)                              // t = 7.1
+        vc.refreshTapped()                       // muestra de nuevo y reinicia los 3 s
+        advance(2)                                // t = 4: el temporizador viejo (vence a los 3 s) ya habría ocultado
+        XCTAssertTrue(controlsAreShown(), "el temporizador viejo debe cancelarse")
+        advance(1.1)                              // t = 5.1: vence el nuevo (2 + 3)
         XCTAssertFalse(controlsAreShown())
     }
 
