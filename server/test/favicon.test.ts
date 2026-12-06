@@ -206,8 +206,8 @@ describe("favicon: redirecciones, tamaño y plazo", () => {
     expect(tooMany.requests.map((r) => r.url)).not.toContain("http://ejemplo.com/4");
   });
 
-  it("respuesta de 10 MB sin Content-Length: se corta en 256 KB, se destruye y da too_large", async () => {
-    expect(FAVICON_MAX_BYTES).toBe(256 * 1024);
+  it("respuesta de 10 MB sin Content-Length: se corta en 1 MB, se destruye y da too_large", async () => {
+    expect(FAVICON_MAX_BYTES).toBe(1024 * 1024);
     let sent = 0;
     const tenMegas = async function* () {
       for (let i = 0; i < 160; i++) {
@@ -431,7 +431,7 @@ describe("favicon: si los dos candidatos fallan, se busca el <link> de la págin
     }
   });
 
-  it("página de 10 MB: se corta en 256 KB, se destruye y no se pide nada más", async () => {
+  it("página de 10 MB: se corta en 1 MB, se destruye y no se pide nada más", async () => {
     let sent = 0;
     const tenMegas = async function* () {
       yield html('<link rel="stylesheet" href="/s.css">');
@@ -542,11 +542,11 @@ describe("favicon: credenciales, cookies y topes exactos", () => {
     }
   });
 
-  it("Content-Length 262144 se acepta; 262145 se rechaza antes de leer el cuerpo", async () => {
+  it("Content-Length 1048576 se acepta; 1048577 se rechaza antes de leer el cuerpo", async () => {
     const exact = Buffer.concat([PNG, Buffer.alloc(FAVICON_MAX_BYTES - PNG.length)]);
-    expect(exact.length).toBe(262144);
+    expect(exact.length).toBe(1048576);
     const ok = fakeNet(
-      { "http://ejemplo.com/apple-touch-icon.png": { status: 200, headers: { "content-length": "262144" }, body: exact } },
+      { "http://ejemplo.com/apple-touch-icon.png": { status: 200, headers: { "content-length": "1048576" }, body: exact } },
       DNS,
     );
     expect((await fetchFavicon("http://ejemplo.com/", { transport: ok.transport, resolve: ok.resolve })).equals(exact)).toBe(true);
@@ -557,7 +557,7 @@ describe("favicon: credenciales, cookies y topes exactos", () => {
       yield exact;
     };
     const big = fakeNet(
-      { "http://ejemplo.com/apple-touch-icon.png": { status: 200, headers: { "content-length": "262145" }, body } },
+      { "http://ejemplo.com/apple-touch-icon.png": { status: 200, headers: { "content-length": "1048577" }, body } },
       DNS,
     );
     expect(await codeOf(fetchFavicon("http://ejemplo.com/", { transport: big.transport, resolve: big.resolve }))).toBe("too_large");
@@ -565,7 +565,7 @@ describe("favicon: credenciales, cookies y topes exactos", () => {
     expect(big.destroyed).toContain("http://ejemplo.com/apple-touch-icon.png");
   });
 
-  it("cuerpo de 256 KB exactos pasa; 256 KB + 1 corta y destruye el socket", async () => {
+  it("cuerpo de 1 MB exacto pasa; 1 MB + 1 corta y destruye el socket", async () => {
     const exact = Buffer.concat([PNG, Buffer.alloc(FAVICON_MAX_BYTES - PNG.length)]);
     const okNet = fakeNet(
       {
@@ -600,5 +600,42 @@ describe("favicon: credenciales, cookies y topes exactos", () => {
     expect(await codeOf(fetchFavicon("http://ejemplo.com/", { transport: overNet.transport, resolve: overNet.resolve }))).toBe("too_large");
     expect(overNet.destroyed).toContain("http://ejemplo.com/apple-touch-icon.png");
     expect(pulledAfter).toBe(false);
+  });
+});
+
+describe("descarga previa a la conversión: hasta 1 MB", () => {
+  const MB = 1024 * 1024;
+  const bigIcon = (bytes: number): Buffer => Buffer.concat([PNG, Buffer.alloc(bytes - PNG.length, 1)]);
+  const fetchWith = (routes: Record<string, Route>) => {
+    const net = fakeNet(routes, DNS);
+    return fetchFavicon("http://ejemplo.com/", { transport: net.transport, resolve: net.resolve });
+  };
+
+  it("el tope de descarga es 1 MB", () => {
+    expect(FAVICON_MAX_BYTES).toBe(MB);
+  });
+
+  it("un ícono de 300 KB se baja entero (después se convierte)", async () => {
+    const icon = bigIcon(300 * 1024);
+    const got = await fetchWith({ "http://ejemplo.com/apple-touch-icon.png": { status: 200, body: icon } });
+    expect(got.equals(icon)).toBe(true);
+  });
+
+  it("una página de 900 KB con su <link> sirve para encontrar el ícono", async () => {
+    const page = Buffer.concat([html('<link rel="icon" href="/i.png">'), Buffer.alloc(900 * 1024, 0x20)]);
+    const icon = bigIcon(300 * 1024);
+    const got = await fetchWith({
+      "http://ejemplo.com/": { status: 200, body: page },
+      "http://ejemplo.com/i.png": { status: 200, body: icon },
+    });
+    expect(got.equals(icon)).toBe(true);
+  });
+
+  it("una imagen de 2 MB se rechaza con too_large (por Content-Length o por cuerpo)", async () => {
+    const two = bigIcon(2 * MB);
+    const byBody = fetchWith({ "http://ejemplo.com/apple-touch-icon.png": { status: 200, body: two } });
+    expect(await codeOf(byBody)).toBe("too_large");
+    const byLength = fetchWith({ "http://ejemplo.com/apple-touch-icon.png": { status: 200, headers: { "content-length": String(2 * MB) }, body: two } });
+    expect(await codeOf(byLength)).toBe("too_large");
   });
 });

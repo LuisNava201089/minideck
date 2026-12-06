@@ -318,3 +318,44 @@ describe("obtener ícono de un acceso .url", () => {
     expect(await codeOf(sources.obtain({ source: "app", target: "C:\\no\\existe.url" }))).toBe("unsupported");
   });
 });
+
+describe("imágenes grandes: se convierten a 128×128, no se rechazan", () => {
+  const bigIco = Buffer.concat([ICO_BYTES, Buffer.alloc(400 * 1024, 3)]);
+  const png300k = makePng({ width: 200, height: 200, noise: 300 * 1024 });
+  const cases: [string, Buffer, "ico" | "other"][] = [
+    ["PNG de 512×512", makePng({ width: 512, height: 512 }), "other"],
+    ["PNG de 300 KB", png300k, "other"],
+    ["ICO multi-tamaño de 400 KB", bigIco, "ico"],
+    ["JPEG de 400 KB", Buffer.concat([JPEG_BYTES, Buffer.alloc(400 * 1024)]), "other"],
+  ];
+
+  it("subida: entran y salen como el PNG de 128×128", async () => {
+    for (const [name, data, kind] of cases) {
+      const { sources, calls } = setup();
+      expect(await sources.obtain({ source: "upload", data }), name).toBe(sha(PNG128));
+      expect(calls.at(-1)?.args[1], name).toBe(kind);
+    }
+  });
+
+  it("favicon: lo mismo con lo que baja el descargador", async () => {
+    for (const [name, data, kind] of cases) {
+      const { sources, calls } = setup({ fetchFavicon: async () => data });
+      expect(await sources.obtain({ source: "web", url: "https://ejemplo.com/" }), name).toBe(sha(PNG128));
+      expect(calls.at(-1)?.args[1], name).toBe(kind);
+    }
+  });
+
+  it("subida de 2 MB: rechazada, sin herramientas", async () => {
+    const { sources, calls } = setup();
+    expect(await codeOf(sources.obtain({ source: "upload", data: Buffer.concat([JPEG_BYTES, Buffer.alloc(2 * 1024 * 1024)]) }))).toBe("too_large");
+    expect(calls).toEqual([]);
+  });
+
+  it("al almacén (y al iPad) solo llega PNG validado ≤256×256 y ≤256 KB, venga lo que venga de la herramienta", async () => {
+    for (const output of [makePng({ width: 300 }), makePng({ noise: 300 * 1024 }), bigIco, JPEG_BYTES]) {
+      const { sources, store } = setup({ output });
+      expect(await codeOf(sources.obtain({ source: "upload", data: bigIco }))).toBe("invalid_image");
+      expect(leftovers(store)).toEqual([]);
+    }
+  });
+});
