@@ -48,6 +48,11 @@ struct ScreenSessionStats: Equatable {
     var resumesCancelled = 0
     /// Avisos de memoria.
     var memoryWarnings = 0
+    // B3b: STUB para ver las pruebas en rojo.
+    var framesDropped = 0
+    var underruns = 0
+    var loadDrops = 0
+    var loadRaises = 0
 }
 
 /// Dueño del espejo de pantalla: vive en AppDelegate junto con la conexión,
@@ -134,10 +139,42 @@ final class ScreenSession: DeckScreenDelegate {
     private var resumeArmed = false
     private var resumeTimer: Cancellable?
 
+    // B3b: STUB para ver las pruebas en rojo.
+    struct Playout {
+        var config: ScreenPlayoutConfig
+        let ticker: FrameTicker
+    }
+
+    enum ResumeCancel: Equatable {
+        case stopped
+        case deviceChanged
+        case authRejected
+        case missingToken
+        case timedOut
+        case droppedBeforeBackground
+
+        var text: String { return "" }
+    }
+
+    static func forApp(connection: DeckConnection, counters: VideoCounters) -> ScreenSession {
+        return ScreenSession(connection: connection)
+    }
+
+    var playoutConfig: ScreenPlayoutConfig? { return nil }
+    var playoutTicker: FrameTicker? { return nil }
+    var videoDelivery: ScreenVideoPipeline.Delivery { return pipeline.delivery }
+    var decodedFps: Double { return -1 }
+    var shownFps: Double { return -1 }
+    var bufferDelay: (p50: Double, p95: Double)? { return nil }
+    var bufferedCount: Int { return -1 }
+    private(set) var lastDecoderError: String?
+    private(set) var lastResumeCancel: ResumeCancel?
+
     init(connection: DeckConnection,
          clock: Clock = DispatchClock(queue: .main),
          decoder: ScreenDecoder = ScreenDecoder(),
-         pipeline: ScreenVideoPipeline = ScreenVideoPipeline()) {
+         pipeline: ScreenVideoPipeline = ScreenVideoPipeline(),
+         playout: Playout? = nil) {
         self.connection = connection
         self.clock = clock
         self.decoder = decoder

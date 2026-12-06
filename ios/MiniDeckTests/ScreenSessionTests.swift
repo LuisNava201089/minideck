@@ -7,7 +7,20 @@ import UIKit
 /// La sesión vive sin vista. Los avisos de la conexión se le entregan a mano en
 /// el hilo principal, en el orden en que llegarían en la app; la conexión real
 /// (con transporte falso) se usa para ver qué se mandó y a qué socket.
-final class ScreenSessionTests: XCTestCase {
+///
+/// No es `final`: ScreenSessionBufferedTests hereda todas estas pruebas y
+/// cambia solo la configuración (colchón y entrega).
+class ScreenSessionTests: XCTestCase {
+
+    /// Configuración de la entrega del pipeline. Las subclases la cambian; nada más.
+    var delivery: ScreenVideoPipeline.Delivery {
+        return .latest
+    }
+
+    /// Colchón de reproducción; nil = modo inmediato. Las subclases lo cambian.
+    func makePlayout() -> ScreenSession.Playout? {
+        return nil
+    }
 
     private var h: Harness!
     private var transport: FakeTransport!
@@ -42,8 +55,9 @@ final class ScreenSessionTests: XCTestCase {
             self.lock.lock()
             self.videoDeliveries.append(block)
             self.lock.unlock()
-        })
-        session = ScreenSession(connection: h.conn, clock: clock, decoder: decoder, pipeline: pipeline)
+        }, delivery: delivery)
+        session = ScreenSession(connection: h.conn, clock: clock, decoder: decoder, pipeline: pipeline,
+                                playout: makePlayout())
         // Los avisos se entregan a mano: el Harness los daría en su cola, no en el hilo principal.
         h.conn.screenDelegate = nil
         transport = h.connectToWelcome()

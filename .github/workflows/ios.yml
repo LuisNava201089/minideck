@@ -55,8 +55,7 @@ jobs:
       - name: Probar el detector con casos buenos y malos
         run: bash scripts/test-check-ios-apis.sh
 
-      # "video" sin tilde en toda la app. Excluye solo los tres archivos de B3b:
-      # quitar la excepción en B3b (está en el script).
+      # "video" sin tilde en toda la app, sin excepciones (desde B3b).
       - name: Sin "vídeo" con tilde
         run: bash scripts/check-ios-video-word.sh
 

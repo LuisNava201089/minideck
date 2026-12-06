@@ -4,7 +4,15 @@ import CoreVideo
 
 /// ScreenVideoPipeline con un decodificador falso, una cola serie propia y
 /// la entrega hacia el hilo principal hecha a mano (`flush`).
-final class ScreenVideoPipelineTests: XCTestCase {
+///
+/// No es `final`: ScreenVideoPipelineInOrderTests hereda todas estas pruebas y
+/// cambia solo la configuración (la entrega).
+class ScreenVideoPipelineTests: XCTestCase {
+
+    /// Configuración de la entrega. Las subclases la cambian; nada más.
+    var delivery: ScreenVideoPipeline.Delivery {
+        return .latest
+    }
 
     private var queue: DispatchQueue!
     private var fake: FakeH264Decoder!
@@ -26,7 +34,7 @@ final class ScreenVideoPipelineTests: XCTestCase {
             self.deliveriesLock.lock()
             self.deliveries.append(block)
             self.deliveriesLock.unlock()
-        })
+        }, delivery: delivery)
         pipeline.onFrame = { [weak self] frame in self?.frames.append(frame) }
         pipeline.onFailure = { [weak self] failure in self?.failures.append(failure) }
     }

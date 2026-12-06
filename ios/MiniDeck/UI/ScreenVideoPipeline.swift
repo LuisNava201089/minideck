@@ -45,6 +45,16 @@ final class ScreenVideoPipeline {
 
     static let maxQueued = 30
 
+    // B3b: STUB para ver las pruebas en rojo.
+    enum Delivery: Equatable {
+        case latest
+        case inOrder
+    }
+
+    static let maxPending = 0
+    let delivery: Delivery
+    var depth: Int { return 0 }
+
     /// Se llaman a través de `deliver` (en la app: hilo principal).
     var onFrame: ((ScreenVideoFrame) -> Void)?
     var onFailure: ((ScreenVideoFailure) -> Void)?
@@ -73,9 +83,12 @@ final class ScreenVideoPipeline {
     init(decoder: H264Decoding = VTH264Decoder(),
          queue: DispatchQueue = DispatchQueue(label: "cl.cognito.minideck.screen-video", qos: .userInitiated),
          deliver: ((@escaping () -> Void) -> Void)? = nil,
-         counters: VideoCounters? = nil) {
+         counters: VideoCounters? = nil,
+         delivery: Delivery = .latest,
+         now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.decoder = decoder
         self.counters = counters
+        self.delivery = delivery
         self.queue = queue
         self.deliver = deliver ?? { DispatchQueue.main.async(execute: $0) }
     }
@@ -261,6 +274,12 @@ struct ScreenVideoLadder: Equatable {
             goodFrames = 0
         }
     }
+
+    // B3b: STUB para ver las pruebas en rojo.
+    var canLoadDown: Bool { return false }
+    var canLoadUp: Bool { return false }
+    mutating func loadDown() -> Step? { return nil }
+    mutating func loadUp() -> Step? { return nil }
 
     /// El decodificador falló. Devuelve qué hacer.
     mutating func failed() -> Action {

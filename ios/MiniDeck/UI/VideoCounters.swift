@@ -73,6 +73,12 @@ final class VideoCounters {
         lock.unlock()
     }
 
+    // B3b: STUB para ver las pruebas en rojo.
+    var overwritten: Int { return 0 }
+    func noteOverwritten() {}
+    func noteArrival(at time: TimeInterval, serverTime: UInt32) {}
+    var arrivalJitter: (p50: Double, p95: Double)? { return nil }
+
     // MARK: - Ciclo de vida (hilo principal)
 
     /// La app volvió al frente: desde aquí se mide la próxima reanudación.
