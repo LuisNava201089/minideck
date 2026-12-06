@@ -55,7 +55,7 @@ protocol DeckScreenDelegate: AnyObject {
     func connection(_ connection: DeckConnection, didReceive monitors: [ScreenMonitor], error: String?)
     func connection(_ connection: DeckConnection, didReceive screen: ScreenState)
     /// Diferencia estimada entre el reloj del servidor y el local, en ms
-    /// (servidor − local), medida con un ping. Sirve para estimar la latencia del vídeo.
+    /// (servidor − local), medida con un ping. Sirve para estimar la latencia del video.
     func connection(_ connection: DeckConnection, didEstimateServerClockOffset offsetMs: Double)
     /// Cambió el equipo elegido (otro deviceID). Cancela una reanudación pendiente del espejo.
     func connection(_ connection: DeckConnection, didChangeTarget target: ConnectionTarget?)
@@ -172,7 +172,7 @@ final class DeckConnection {
     /// Recibe cada JPEG en `queue` (no en el hilo principal): decodificar ahí
     /// trabaría la UI. Solo se toca en `queue`.
     private var screenFrameHandler: ((Data) -> Void)?
-    /// Igual, para el payload de cada frame de vídeo (0x03).
+    /// Igual, para el payload de cada frame de video (0x03).
     private var screenVideoHandler: ((Data) -> Void)?
     /// Cuándo salió cada ping que todavía no tiene su pong (según `clock`).
     private var pingSentAt: [TimeInterval] = []
@@ -272,7 +272,7 @@ final class DeckConnection {
         queue.async { [weak self] in self?.screenFrameHandler = handler }
     }
 
-    /// Quién recibe el payload de cada frame de vídeo H.264. Se llama en la cola de la conexión.
+    /// Quién recibe el payload de cada frame de video H.264. Se llama en la cola de la conexión.
     func setScreenVideoHandler(_ handler: ((Data) -> Void)?) {
         queue.async { [weak self] in self?.screenVideoHandler = handler }
     }
@@ -283,7 +283,7 @@ final class DeckConnection {
         queue.async { [weak self] in self?.doStartScreen(monitor: monitor, video: video) }
     }
 
-    /// El decodificador falló: pide que el vídeo se retome en un keyframe.
+    /// El decodificador falló: pide que el video se retome en un keyframe.
     func resyncScreen() {
         queue.async { [weak self] in self?.doResyncScreen() }
     }
@@ -301,14 +301,20 @@ final class DeckConnection {
         queue.async { [weak self] in self?.doEnterForeground() }
     }
 
-    /// Pide la imagen de un botón. Un hash mal formado no sale nunca.
+    /// Pide la imagen de un botón. Un hash mal formado no sale nunca; sin
+    /// conexión no se encola (la cola de íconos vuelve a pedir tras el welcome).
     func requestIconImage(hash: String) {
+        guard IconHash.isValid(hash) else { return }
+        queue.async { [weak self] in _ = self?.sendIfConnected(Messages.iconImage(hash: hash)) }
     }
 
+    /// Sin conexión no hace nada: la suscripción vuelve a mandarse tras el welcome.
     func subscribeMetrics() {
+        queue.async { [weak self] in _ = self?.sendIfConnected(Messages.metricsSubscribe) }
     }
 
     func unsubscribeMetrics() {
+        queue.async { [weak self] in _ = self?.sendIfConnected(Messages.metricsUnsubscribe) }
     }
 
     // MARK: - Transiciones (en `queue`)
@@ -561,6 +567,13 @@ final class DeckConnection {
                 rejectAuth()
             case "idle_timeout":
                 fail(gen: gen, reason: "El servidor cerró por inactividad")
+            case "metrics_disabled" where state != .handshaking:
+                // Respuesta a metrics_subscribe: la conexión sigue.
+                guard case .connected = state else { return }
+                deliver { [weak self] in
+                    guard let self = self else { return }
+                    self.metricsDelegate?.connectionMetricsUnavailable(self)
+                }
             default:
                 // bad_frame, hello_timeout u otro: el servidor los cuenta como
                 // fallo de login (bloquea la IP a los 5). No se reintenta solo.
@@ -568,7 +581,19 @@ final class DeckConnection {
                     rejectHandshake(code: code)
                 }
             }
-        case .iconImage, .metrics, .unknown, .paired:
+        case .iconImage(let hash, let png, let error):
+            guard case .connected = state else { return }
+            deliver { [weak self] in
+                guard let self = self else { return }
+                self.iconDelegate?.connection(self, didReceiveIconImage: hash, png: png, error: error)
+            }
+        case .metrics(let metrics):
+            guard case .connected = state else { return }
+            deliver { [weak self] in
+                guard let self = self else { return }
+                self.metricsDelegate?.connection(self, didReceive: metrics)
+            }
+        case .unknown, .paired:
             break
         }
     }
@@ -640,7 +665,7 @@ final class DeckConnection {
             return
         }
         screenWanted = true
-        // Con vídeo se muestra la latencia: hace falta una medida fresca del reloj del servidor.
+        // Con video se muestra la latencia: hace falta una medida fresca del reloj del servidor.
         if video != nil { sendClockProbe() }
     }
 
@@ -793,14 +818,37 @@ final class DeckConnection {
             guard let self = self else { return }
             self.delegate?.connection(self, didChange: newState)
             self.screenDelegate?.connection(self, screenDidChange: newState)
+            self.iconDelegate?.connection(self, iconsDidChange: newState)
+            self.metricsDelegate?.connection(self, metricsDidChange: newState)
         }
     }
 
     private func deliverProfiles(_ profiles: [DeckProfile]) {
+        let hashes = DeckConnection.iconImageHashes(in: profiles)
         deliver { [weak self] in
             guard let self = self else { return }
             self.delegate?.connection(self, didReceive: profiles)
+            self.iconDelegate?.connection(self, wantsIconImages: hashes)
         }
+    }
+
+    /// Hashes de imagen de botones y carpetas (también dentro de carpetas), en
+    /// orden y sin repetir. `Messages` ya descartó los mal formados.
+    static func iconImageHashes(in profiles: [DeckProfile]) -> [String] {
+        var seen = Set<String>()
+        var list: [String] = []
+        func visit(_ buttons: [DeckButton]) {
+            for button in buttons {
+                if let hash = button.iconImage, seen.insert(hash).inserted {
+                    list.append(hash)
+                }
+                if case .folder(let children) = button.kind {
+                    visit(children)
+                }
+            }
+        }
+        profiles.forEach { visit($0.buttons) }
+        return list
     }
 
     private func deliverPress(id: String, outcome: PressOutcome) {

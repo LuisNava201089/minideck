@@ -29,6 +29,21 @@ func temporaryFolder() -> URL {
     return FileManager.default.temporaryDirectory.appendingPathComponent("minideck-test-" + UUID().uuidString)
 }
 
+/// Cola de fondo controlada por la prueba: los bloques corren solo con `drain()`.
+final class ManualExecutor {
+    private var blocks: [() -> Void] = []
+
+    func run(_ block: @escaping () -> Void) {
+        blocks.append(block)
+    }
+
+    func drain() {
+        while !blocks.isEmpty {
+            blocks.removeFirst()()
+        }
+    }
+}
+
 final class FakeIconRequester: IconImageRequesting {
     private(set) var requested: [String] = []
 
@@ -473,6 +488,54 @@ final class IconImageStoreTests: XCTestCase {
         _ = store.image(for: a.hash)
         XCTAssertNotNil(store.image(for: a.hash), "vuelve del disco")
         XCTAssertEqual(requester.requested, [a.hash], "sin pedirla de nuevo")
+    }
+
+    // MARK: Revisión adversarial (carreras con la cola de fondo)
+
+    /// Una validación que termina después de reconectar no deja el hash bloqueado en la conexión nueva.
+    func testOldValidationDoesNotBlockNextConnection() {
+        let io = ManualExecutor()
+        let store = IconImageStore(requester: requester, disk: disk, clock: clock, io: { io.run($0) }, main: { $0() })
+        let a = testIcon(1)
+        store.connectionChanged(connected: true)
+        store.want([a.hash])
+        io.drain()
+        XCTAssertEqual(requester.requested, [a.hash])
+        store.received(hash: a.hash, png: fakePNG, error: nil)
+        store.connectionChanged(connected: false)
+        store.connectionChanged(connected: true)
+        io.drain()
+        XCTAssertEqual(store.counters.failed, 1)
+        store.want([a.hash])
+        io.drain()
+        XCTAssertEqual(requester.requested, [a.hash, a.hash], "la conexión nueva lo intenta una vez")
+    }
+
+    /// Una lectura de disco que vuelve después de desconectar no manda nada.
+    func testDiskMissAfterDisconnectRequestsNothing() {
+        let io = ManualExecutor()
+        let store = IconImageStore(requester: requester, disk: disk, clock: clock, io: { io.run($0) }, main: { $0() })
+        store.connectionChanged(connected: true)
+        store.want([testIcon(1).hash])
+        store.connectionChanged(connected: false)
+        io.drain()
+        XCTAssertEqual(requester.requested, [])
+        XCTAssertNil(store.inFlight)
+    }
+
+    /// Una imagen válida que termina de validarse tras desconectar igual se guarda y se muestra.
+    func testValidImageFinishingAfterDisconnectIsKept() {
+        let io = ManualExecutor()
+        let store = IconImageStore(requester: requester, disk: disk, clock: clock, io: { io.run($0) }, main: { $0() })
+        let a = testIcon(1)
+        store.connectionChanged(connected: true)
+        store.want([a.hash])
+        io.drain()
+        store.received(hash: a.hash, png: a.png, error: nil)
+        store.connectionChanged(connected: false)
+        io.drain()
+        XCTAssertNotNil(store.image(for: a.hash))
+        XCTAssertEqual(disk.load(a.hash), a.png)
     }
 
     func testNoImageForNilOrInvalidHash() {

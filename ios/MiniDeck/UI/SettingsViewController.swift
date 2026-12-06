@@ -55,7 +55,7 @@ final class SettingsViewController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        return section == 0 ? "Con “Solo en la barra”, deslizar sobre los botones o el vídeo no cambia de vista." : nil
+        return section == 0 ? "Con “Solo en la barra”, deslizar sobre los botones o el video no cambia de vista." : nil
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {

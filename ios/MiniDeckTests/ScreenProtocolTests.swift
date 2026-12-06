@@ -108,7 +108,7 @@ final class ScreenProtocolTests: XCTestCase {
 
     func testUnknownTypeFailsEvenWithAcceptsImages() throws {
         let parser = FrameParser(acceptsImages: true)
-        // 0x03 ya es el vídeo H.264: el tipo desconocido es otro.
+        // 0x03 ya es el video H.264: el tipo desconocido es otro.
         parser.push(try FrameCodec.encode(payload: Data([1]), type: 0x04))
         XCTAssertThrowsError(try parser.nextFrame()) { error in
             XCTAssertEqual(error as? FrameError, FrameError.badType(0x04))
@@ -297,7 +297,7 @@ final class ScreenProtocolTests: XCTestCase {
         XCTAssertEqual(no["refresh"] as? Bool, false)
     }
 
-    // MARK: - Frames de vídeo (0x03)
+    // MARK: - Frames de video (0x03)
 
     func testDefaultParserRejectsVideoFrame() throws {
         let parser = FrameParser()
@@ -368,7 +368,7 @@ final class ScreenProtocolTests: XCTestCase {
         }
     }
 
-    // MARK: - screen start / resync con vídeo
+    // MARK: - screen start / resync con video
 
     func testScreenStartWithVideoShape() {
         let message = Messages.screenStart(monitor: 1, video: ScreenVideoRequest(width: 1440, height: 1080))

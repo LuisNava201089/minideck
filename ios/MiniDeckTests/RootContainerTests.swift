@@ -14,7 +14,7 @@ private final class RootIdleProvider: IdleTimerProvider {
 }
 
 /// Contenedor paginado (plan 4.1): tres vistas siempre cargadas, barra propia,
-/// brillo e idle timer en cada cambio y un vídeo que nunca se corta al cambiar.
+/// brillo e idle timer en cada cambio y un video que nunca se corta al cambiar.
 final class RootContainerTests: XCTestCase {
     private let suite = "test.root"
     private var defaults: UserDefaults!
@@ -58,6 +58,8 @@ final class RootContainerTests: XCTestCase {
         root.endAppearanceTransition()
         // Los avisos de la conexión se entregan a mano en el hilo principal.
         h.conn.screenDelegate = nil
+        h.conn.iconDelegate = nil
+        h.conn.metricsDelegate = nil
         h.conn.delegate = h.recorder
         transport = h.connectToWelcome()
         h.drain()
@@ -121,7 +123,7 @@ final class RootContainerTests: XCTestCase {
         XCTAssertTrue(root.screen.isAttached)
     }
 
-    /// Regla dura: cambiar de vista nunca detiene ni reinicia el vídeo.
+    /// Regla dura: cambiar de vista nunca detiene ni reinicia el video.
     func testChangingPagesNeverStopsTheVideo() {
         startVideoOnScreen()
         // "list" es de solo lectura y ScreenSession la repite al reaparecer si aún
@@ -155,7 +157,7 @@ final class RootContainerTests: XCTestCase {
     }
 
     /// Detenido a mitad del deslizamiento hacia Pantalla, Pantalla cuenta como
-    /// visible (se ve a medias): su vista aparece y el vídeo sigue en vivo.
+    /// visible (se ve a medias): su vista aparece y el video sigue en vivo.
     func testHalfwayToScreenCountsAsVisibleAndTheVideoKeepsRunning() {
         startVideoOnScreen()
         root.select(.deck)
@@ -164,7 +166,7 @@ final class RootContainerTests: XCTestCase {
         root.scrollView.contentOffset = CGPoint(x: width * 0.5, y: 0)
         root.scrollViewDidScroll(root.scrollView)
         XCTAssertTrue(root.screen.isAttached, "a medio camino Pantalla es visible")
-        XCTAssertEqual(session.mode, .running, "el vídeo sigue en vivo")
+        XCTAssertEqual(session.mode, .running, "el video sigue en vivo")
         XCTAssertFalse(screenActions().contains("stop"))
     }
 

@@ -143,7 +143,7 @@ final class ScreenViewController: UIViewController, ScreenSessionObserver, UIGes
         imageView.clipsToBounds = true
         view.addSubview(imageView)
 
-        // El vídeo H.264 va encima del JPEG, en el mismo lugar.
+        // El video H.264 va encima del JPEG, en el mismo lugar.
         videoView.translatesAutoresizingMaskIntoConstraints = false
         videoView.isHidden = true
         view.addSubview(videoView)
@@ -425,7 +425,7 @@ final class ScreenViewController: UIViewController, ScreenSessionObserver, UIGes
             monitorControl.selectedSegmentIndex = session.selectedPosition
         }
         messageLabel.text = session.message
-        // Suspendido (segundo plano) no hay vídeo: se sale de pantalla completa.
+        // Suspendido (segundo plano) no hay video: se sale de pantalla completa.
         if mode == .suspended { setFullScreen(false) }
         updateControls()
     }

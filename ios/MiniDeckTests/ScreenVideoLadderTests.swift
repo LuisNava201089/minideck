@@ -1,7 +1,7 @@
 import XCTest
 @testable import MiniDeck
 
-/// Escalera de respaldo del vídeo: resync, bajar de tamaño, JPEG.
+/// Escalera de respaldo del video: resync, bajar de tamaño, JPEG.
 final class ScreenVideoLadderTests: XCTestCase {
 
     private let top = ScreenVideoLadder.Step.h264(width: 1440, height: 1080)

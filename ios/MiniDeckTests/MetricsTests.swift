@@ -120,22 +120,23 @@ final class MetricsCardsTests: XCTestCase {
     func testFullSampleShowsEveryCard() {
         let cards = MetricsCards.make(sampleMetrics)
         XCTAssertEqual(cards.map { $0.kind }, [.header, .cpu, .gpu, .memory, .network, .disks, .mirror])
-        XCTAssertEqual(cards[0].rows.first?.value, "MiPC")
-        XCTAssertEqual(cards[0].subtitle, "se actualiza cada 2 s")
+        XCTAssertEqual(cards.first?.rows.first?.value, "MiPC")
+        XCTAssertEqual(cards.first?.subtitle, "se actualiza cada 2 s")
     }
 
     /// Ataque: todo null. Queda solo el encabezado, con "—", y ningún 0.
     func testAllNullShowsOnlyHeader() {
         let cards = MetricsCards.make(HostMetrics())
         XCTAssertEqual(cards.map { $0.kind }, [.header])
-        XCTAssertEqual(cards[0].rows.first?.value, MetricsCards.dash)
-        XCTAssertEqual(cards[0].subtitle, "se actualiza cada 2 s")
+        XCTAssertEqual(cards.first?.rows.first?.value, MetricsCards.dash)
+        XCTAssertEqual(cards.first?.subtitle, "se actualiza cada 2 s")
         XCTAssertFalse(cards.flatMap { $0.rows }.contains { $0.value.hasPrefix("0") })
     }
 
     func testPartialCardShowsDash() {
         let cards = MetricsCards.make(HostMetrics(gpuName: "GPU de prueba"))
         XCTAssertEqual(cards.map { $0.kind }, [.header, .gpu])
+        guard cards.count > 1 else { return XCTFail("falta la tarjeta GPU") }
         let gpu = cards[1]
         XCTAssertEqual(gpu.rows.first { $0.label == "Nombre" }?.value, "GPU de prueba")
         XCTAssertEqual(gpu.rows.first { $0.label == "Uso" }?.value, MetricsCards.dash)
@@ -238,11 +239,39 @@ final class MetricsSubscriptionTests: XCTestCase {
         XCTAssertEqual(sender.sent, ["sub"], "con el socket caído no se manda nada")
         XCTAssertFalse(sub.isSubscribed)
         XCTAssertEqual(sub.display, .noData)
+        XCTAssertEqual(clock.pendingCount, 0, "el vigilante no queda vivo sin conexión")
         sub.connectionChanged(.connecting)
         sub.connectionChanged(.handshaking)
         XCTAssertEqual(sender.sent, ["sub"])
         connect()
         XCTAssertEqual(sender.sent, ["sub", "sub"])
+    }
+
+    /// Revisión adversarial: al volver al frente con la conexión todavía en pausa
+    /// no se manda nada; el subscribe sale con el .connected.
+    func testReturnFromBackgroundWaitsForConnected() {
+        connect()
+        sub.setVisible(true)
+        sub.setForeground(false)
+        sub.connectionChanged(.paused)
+        sub.setForeground(true)
+        XCTAssertEqual(sender.sent, ["sub", "unsub"])
+        sub.connectionChanged(.connecting)
+        connect()
+        XCTAssertEqual(sender.sent, ["sub", "unsub", "sub"])
+    }
+
+    /// Revisión adversarial: un vigilante viejo no pisa los datos de una suscripción nueva.
+    func testOldWatchdogDoesNotFireOnNewSubscription() {
+        connect()
+        sub.setVisible(true)
+        clock.advance(by: 4)
+        sub.setVisible(false)
+        sub.setVisible(true)
+        clock.advance(by: 3)
+        XCTAssertEqual(sub.display, .waiting, "el plazo empezó de nuevo con la suscripción nueva")
+        clock.advance(by: 3.1)
+        XCTAssertEqual(sub.display, .noData)
     }
 
     func testNoDataAfterSixSeconds() {

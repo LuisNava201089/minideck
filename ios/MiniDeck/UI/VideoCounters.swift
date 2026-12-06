@@ -1,6 +1,6 @@
 import Foundation
 
-/// Contadores del Diagnóstico para el vídeo (plan, sección 7): cola máxima y
+/// Contadores del Diagnóstico para el video (plan, sección 7): cola máxima y
 /// desbordes del pipeline, y cuánto tardó la última reanudación en mostrar su
 /// primer cuadro. Solo suman o guardan el último valor: nada decide con ellos.
 ///
@@ -62,7 +62,7 @@ final class VideoCounters {
         lock.unlock()
     }
 
-    /// Un cuadro (vídeo o JPEG) se entregó hacia la sesión.
+    /// Un cuadro (video o JPEG) se entregó hacia la sesión.
     func noteFrameDelivered() {
         let time = now()
         lock.lock()

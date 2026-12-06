@@ -7,7 +7,7 @@ protocol BottomBarHosting: AnyObject {
 }
 
 /// Barra inferior propia (un UIView, no UITabBar): un botón por vista, deslizar
-/// izquierda/derecha para cambiar y un punto verde en Pantalla con el vídeo en vivo.
+/// izquierda/derecha para cambiar y un punto verde en Pantalla con el video en vivo.
 final class BottomBar: UIView {
     /// Alto sin el área segura de abajo.
     static let height: CGFloat = 56

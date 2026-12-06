@@ -118,7 +118,7 @@ final class ScreenTapTests: XCTestCase {
         let capsule = vc.controlsView.frame
         XCTAssertLessThan(capsule.width, 1024, "no ocupa todo el ancho: flota")
         XCTAssertEqual(vc.controlsView.layer.cornerRadius, capsule.height / 2, accuracy: 0.5)
-        XCTAssertGreaterThanOrEqual(vc.imageView.frame.maxY, capsule.maxY, "el vídeo sigue debajo de la cápsula")
+        XCTAssertGreaterThanOrEqual(vc.imageView.frame.maxY, capsule.maxY, "el video sigue debajo de la cápsula")
         XCTAssertGreaterThanOrEqual(vc.startButton.frame.height, Theme.minTouch)
     }
 

@@ -13,7 +13,7 @@ final class PagingScrollView: UIScrollView {
 ///
 /// Las tres vistas se cargan una vez y no se destruyen. Cambiar de vista solo
 /// reenvía apariciones (viewWillAppear / viewDidDisappear) a la que entra y a
-/// la que sale: el vídeo es de ScreenSession y nunca se detiene ni se reinicia
+/// la que sale: el video es de ScreenSession y nunca se detiene ni se reinicia
 /// por un cambio de vista. Usar desde el hilo principal.
 final class RootContainerViewController: UIViewController, UIScrollViewDelegate, BottomBarHosting, ScreenSessionModeObserver {
 
@@ -263,7 +263,7 @@ final class RootContainerViewController: UIViewController, UIScrollViewDelegate,
         pageDidChange(from: previous, source: source)
     }
 
-    /// Lo que pasa en cada cambio de vista. Nada aquí toca el vídeo.
+    /// Lo que pasa en cada cambio de vista. Nada aquí toca el video.
     private func pageDidChange(from previous: Page, source: PageChangeSource) {
         guard previous != currentPage else { return }
         if previous == .deck {
@@ -319,7 +319,7 @@ final class RootContainerViewController: UIViewController, UIScrollViewDelegate,
 
     // MARK: - ScreenSessionModeObserver
 
-    /// El punto verde de Pantalla sigue al vídeo aunque esté en otra vista.
+    /// El punto verde de Pantalla sigue al video aunque esté en otra vista.
     func screenSession(_ session: ScreenSession, didChangeMode mode: ScreenSession.Mode) {
         bottomBar.isLiveDotVisible = mode == .running
         let previous = lastMode

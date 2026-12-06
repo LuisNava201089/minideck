@@ -78,6 +78,12 @@ enum DiagnosticsReport {
         lines.append("  equipos: \(store.devices.count) · token del elegido: \(hasToken ? "sí" : "no")")
 
         lines.append("")
+        lines.append("Íconos")
+        let iconCounters = icons?.counters ?? IconImageStore.Counters()
+        lines.append("  pedidos: \(iconCounters.requested) · recibidos: \(iconCounters.received) · fallidos: \(iconCounters.failed)")
+        lines.append("  cola máxima del video mientras se bajaban íconos: \(icons?.videoDuringIcons?.text ?? "—")")
+
+        lines.append("")
         lines.append("Pantalla encendida")
         lines.append("  " + IdleDiagnostics.text(isDisabled: idle.currentValue, launchedAt: launchedAt,
                                                  revertCount: idle.revertCount, lastRevert: idle.lastRevert))

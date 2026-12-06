@@ -89,7 +89,7 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         view.backgroundColor = Theme.background
         buildLayout()
 
-        // El segundo plano de la conexión y del vídeo lo maneja AppDelegate; aquí solo el brillo.
+        // El segundo plano de la conexión y del video lo maneja AppDelegate; aquí solo el brillo.
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             self?.brightness.restore()
@@ -116,6 +116,9 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         deviceButton.titleLabel?.font = Theme.font(Theme.FontSize.body, weight: .semibold)
         deviceButton.addTarget(self, action: #selector(showDevices), for: .touchUpInside)
         deviceButton.setContentHuggingPriority(.required, for: .horizontal)
+        // Si falta lugar se acorta el nombre del equipo, nunca el estado.
+        deviceButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        deviceButton.titleLabel?.lineBreakMode = .byTruncatingTail
 
         statusDot.layer.cornerRadius = 5
         statusDot.widthAnchor.constraint(equalToConstant: 10).isActive = true
@@ -123,9 +126,10 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
 
         statusLabel.textColor = Theme.secondaryText
         statusLabel.font = Theme.font(Theme.FontSize.callout)
-        statusLabel.numberOfLines = 2
-        statusLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // El estado se lee entero siempre ("Conectado" completo): una línea y no se comprime.
+        statusLabel.numberOfLines = 1
+        statusLabel.setContentHuggingPriority(.required, for: .horizontal)
+        statusLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         retryButton.setTitle("Reintentar", for: .normal)
         retryButton.setTitleColor(Theme.accent, for: .normal)
@@ -449,8 +453,9 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         case .handshaking:
             text = "Autenticando…"
             color = Theme.warning
-        case .connected(let host):
-            text = host.isEmpty ? "Conectado" : "Conectado a \(host)"
+        case .connected:
+            // El equipo ya está en la píldora y el host en Métricas: el estado va corto y entero.
+            text = "Conectado"
             color = Theme.ok
         case .waitingRetry(let seconds, let reason):
             text = "Desconectado: \(reason). Reintento en \(seconds) s"
@@ -534,13 +539,15 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         }
     }
 
-    /// Llegó (o se cargó del disco) la imagen `hash`: se redibujan las celdas que la usan.
+    /// Llegó (o se cargó del disco) la imagen `hash`: se pone en las celdas a la
+    /// vista que la usan, sin recargarlas (no corta un destello ni un avance).
     func iconImageReady(_ hash: String) {
-        let paths = collectionView.indexPathsForVisibleItems.filter {
-            $0.item < buttons.count && buttons[$0.item].iconImage == hash
+        guard let image = icons?.image(for: hash) else { return }
+        for path in collectionView.indexPathsForVisibleItems where path.item < buttons.count {
+            guard buttons[path.item].iconImage == hash,
+                  let cell = collectionView.cellForItem(at: path) as? ButtonCell else { continue }
+            cell.setIconImage(image)
         }
-        guard !paths.isEmpty else { return }
-        collectionView.reloadItems(at: paths)
     }
 
     // MARK: - Grilla
@@ -560,7 +567,8 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
             let button = buttons[indexPath.item]
             let state = availability(of: button)
             buttonCell.configure(with: button, progress: runningMultis[button.id], obs: liveObs, micMuted: micMuted,
-                                 online: state.online, obsDown: state.obsDown, fraction: runningFractions[button.id])
+                                 online: state.online, obsDown: state.obsDown, fraction: runningFractions[button.id],
+                                 image: icons?.image(for: button.iconImage))
         }
         return cell
     }

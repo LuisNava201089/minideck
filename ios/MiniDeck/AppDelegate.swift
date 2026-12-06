@@ -16,6 +16,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     private var screenSession: ScreenSession?
     /// Contadores del Diagnóstico (cola, desbordes, reanudación).
     private let videoCounters = VideoCounters()
+    /// La vista raíz: de ella salen las métricas y las imágenes para el ciclo de vida.
+    private var root: RootContainerViewController?
 
     func application(
         _ application: UIApplication,
@@ -36,10 +38,12 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
         let window = UIWindow(frame: UIScreen.main.bounds)
         window.backgroundColor = Theme.background
-        window.rootViewController = RootContainerViewController(store: store, tokens: tokens,
-                                                                idleTimer: idleTimer, launchedAt: launchedAt,
-                                                                connection: connection, screenSession: session,
-                                                                counters: videoCounters)
+        let root = RootContainerViewController(store: store, tokens: tokens,
+                                               idleTimer: idleTimer, launchedAt: launchedAt,
+                                               connection: connection, screenSession: session,
+                                               counters: videoCounters)
+        self.root = root
+        window.rootViewController = root
         window.makeKeyAndVisible()
         self.window = window
         idleTimer.activate()
@@ -51,16 +55,18 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         idleTimer.activate()
     }
 
-    // Único observador de segundo plano del vídeo y la conexión: primero la
+    // Único observador de segundo plano del video y la conexión: primero la
     // sesión (suspende y suelta el decodificador), después la conexión (cierra).
     func applicationDidEnterBackground(_ application: UIApplication) {
         idleTimer.deactivate()
-        AppDelegate.enterBackground(screen: screenSession, metrics: nil, connection: connection)
+        AppDelegate.enterBackground(screen: screenSession, metrics: root?.metricsSubscription, connection: connection)
     }
 
-    /// Orden del segundo plano: sesión, métricas y por último la conexión.
+    /// Orden del segundo plano: sesión, métricas y por último la conexión. El
+    /// unsubscribe de métricas va por la cola de la conexión antes del cierre.
     static func enterBackground(screen: ScreenSession?, metrics: MetricsSubscription?, connection: DeckConnection?) {
         screen?.enterBackground()
+        metrics?.setForeground(false)
         connection?.enterBackground()
     }
 
@@ -70,11 +76,14 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         videoCounters.noteForeground()
         screenSession?.enterForeground()
         connection?.enterForeground()
+        // Se vuelve a suscribir solo si Métricas está a la vista, al llegar el .connected.
+        root?.metricsSubscription.setForeground(true)
     }
 
-    /// Se suelta el cuadro guardado; el vídeo sigue.
+    /// Se suelta el cuadro guardado; el video sigue.
     func applicationDidReceiveMemoryWarning(_ application: UIApplication) {
         screenSession?.didReceiveMemoryWarning()
+        root?.icons.didReceiveMemoryWarning()
     }
 
     func application(
