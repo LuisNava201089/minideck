@@ -2,7 +2,7 @@
 # Falla si el Swift de la app o de las pruebas usa algo prohibido para iOS 12
 # (CLAUDE.md, sección App iOS): APIs 13+, SwiftUI, Combine, async/await,
 # URLSessionWebSocketTask, SceneDelegate, SF Symbols, UITabBarAppearance.
-# Ignora los comentarios de línea (lo que va después de //).
+# Ignora los comentarios de línea (lo que va después de //, salvo el // de una URL).
 #
 # Uso: scripts/check-ios-apis.sh [carpeta]   (por defecto, ios/)
 set -euo pipefail
@@ -11,8 +11,10 @@ ROOT="${1:-$(cd "$(dirname "$0")/.." && pwd)/ios}"
 
 PATTERNS=(
   '#available'
-  '@available\(iOS (1[3-9]|[2-9][0-9])'
-  '^[[:space:]]*import[[:space:]]+(SwiftUI|Combine)'
+  '#unavailable'
+  '@available\(.*iOS[[:space:]]*,?[[:space:]]*(introduced:[[:space:]]*)?(1[3-9]|[2-9][0-9])'
+  # import de SwiftUI/Combine con prefijo (@_implementationOnly, @testable...) o de un símbolo suelto
+  '(^|[^A-Za-z0-9_])import[[:space:]]+((struct|class|enum|protocol|func|var|let|typealias)[[:space:]]+)?(SwiftUI|Combine)([^A-Za-z0-9_]|$)'
   '(^|[^A-Za-z0-9_])await([^A-Za-z0-9_]|$)'
   '(^|[^A-Za-z0-9_])async[[:space:]]+(let|throws|var)([^A-Za-z0-9_]|$)'
   '\)[[:space:]]+async([^A-Za-z0-9_]|$)'
@@ -31,7 +33,8 @@ checked=0
 while IFS= read -r -d '' file; do
   checked=$((checked + 1))
   # Quita los comentarios de línea antes de buscar; conserva la numeración.
-  stripped="$(sed -E 's#//.*$##' "$file")"
+  # Un "//" precedido de ":" es parte de una URL (http://...), no un comentario.
+  stripped="$(sed -E 's#(^|[^:])//.*$#\1#' "$file")"
   for pattern in "${PATTERNS[@]}"; do
     hits="$(printf '%s\n' "$stripped" | grep -nE -- "$pattern" || true)"
     if [ -n "$hits" ]; then

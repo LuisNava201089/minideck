@@ -52,6 +52,9 @@ jobs:
       - name: Buscar usos prohibidos
         run: bash scripts/check-ios-apis.sh
 
+      - name: Probar el detector con casos buenos y malos
+        run: bash scripts/test-check-ios-apis.sh
+
   # El IPA solo se arma y publica si pasan las pruebas, los íconos están al día
   # y no hay APIs prohibidas.
   build:
@@ -172,6 +175,17 @@ jobs:
           cp -R "build/Build/Products/Release-iphoneos/MiniDeck.app" Payload/
           zip -qry MiniDeck.ipa Payload
           ls -lh MiniDeck.ipa
+
+      - name: Comprobar que LICENSE va dentro del IPA
+        working-directory: ios
+        run: |
+          LISTING="$(unzip -l MiniDeck.ipa)"
+          if printf '%s\n' "$LISTING" | grep -Eq 'Payload/MiniDeck\.app/LICENSE$'; then
+            echo "LICENSE está dentro del IPA"
+          else
+            echo "::error::Falta LICENSE dentro del IPA (Payload/MiniDeck.app/LICENSE)"
+            exit 1
+          fi
 
       - name: Subir artifact
         uses: actions/upload-artifact@v7
