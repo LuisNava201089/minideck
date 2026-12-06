@@ -4,7 +4,8 @@ import { FailureTracker, monotonicNow, tokensEqual } from "./auth.ts";
 import { ActionError } from "./actions.ts";
 import type { RunContext } from "./actions.ts";
 import { isObsName, legacyButtons, pressableButtons, sceneFolders, toPublicProfile, usesMic } from "./buttons.ts";
-import type { Action, Button, Profile } from "./buttons.ts";
+import type { Action, Button, ImageCheck, Profile, PublicButton } from "./buttons.ts";
+import { ICON_HASH_RE } from "./icon-store.ts";
 import type { MicState } from "./mic.ts";
 import type { ObsState } from "./obs.ts";
 import { FRAME_H264, FRAME_JPEG, FRAME_JSON, FrameParser, MAX_PAYLOAD, encodeFrame, encodeJson } from "./framing.ts";
@@ -35,6 +36,19 @@ export const MAX_AUTHED = MAX_CONNECTIONS - MAX_UNAUTH_TOTAL;
 export const IDLE_TIMEOUT_MS = 30_000;
 /** Keepalive de TCP: detecta al cliente que desapareció sin cerrar. */
 export const KEEPALIVE_MS = 10_000;
+/** Ventana del límite de pedidos de imágenes, por conexión. */
+export const ICON_RATE_WINDOW_MS = 60_000;
+/** Pedidos `iconImage` por conexión y ventana (256 botones + reconexiones caben). */
+export const ICON_REQUESTS_PER_WINDOW = 300;
+/** Bytes de imágenes por conexión y ventana. */
+export const ICON_BYTES_PER_WINDOW = 32 * 1024 * 1024;
+
+/** Las imágenes de los botones (IconStore). Sin esto no se manda ningún iconImage. */
+export interface IconImageFeed {
+  has(hash: string): boolean;
+  /** El PNG ya validado, o null. */
+  get(hash: string): Buffer | null;
+}
 
 /** De dónde sale el estado de OBS (ObsBridge). Sin esto no se manda obsState. */
 export interface ObsFeed {
@@ -93,6 +107,8 @@ export interface DeckServerOptions {
    * panel: dos multis mezclarían sus teclas aunque una venga del PC.
    */
   multiLock?: MultiLock;
+  /** Imágenes de los botones: el welcome manda su hash y el cliente las pide por hash. */
+  iconImages?: IconImageFeed;
 }
 
 /** Hay una multi corriendo (en todo el proceso). */
@@ -217,16 +233,28 @@ interface DeckView {
   sceneFolderIds: Set<string>;
   /** micState solo va si algún botón usa el micrófono. */
   micInUse: boolean;
+  /** Las imágenes que el welcome anunció: las únicas que se pueden pedir. */
+  iconHashes: Set<string>;
 }
 
-function deckView(profiles: Profile[]): DeckView {
+function deckView(profiles: Profile[], hasImage?: ImageCheck): DeckView {
   const items = profiles.flatMap((profile) => profile.buttons);
+  const publicProfiles = profiles.map((profile) => toPublicProfile(profile, hasImage));
+  const iconHashes = new Set<string>();
+  const collect = (buttons: PublicButton[]): void => {
+    for (const button of buttons) {
+      if (button.iconImage !== undefined) iconHashes.add(button.iconImage);
+      if (button.buttons) collect(button.buttons);
+    }
+  };
+  for (const profile of publicProfiles) collect(profile.buttons);
   return {
     buttons: new Map(pressableButtons(items).map((button) => [button.id, button])),
     publicButtons: legacyButtons(profiles),
-    publicProfiles: profiles.map(toPublicProfile),
+    publicProfiles,
     sceneFolderIds: new Set(sceneFolders(items).map((folder) => folder.id)),
     micInUse: usesMic(items),
+    iconHashes,
   };
 }
 
@@ -236,7 +264,8 @@ export function createDeckServer(options: DeckServerOptions): Server {
   const idleTimeoutMs = options.idleTimeoutMs ?? IDLE_TIMEOUT_MS;
   const log = options.log ?? (() => {});
   const remoteAddressOf = options.remoteAddressOf ?? ((socket: Socket) => socket.remoteAddress);
-  let view = deckView(options.profiles ?? [{ id: "general", name: "General", buttons: options.buttons ?? [] }]);
+  const hasImage: ImageCheck | undefined = options.iconImages ? (hash) => options.iconImages!.has(hash) : undefined;
+  let view = deckView(options.profiles ?? [{ id: "general", name: "General", buttons: options.buttons ?? [] }], hasImage);
   /** OBS y micrófono van fuera de la cola de la conexión: si tardan, no frenan los atajos. */
   const isOffQueue = (action: Action): boolean => action.type === "obs" || action.type === "mic";
   /** Solo una multi a la vez en todo el proceso: dos mezclarían sus teclas. */
@@ -308,7 +337,7 @@ export function createDeckServer(options: DeckServerOptions): Server {
     }),
     replace: (profiles) => {
       // Síncrono: ningún frame se evalúa con la mitad vieja y la mitad nueva.
-      view = deckView(profiles);
+      view = deckView(profiles, hasImage);
       let notified = 0;
       for (const conn of authedConns) {
         if (conn.closing || conn.gone()) continue;
@@ -398,6 +427,8 @@ export function createDeckServer(options: DeckServerOptions): Server {
     let queue: Promise<void> = Promise.resolve();
     /** Se aborta al morir la conexión: una multi no sigue sin nadie mirando. */
     const gone = new AbortController();
+    /** Límite de pedidos de imágenes: ventana fija por conexión. */
+    const iconRate = { windowStart: monotonicNow(), requests: 0, bytes: 0 };
 
     /**
      * Devuelve el cupo de "sin autenticar". Se llama desde todas las salidas
@@ -629,9 +660,48 @@ export function createDeckServer(options: DeckServerOptions): Server {
         case "screen":
           handleScreen(msg);
           return;
+        case "iconImage":
+          handleIconImage(msg.hash);
+          return;
         default:
           send({ type: "error", error: "unknown_type" });
       }
+    }
+
+    /**
+     * Una imagen por hash (solo autenticados: antes de autenticar todo lo que
+     * no es hello o pair corta la conexión). Solo las que anunció el welcome
+     * vigente: no se puede sondear la carpeta. Un hash mal formado no se repite
+     * en la respuesta (y no lee nada). Todo pedido con un hash bien formado
+     * cuenta para el límite, también los que dan not_found.
+     */
+    function handleIconImage(hash: unknown): void {
+      if (typeof hash !== "string" || !ICON_HASH_RE.test(hash)) {
+        send({ type: "iconImage", hash: null, error: "bad_request" });
+        return;
+      }
+      const now = monotonicNow();
+      if (now - iconRate.windowStart >= ICON_RATE_WINDOW_MS) {
+        iconRate.windowStart = now;
+        iconRate.requests = 0;
+        iconRate.bytes = 0;
+      }
+      if (iconRate.requests >= ICON_REQUESTS_PER_WINDOW) {
+        send({ type: "iconImage", hash, error: "rate_limited" });
+        return;
+      }
+      iconRate.requests++;
+      const png = view.iconHashes.has(hash) ? options.iconImages?.get(hash) ?? null : null;
+      if (png === null) {
+        send({ type: "iconImage", hash, error: "not_found" });
+        return;
+      }
+      if (iconRate.bytes + png.length > ICON_BYTES_PER_WINDOW) {
+        send({ type: "iconImage", hash, error: "rate_limited" });
+        return;
+      }
+      iconRate.bytes += png.length;
+      send({ type: "iconImage", hash, png: png.toString("base64") });
     }
 
     /**

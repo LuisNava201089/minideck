@@ -34,6 +34,10 @@ export interface IconDefaults {
 }
 export function defaultIconName(item: RawItem, defaults: IconDefaults): string | null;
 export function iconProblem(item: RawItem, names: Set<string>): string | null;
+export const ICON_HASH_RE: RegExp;
+export function iconImageProblem(item: RawItem): string | null;
+export type IconFetchRequest = { source: "app"; target: string } | { source: "steam" | "web"; url: string };
+export function iconFetchRequest(item: RawItem, platform: string): IconFetchRequest | null;
 export function dangerReasons(item: RawItem): string[];
 export function hasShell(item: RawItem): boolean;
 export function sendsKeys(item: RawItem): boolean;
@@ -49,4 +53,5 @@ export function defaultAction(type: string): Record<string, unknown>;
 export function actionSummary(action: unknown, platform?: string): string;
 export const ERROR_TEXT: Record<string, string>;
 export function describeError(code: string): string;
+export function describeIconError(code: string): string;
 export const SWATCHES: string[];

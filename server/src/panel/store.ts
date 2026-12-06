@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { closeSync, copyFileSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { BUTTONS_FILE, addedShellButtons, parseDeck, serializeDeck } from "../buttons.ts";
-import type { DeckDocument, Profile } from "../buttons.ts";
+import type { DeckDocument, ImageCheck, Profile } from "../buttons.ts";
 import { PANEL_BACKUP_FILE, PANEL_TMP_FILE } from "../data-files.ts";
 
 export { PANEL_BACKUP_FILE, PANEL_TMP_FILE };
@@ -64,6 +64,8 @@ export interface DeckStoreOptions {
   dir: string;
   /** Los botones en uso: se muestran si el archivo tiene un error. */
   inUse: () => Profile[];
+  /** Qué imágenes existen. Al guardar, cada iconImage tiene que existir (sin esto, ninguno vale). */
+  hasIconImage?: ImageCheck;
   fs?: Partial<StoreFs>;
   /** Reintentos del rename (en Windows un antivirus puede tener el archivo abierto). */
   renameAttempts?: number;
@@ -82,6 +84,7 @@ export class DeckStore {
   private readonly tmp: string;
   private readonly backup: string;
   private readonly inUse: () => Profile[];
+  private readonly hasIconImage: ImageCheck | undefined;
   private readonly fs: StoreFs;
   private readonly renameAttempts: number;
   private readonly renameRetryMs: number;
@@ -93,6 +96,7 @@ export class DeckStore {
     this.tmp = join(options.dir, PANEL_TMP_FILE);
     this.backup = join(options.dir, PANEL_BACKUP_FILE);
     this.inUse = options.inUse;
+    this.hasIconImage = options.hasIconImage;
     this.fs = { ...nodeStoreFs, ...options.fs };
     this.renameAttempts = options.renameAttempts ?? 5;
     this.renameRetryMs = options.renameRetryMs ?? 100;
@@ -141,7 +145,7 @@ export class DeckStore {
     }
     let profiles: Profile[];
     try {
-      profiles = parseDeck(raw, "strict");
+      profiles = parseDeck(raw, "strict", this.hasIconImage);
     } catch (err) {
       throw new SaveError("invalid", (err as Error).message);
     }

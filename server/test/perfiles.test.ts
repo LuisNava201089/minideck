@@ -180,7 +180,7 @@ describe("validación v2", () => {
           p > 0 ? [] : Array.from({ length: 256 }, (_, n) => ({ ...item(`b${n}`.padEnd(64, "x")), label })),
       })),
     });
-    const welcome = { type: "welcome", host: "h", buttons: legacyButtons(profiles), profiles: profiles.map(toPublicProfile) };
+    const welcome = { type: "welcome", host: "h", buttons: legacyButtons(profiles), profiles: profiles.map((p) => toPublicProfile(p)) };
     expect(encodeJson(welcome).length).toBeLessThan(MAX_PAYLOAD / 4);
   });
 

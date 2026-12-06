@@ -17,6 +17,15 @@ export const BUTTONS_TMP_FILE = "buttons.tmp.local.json";
 export const PANEL_TMP_FILE = "buttons.panel.tmp.local.json";
 /** Subcarpeta de trabajo de --migrate-from. Si existe, el servidor no arranca. */
 export const MIGRATING_DIR = ".migrando";
+/**
+ * Subcarpeta con las imágenes de los botones: solo <sha256>.png y temporales
+ * tmp-<hex>.part. --migrate-from no la mueve (pendiente del empaquetado).
+ */
+export const ICON_IMAGES_DIR = "iconos";
+/** Nombre de una imagen guardada: el sha256 (hex en minúsculas) de sus bytes. */
+export const ICON_IMAGE_FILE_RE = /^[0-9a-f]{64}\.png$/;
+/** Temporal de una imagen a medio escribir. */
+export const ICON_TMP_FILE_RE = /^tmp-[0-9a-f]{16,64}\.part$/;
 
 /**
  * true si hay una migración a medias en `dir`. Con lstat, sin seguir
@@ -85,7 +94,30 @@ export function assertOnlyMiniDeckFiles(
       assertOnlyMigratedFiles(join(dir, entry.name), list, key);
       continue;
     }
+    if (key(entry.name) === key(ICON_IMAGES_DIR)) {
+      if (entry.kind !== "dir") throw new Error(FOREIGN);
+      assertOnlyIconFiles(join(dir, entry.name), list, key);
+      continue;
+    }
     if (entry.kind !== "file" || !isListed(ALLOWED, entry.name, key)) throw new Error(FOREIGN);
+  }
+}
+
+/**
+ * true si `name` es un archivo propio de iconos/. Se compara la clave del
+ * sistema contra la clave de la forma canónica (minúsculas): en Windows
+ * "ABC….PNG" es el mismo archivo; en macOS y Linux no.
+ */
+export function isIconImagesEntry(name: string, key: NameKey): boolean {
+  const lower = name.toLowerCase();
+  if (key(name) !== key(lower)) return false;
+  return ICON_IMAGE_FILE_RE.test(lower) || ICON_TMP_FILE_RE.test(lower);
+}
+
+/** Error si iconos/ tiene algo que no sea una imagen por hash o un temporal. */
+function assertOnlyIconFiles(dir: string, list: ListDir, key: NameKey): void {
+  for (const entry of list(dir)) {
+    if (entry.kind !== "file" || !isIconImagesEntry(entry.name, key)) throw new Error(FOREIGN);
   }
 }
 

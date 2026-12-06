@@ -12,6 +12,8 @@ import { defaultSpawnPicker, runPicker } from "./pick-file.ts";
 import type { SpawnPicker } from "./pick-file.ts";
 import { createRobotKeyboard } from "./robot.ts";
 import type { RobotLoader } from "./robot.ts";
+import { createWindowsImageTools } from "./windows-icon.ts";
+import type { SpawnIcon } from "./windows-icon.ts";
 import { createWindowsMic } from "./windows-mic.ts";
 import { createWindowsScreen } from "./windows-screen.ts";
 
@@ -28,6 +30,8 @@ export interface WindowsDeps {
   runSync?: RunSync;
   /** Lanza el diálogo de "Examinar…". Solo las pruebas lo cambian. */
   spawnPicker?: SpawnPicker;
+  /** Lanza la extracción de íconos (PowerShell). Solo las pruebas lo cambian. */
+  spawnIcon?: SpawnIcon;
   /** Cuenta que conserva el acceso, como "EQUIPO\\usuario". */
   account?: string;
   /** Variables de entorno para la carpeta de datos (APPDATA). Solo las pruebas las cambian. */
@@ -204,6 +208,11 @@ export function createWindowsPlatform(deps: WindowsDeps = {}): Platform {
     },
     fileNameKey: foldCase,
     isSameOrInside: (child, parent) => sameOrInside("win32", child, parent),
+    // No lanza nada hasta que el panel lo pide.
+    imageTools: createWindowsImageTools({
+      powershell: system32("WindowsPowerShell", "v1.0", "powershell.exe"),
+      spawn: deps.spawnIcon,
+    }),
     pickFile() {
       const encoded = Buffer.from(PICK_FILE_SCRIPT, "utf16le").toString("base64");
       return runPicker(deps.spawnPicker ?? defaultSpawnPicker, system32("WindowsPowerShell", "v1.0", "powershell.exe"), [
