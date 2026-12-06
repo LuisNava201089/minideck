@@ -239,6 +239,9 @@ jobs:
 
       - name: Pruebas
         working-directory: ios
+        env:
+          # xcodebuild pasa las TEST_RUNNER_* a las pruebas sin el prefijo.
+          TEST_RUNNER_MINIDECK_SHOTS: ${{ github.workspace }}/ios/capturas
         run: |
           xcodebuild test \
             -project MiniDeck.xcodeproj \
@@ -250,6 +253,15 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
+
+      - name: Subir capturas (1024×768)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: MiniDeck-capturas
+          path: ios/capturas/*.png
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Subir resultados si fallan
         if: failure()

@@ -12,4 +12,32 @@ enum Theme {
     static let warning = UIColor(red: 0.98, green: 0.75, blue: 0.18, alpha: 1.0)
     /// Fondo de un botón de OBS "al aire" (transmitiendo o grabando).
     static let live = UIColor(red: 0.86, green: 0.11, blue: 0.11, alpha: 1.0)
+
+    // ESQUELETO (sesión 4): valores provisionales para que las pruebas compilen.
+    static let surface = UIColor.clear
+    static let border = UIColor.clear
+    static let auxText = UIColor.clear
+
+    enum FontSize {
+        static let title: CGFloat = 0
+        static let body: CGFloat = 0
+        static let callout: CGFloat = 0
+        static let caption: CGFloat = 0
+        static let figureLarge: CGFloat = 0
+        static let figureMedium: CGFloat = 0
+    }
+
+    static let minTouch: CGFloat = 0
+    static let radius: CGFloat = 0
+    static let buttonIconSide: CGFloat = 0
+    static let buttonFillAmount: CGFloat = 0
+    static let buttonBorderAmount: CGFloat = 0
+
+    static func font(_ size: CGFloat, weight: UIFont.Weight = .regular) -> UIFont {
+        return UIFont.systemFont(ofSize: 1)
+    }
+
+    static func blend(_ color: UIColor, over base: UIColor, amount: CGFloat) -> UIColor {
+        return color
+    }
 }

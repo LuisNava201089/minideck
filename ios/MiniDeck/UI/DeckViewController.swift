@@ -11,6 +11,12 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
     private(set) var navigator = DeckNavigator()
     /// Multi en curso: id → texto de avance. Vive aquí porque las celdas se reciclan.
     private(set) var runningMultis: [String: String] = [:]
+    // ESQUELETO (sesión 4)
+    private(set) var runningFractions: [String: CGFloat] = [:]
+
+    func availability(of button: DeckButton) -> (online: Bool, obsDown: Bool) {
+        return (true, false)
+    }
     private var buttons: [DeckButton] { return navigator.visible }
     /// Último obsState del servidor; nil sin conexión o si el servidor no manda.
     private(set) var obsState: ObsState?

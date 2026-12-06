@@ -58,6 +58,7 @@ final class RootContainerViewController: UIViewController, UIScrollViewDelegate,
          settings: AppSettings = AppSettings(),
          brightness: BrightnessController = BrightnessController(screen: UIScreen.main),
          stats: AppStats = AppStats(),
+         counters: VideoCounters = VideoCounters(),
          clock: Clock = DispatchClock(queue: .main)) {
         let connection = connection ?? DeckConnection.forApp(tokens: tokens)
         let session = screenSession ?? ScreenSession(connection: connection)

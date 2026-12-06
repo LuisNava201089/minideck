@@ -35,7 +35,8 @@ struct SystemSnapshot {
 /// el nombre del equipo ni el token: solo si el elegido tiene token.
 enum DiagnosticsReport {
     static func text(system: SystemSnapshot, session: ScreenSession, stats: AppStats,
-                     store: DeviceStore, tokens: TokenStore, idle: IdleTimerController, launchedAt: Date) -> String {
+                     store: DeviceStore, tokens: TokenStore, idle: IdleTimerController, launchedAt: Date,
+                     counters: VideoCounters = VideoCounters()) -> String {
         let video = session.stats
         var lines: [String] = []
 

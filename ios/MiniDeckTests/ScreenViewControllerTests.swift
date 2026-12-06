@@ -114,7 +114,7 @@ final class ScreenViewControllerTests: XCTestCase {
 
     func testDiagnosticsLineShowsTheInjectedText() {
         XCTAssertTrue(vc.diagnosticsLabel.text?.contains("diagnóstico de prueba") ?? false)
-        XCTAssertTrue(vc.diagnosticsLabel.text?.contains("MiniDeck v") ?? false)
+        XCTAssertFalse(vc.diagnosticsLabel.text?.contains("MiniDeck v") ?? true, "la versión pasó a Ajustes")
     }
 
     func testConnectingAsksForMonitorsWithoutRefresh() {

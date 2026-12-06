@@ -30,7 +30,8 @@ final class ScreenDecoder {
     private var epoch = 0
 
     init(queue: DispatchQueue = DispatchQueue(label: "cl.cognito.minideck.screen-decode", qos: .userInitiated),
-         deliver: ((@escaping () -> Void) -> Void)? = nil) {
+         deliver: ((@escaping () -> Void) -> Void)? = nil,
+         counters: VideoCounters? = nil) {
         self.queue = queue
         self.deliver = deliver ?? { DispatchQueue.main.async(execute: $0) }
     }

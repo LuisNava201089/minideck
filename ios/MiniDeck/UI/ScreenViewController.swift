@@ -15,7 +15,7 @@ import UIKit
 /// con tres dedos muestra u oculta los controles, que se esconden solos a los
 /// pocos segundos. Los toques de uno y dos dedos no se usan: quedan para el
 /// control de mouse.
-final class ScreenViewController: UIViewController, ScreenSessionObserver {
+final class ScreenViewController: UIViewController, ScreenSessionObserver, UIGestureRecognizerDelegate {
 
     static let idleText = ScreenSession.idleText
     static let fpsInterval: TimeInterval = 0.5
@@ -51,6 +51,24 @@ final class ScreenViewController: UIViewController, ScreenSessionObserver {
     let stopButton = UIButton(type: .system)
     let diagnosticsLabel = UILabel()
     private(set) var threeFingerTap: UITapGestureRecognizer?
+    // ESQUELETO (sesión 4)
+    private(set) var singleTap: UITapGestureRecognizer?
+
+    @objc func singleTapped() {}
+
+    func shouldHandleSingleTap(touchIn view: UIView) -> Bool {
+        return false
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        return false
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        return false
+    }
     /// Enganchada a la sesión: su página está (al menos en parte) a la vista.
     private(set) var isAttached = false
 

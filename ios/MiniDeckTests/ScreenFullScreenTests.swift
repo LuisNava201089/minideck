@@ -163,11 +163,11 @@ final class ScreenFullScreenTests: XCTestCase {
         XCTAssertFalse(vc.prefersStatusBarHidden)
     }
 
-    func testControlsHideAfterFourSecondsAndNotBefore() {
+    func testControlsHideAfterThreeSecondsAndNotBefore() {
         startRunning()
-        XCTAssertEqual(ScreenViewController.controlsTimeout, 4)
+        XCTAssertEqual(ScreenViewController.controlsTimeout, 3)
         advance(timeout - 0.1)
-        XCTAssertTrue(controlsAreShown(), "antes de los 4 s siguen a la vista")
+        XCTAssertTrue(controlsAreShown(), "antes de los 3 s siguen a la vista")
         XCTAssertFalse(vc.fpsLabel.isHidden)
         advance(0.2)
         XCTAssertFalse(vc.controlsVisible)
@@ -178,7 +178,7 @@ final class ScreenFullScreenTests: XCTestCase {
 
     // MARK: - Tres dedos
 
-    func testThreeFingerTapShowsHiddenControlsAndTheyHideAgainAfterFourSeconds() {
+    func testThreeFingerTapShowsHiddenControlsAndTheyHideAgainAfterThreeSeconds() {
         startRunning()
         advance(timeout + 0.1)
         XCTAssertFalse(controlsAreShown())
@@ -234,7 +234,7 @@ final class ScreenFullScreenTests: XCTestCase {
     func testRevealingAgainRestartsTheCountdown() {
         startRunning()
         advance(3)
-        vc.refreshTapped()                       // vuelve a mostrar y reinicia los 4 s
+        vc.refreshTapped()                       // vuelve a mostrar y reinicia los 3 s
         advance(2)                                // t = 5: el temporizador viejo ya habría vencido
         XCTAssertTrue(controlsAreShown())
         advance(2.1)                              // t = 7.1
@@ -335,7 +335,7 @@ final class ScreenFullScreenTests: XCTestCase {
         XCTAssertTrue(controlsAreShown())
     }
 
-    func testResumingFromPauseHidesTheControlsAgainAfterFourSeconds() {
+    func testResumingFromPauseHidesTheControlsAgainAfterThreeSeconds() {
         // Pausar deja los controles sin temporizador; al reanudar (Iniciar) en
         // pantalla completa tienen que volver a esconderse solos.
         startRunning()

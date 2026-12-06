@@ -23,7 +23,12 @@ enum HexColor {
 final class ButtonCell: UICollectionViewCell {
     static let reuseID = "ButtonCell"
 
-    private let titleLabel = UILabel()
+    let titleLabel = UILabel()
+    // ESQUELETO (sesión 4)
+    let iconLayer = CAShapeLayer()
+    let pressOverlay = UIView()
+    static let obsDownBadge = "OBS apagado"
+    private(set) var progressFraction: CGFloat?
     private let detailLabel = UILabel()
     private let overlay = UIView()
     private var textColor: UIColor = .white
@@ -93,7 +98,8 @@ final class ButtonCell: UICollectionViewCell {
 
     /// `progress` no nil: hay una multi corriendo en este botón. `obs`: estado
     /// de OBS para los botones que lo reflejan (nil = desconocido).
-    func configure(with button: DeckButton, progress: String? = nil, obs: ObsState? = nil, micMuted: Bool? = nil) {
+    func configure(with button: DeckButton, progress: String? = nil, obs: ObsState? = nil, micMuted: Bool? = nil,
+                   online: Bool = true, obsDown: Bool = false) {
         self.button = button
         accessibilityLabel = button.label
         look = button.mic ? ObsLook.mic(muted: micMuted) : ObsLook.make(button.obs, state: obs)
@@ -169,7 +175,7 @@ final class ButtonCell: UICollectionViewCell {
         detailLabel.isHidden = text == nil
     }
 
-    func showProgress(_ text: String) {
+    func showProgress(_ text: String, fraction: CGFloat? = nil) {
         showPending()
         showingProgress = true
         // Sobre el oscurecido, blanco se lee con cualquier color de botón.
@@ -184,7 +190,7 @@ final class ButtonCell: UICollectionViewCell {
         overlay.alpha = 0.35
     }
 
-    func flash(ok: Bool) {
+    func flash(ok: Bool, reason: String? = nil) {
         showIdle()
         overlay.layer.removeAllAnimations()
         overlay.backgroundColor = ok ? Theme.ok : Theme.error

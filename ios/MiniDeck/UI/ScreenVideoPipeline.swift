@@ -70,7 +70,8 @@ final class ScreenVideoPipeline {
 
     init(decoder: H264Decoding = VTH264Decoder(),
          queue: DispatchQueue = DispatchQueue(label: "cl.cognito.minideck.screen-video", qos: .userInitiated),
-         deliver: ((@escaping () -> Void) -> Void)? = nil) {
+         deliver: ((@escaping () -> Void) -> Void)? = nil,
+         counters: VideoCounters? = nil) {
         self.decoder = decoder
         self.queue = queue
         self.deliver = deliver ?? { DispatchQueue.main.async(execute: $0) }
