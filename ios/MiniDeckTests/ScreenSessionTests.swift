@@ -230,6 +230,7 @@ final class ScreenSessionTests: XCTestCase {
     func testStopDropsTheStoredFrame() {
         startRunning()
         feedVideo(H264Fixture.keyframe(time: 1))
+        XCTAssertTrue(hasFrame(), "de partida hay un cuadro guardado")
         session.stop()
         XCTAssertFalse(hasFrame())
         XCTAssertEqual(session.mode, .stopped)
@@ -265,6 +266,12 @@ final class ScreenSessionTests: XCTestCase {
         startRunning()
         decoder.submit(screenTestJPEG(width: 16, height: 8))
         decodeQueue.sync {}
+        XCTAssertEqual(session.mode, .running, "de partida corre")
+        lock.lock()
+        let pending = deliveries.count
+        lock.unlock()
+        XCTAssertEqual(pending, 1, "de partida hay un JPEG decodificado sin entregar")
+        XCTAssertFalse(hasFrame())
         session.enterBackground()
         flushDecoder()
         XCTAssertFalse(hasFrame())
@@ -370,6 +377,7 @@ final class ScreenSessionTests: XCTestCase {
     func testBackgroundWhilePausedDoesNotResume() {
         startRunning()
         session.pause()
+        XCTAssertEqual(session.mode, .paused, "de partida está en pausa")
         goBackground()
         XCTAssertNotEqual(session.mode, .suspended)
         let fresh = comeBack()
@@ -379,6 +387,7 @@ final class ScreenSessionTests: XCTestCase {
 
     func testBackgroundWhileStoppedDoesNotResume() {
         connect()
+        XCTAssertEqual(session.mode, .stopped, "de partida está detenida")
         goBackground()
         XCTAssertEqual(session.mode, .stopped)
         let fresh = comeBack()
@@ -398,6 +407,7 @@ final class ScreenSessionTests: XCTestCase {
     func testStopWhileSuspendedCancelsTheResume() {
         startRunning()
         goBackground()
+        XCTAssertEqual(session.mode, .suspended, "de partida hay una reanudación pendiente")
         session.stop()
         assertNoResume()
     }
@@ -405,6 +415,7 @@ final class ScreenSessionTests: XCTestCase {
     func testDeviceChangeWhileSuspendedCancelsTheResume() {
         startRunning()
         goBackground()
+        XCTAssertEqual(session.mode, .suspended, "de partida hay una reanudación pendiente")
         session.connection(h.conn, didChangeTarget: Harness.deviceB)
         assertNoResume()
     }
@@ -424,6 +435,7 @@ final class ScreenSessionTests: XCTestCase {
     func testMissingTokenWhileSuspendedCancelsTheResume() {
         startRunning()
         goBackground()
+        XCTAssertEqual(session.mode, .suspended, "de partida hay una reanudación pendiente")
         session.enterForeground()
         deliver(.missingToken)
         XCTAssertEqual(session.mode, .stopped)
