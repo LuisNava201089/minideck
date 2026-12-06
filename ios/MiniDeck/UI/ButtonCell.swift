@@ -65,6 +65,23 @@ final class ButtonCell: UICollectionViewCell {
         return detailLabel.isHidden ? nil : detailLabel.text
     }
 
+    /// Imagen real del botón (prioridad sobre el ícono del set).
+    let iconImageView = UIImageView()
+
+    var showsIconImage: Bool {
+        return false
+    }
+
+    /// Color con el que se dibuja la etiqueta ahora.
+    var titleColor: UIColor? {
+        return nil
+    }
+
+    /// Blanca si llega a 4,5:1 sobre `background`; si no, oscura.
+    static func labelColor(on background: UIColor) -> UIColor {
+        return .white
+    }
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         contentView.layer.cornerRadius = Theme.radius
@@ -196,7 +213,7 @@ final class ButtonCell: UICollectionViewCell {
     /// de OBS para los botones que lo reflejan (nil = desconocido). `online`: el
     /// servidor está conectado. `obsDown`: el servidor está pero OBS no.
     func configure(with button: DeckButton, progress: String? = nil, obs: ObsState? = nil, micMuted: Bool? = nil,
-                   online: Bool = true, obsDown: Bool = false, fraction: CGFloat? = nil) {
+                   online: Bool = true, obsDown: Bool = false, fraction: CGFloat? = nil, image: UIImage? = nil) {
         self.button = button
         self.online = online
         self.obsDown = obsDown

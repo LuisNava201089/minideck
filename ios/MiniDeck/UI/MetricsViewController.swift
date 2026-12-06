@@ -3,6 +3,26 @@ import UIKit
 /// Vista Métricas: por ahora solo el estado vacío (ícono, título y aviso).
 final class MetricsViewController: UIViewController {
     static let emptyText = "Las métricas llegan en la próxima versión"
+    static let noDataText = "Sin datos del equipo"
+    static let waitingText = "Esperando datos del equipo…"
+
+    private let subscription: MetricsSubscription?
+    /// Tarjetas a la vista (las que tienen algún dato).
+    private(set) var visibleCards: [MetricsCard] = []
+    /// Aviso sin tarjetas ("Sin datos del equipo"); nil con datos.
+    private(set) var statusText: String?
+
+    init(subscription: MetricsSubscription? = nil) {
+        self.subscription = subscription
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) no se usa: la UI es programática")
+    }
+
+    func render(_ display: MetricsSubscription.Display) {
+    }
 
     let emptyLabel = UILabel()
     private let titleLabel = UILabel()

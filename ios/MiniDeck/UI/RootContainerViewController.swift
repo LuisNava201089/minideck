@@ -31,7 +31,11 @@ final class RootContainerViewController: UIViewController, UIScrollViewDelegate,
 
     let deck: DeckViewController
     let screen: ScreenViewController
-    let metrics = MetricsViewController()
+    let metrics: MetricsViewController
+    /// Imágenes reales de los botones (las pide la Botonera, las guarda en disco).
+    let icons: IconImageStore
+    /// Suscripción a las métricas: solo con Métricas a la vista y la app al frente.
+    let metricsSubscription: MetricsSubscription
     let scrollView: UIScrollView = PagingScrollView()
     let bottomBar = BottomBar(titles: Page.allCases.map { $0.title })
     private(set) var currentPage: Page = .deck
@@ -62,7 +66,9 @@ final class RootContainerViewController: UIViewController, UIScrollViewDelegate,
          brightness: BrightnessController = BrightnessController(screen: UIScreen.main),
          stats: AppStats = AppStats(),
          counters: VideoCounters = VideoCounters(),
-         clock: Clock = DispatchClock(queue: .main)) {
+         clock: Clock = DispatchClock(queue: .main),
+         icons: IconImageStore? = nil,
+         metricsSubscription: MetricsSubscription? = nil) {
         let connection = connection ?? DeckConnection.forApp(tokens: tokens)
         let session = screenSession ?? ScreenSession(connection: connection)
         self.store = store
@@ -75,8 +81,19 @@ final class RootContainerViewController: UIViewController, UIScrollViewDelegate,
         self.stats = stats
         self.counters = counters
         lastMode = session.mode
+        // La cola del video se lee, nunca se escribe: solo para el Diagnóstico de íconos.
+        let iconStore = icons ?? IconImageStore(requester: connection, disk: IconDiskCache.appDefault(), clock: clock,
+                                                videoSample: { [counters] in
+            IconImageStore.VideoSample(maxQueued: counters.maxQueued, overflows: counters.overflows)
+        })
+        let subscription = metricsSubscription ?? MetricsSubscription(sender: connection, clock: clock)
+        connection.iconDelegate = iconStore
+        connection.metricsDelegate = subscription
+        self.icons = iconStore
+        self.metricsSubscription = subscription
+        metrics = MetricsViewController(subscription: subscription)
         deck = DeckViewController(store: store, tokens: tokens, brightness: brightness,
-                                  connection: connection, stats: stats)
+                                  connection: connection, stats: stats, icons: iconStore)
         screen = ScreenViewController(session: session, diagnostics: {
             IdleDiagnostics.text(isDisabled: idleTimer.currentValue, launchedAt: launchedAt,
                                  revertCount: idleTimer.revertCount, lastRevert: idleTimer.lastRevert)
@@ -142,6 +159,9 @@ final class RootContainerViewController: UIViewController, UIScrollViewDelegate,
         }
         settings.onChange = { [weak self] in
             self?.applySettings()
+        }
+        icons.onImageReady = { [weak self] hash in
+            self?.deck.iconImageReady(hash)
         }
         session.modeObserver = self
         bottomBar.isLiveDotVisible = session.mode == .running
@@ -341,10 +361,11 @@ final class RootContainerViewController: UIViewController, UIScrollViewDelegate,
         let tokens = self.tokens
         let idle = self.idleTimer
         let launchedAt = self.launchedAt
+        let icons = self.icons
         return DiagnosticsViewController(report: {
             DiagnosticsReport.text(system: SystemSnapshot.current(launchedAt: launchedAt, stats: stats),
                                    session: session, stats: stats, store: store, tokens: tokens,
-                                   idle: idle, launchedAt: launchedAt, counters: counters)
+                                   idle: idle, launchedAt: launchedAt, counters: counters, icons: icons)
         }, copy: { text in
             UIPasteboard.general.string = text
         })

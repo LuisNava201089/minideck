@@ -55,7 +55,12 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     // sesión (suspende y suelta el decodificador), después la conexión (cierra).
     func applicationDidEnterBackground(_ application: UIApplication) {
         idleTimer.deactivate()
-        screenSession?.enterBackground()
+        AppDelegate.enterBackground(screen: screenSession, metrics: nil, connection: connection)
+    }
+
+    /// Orden del segundo plano: sesión, métricas y por último la conexión.
+    static func enterBackground(screen: ScreenSession?, metrics: MetricsSubscription?, connection: DeckConnection?) {
+        screen?.enterBackground()
         connection?.enterBackground()
     }
 

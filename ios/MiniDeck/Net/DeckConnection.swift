@@ -66,6 +66,34 @@ extension DeckScreenDelegate {
     func connection(_ connection: DeckConnection, didChangeTarget target: ConnectionTarget?) {}
 }
 
+/// Imágenes reales de los botones (`iconImage`). Se llama a través de `deliver` (hilo principal).
+protocol DeckIconDelegate: AnyObject {
+    func connection(_ connection: DeckConnection, iconsDidChange state: ConnectionState)
+    /// Hashes válidos y sin repetir de los botones y carpetas del welcome.
+    func connection(_ connection: DeckConnection, wantsIconImages hashes: [String])
+    /// Respuesta a un pedido: `png` sin validar todavía, o `error`.
+    func connection(_ connection: DeckConnection, didReceiveIconImage hash: String?, png: Data?, error: String?)
+}
+
+/// Métricas del equipo. Se llama a través de `deliver` (hilo principal).
+protocol DeckMetricsDelegate: AnyObject {
+    func connection(_ connection: DeckConnection, metricsDidChange state: ConnectionState)
+    func connection(_ connection: DeckConnection, didReceive metrics: HostMetrics)
+    /// El servidor no tiene el módulo de métricas (`metrics_disabled`).
+    func connectionMetricsUnavailable(_ connection: DeckConnection)
+}
+
+/// Quién pide las imágenes (la conexión; en las pruebas, uno falso).
+protocol IconImageRequesting: AnyObject {
+    func requestIconImage(hash: String)
+}
+
+/// Quién manda la suscripción a métricas (la conexión; en las pruebas, uno falso).
+protocol MetricsSending: AnyObject {
+    func subscribeMetrics()
+    func unsubscribeMetrics()
+}
+
 /// Conexión con el servidor y máquina de estados de reconexión.
 ///
 /// Todo el estado vive en `queue` (la misma cola donde corren los callbacks de
@@ -118,6 +146,10 @@ final class DeckConnection {
     weak var delegate: DeckConnectionDelegate?
     /// Igual que `delegate`: se asigna y se lee en el hilo de `deliver`.
     weak var screenDelegate: DeckScreenDelegate?
+    /// Igual que `delegate`: se asigna y se lee en el hilo de `deliver`.
+    weak var iconDelegate: DeckIconDelegate?
+    /// Igual que `delegate`: se asigna y se lee en el hilo de `deliver`.
+    weak var metricsDelegate: DeckMetricsDelegate?
 
     private let clock: Clock
     private let version: String
@@ -267,6 +299,16 @@ final class DeckConnection {
 
     func enterForeground() {
         queue.async { [weak self] in self?.doEnterForeground() }
+    }
+
+    /// Pide la imagen de un botón. Un hash mal formado no sale nunca.
+    func requestIconImage(hash: String) {
+    }
+
+    func subscribeMetrics() {
+    }
+
+    func unsubscribeMetrics() {
     }
 
     // MARK: - Transiciones (en `queue`)
@@ -526,7 +568,7 @@ final class DeckConnection {
                     rejectHandshake(code: code)
                 }
             }
-        case .unknown, .paired:
+        case .iconImage, .metrics, .unknown, .paired:
             break
         }
     }
@@ -768,3 +810,5 @@ final class DeckConnection {
         }
     }
 }
+
+extension DeckConnection: IconImageRequesting, MetricsSending {}

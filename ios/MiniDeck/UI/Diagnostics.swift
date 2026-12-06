@@ -36,7 +36,7 @@ struct SystemSnapshot {
 enum DiagnosticsReport {
     static func text(system: SystemSnapshot, session: ScreenSession, stats: AppStats,
                      store: DeviceStore, tokens: TokenStore, idle: IdleTimerController, launchedAt: Date,
-                     counters: VideoCounters = VideoCounters()) -> String {
+                     counters: VideoCounters = VideoCounters(), icons: IconImageStore? = nil) -> String {
         let video = session.stats
         var lines: [String] = []
 

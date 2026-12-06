@@ -7,6 +7,8 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
     private let tokens: TokenStore
     private let brightness: BrightnessController
     private let connection: DeckConnection
+    /// Imágenes reales de los botones; sin ella, solo los íconos del set.
+    private let icons: IconImageStore?
 
     private(set) var navigator = DeckNavigator()
     /// Multi en curso: id → texto de avance. Vive aquí porque las celdas se reciclan.
@@ -60,7 +62,8 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
 
     /// `connection`: la que comparte con la vista Pantalla. Sin ella crea una propia.
     init(store: DeviceStore, tokens: TokenStore, brightness: BrightnessController = BrightnessController(screen: UIScreen.main),
-         connection: DeckConnection? = nil, stats: AppStats = AppStats()) {
+         connection: DeckConnection? = nil, stats: AppStats = AppStats(), icons: IconImageStore? = nil) {
+        self.icons = icons
         self.store = store
         self.tokens = tokens
         self.brightness = brightness
@@ -529,6 +532,15 @@ final class DeckViewController: UIViewController, UICollectionViewDataSource, UI
         } else {
             messageLabel.text = nil
         }
+    }
+
+    /// Llegó (o se cargó del disco) la imagen `hash`: se redibujan las celdas que la usan.
+    func iconImageReady(_ hash: String) {
+        let paths = collectionView.indexPathsForVisibleItems.filter {
+            $0.item < buttons.count && buttons[$0.item].iconImage == hash
+        }
+        guard !paths.isEmpty else { return }
+        collectionView.reloadItems(at: paths)
     }
 
     // MARK: - Grilla

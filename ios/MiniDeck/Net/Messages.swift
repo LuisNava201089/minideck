@@ -30,9 +30,11 @@ struct DeckButton: Equatable {
     let mic: Bool
     /// Nombre del ícono (ver `Icons.path(named:)`); nil con un servidor anterior.
     let icon: String?
+    /// sha256 de la imagen real del botón (`iconImage`); nil sin imagen o con un hash mal formado.
+    let iconImage: String?
 
     init(id: String, label: String, color: String, kind: Kind = .action, obs: ObsBinding? = nil, mic: Bool = false,
-         icon: String? = nil) {
+         icon: String? = nil, iconImage: String? = nil) {
         self.id = id
         self.label = label
         self.color = color
@@ -40,6 +42,7 @@ struct DeckButton: Equatable {
         self.obs = obs
         self.mic = mic
         self.icon = icon
+        self.iconImage = iconImage
     }
 
     var isMulti: Bool {
@@ -155,6 +158,9 @@ enum ServerMessage: Equatable {
     case error(String, detail: String?)
     /// Respuesta a `pair`: el token para guardar en el Keychain. Nunca se loguea.
     case paired(token: String, host: String)
+    /// Respuesta a un pedido de imagen: `png` sin validar, o `error`. `hash` nil si venía mal formado.
+    case iconImage(hash: String?, png: Data?, error: String?)
+    case metrics(HostMetrics)
     case unknown(String)
 }
 
@@ -211,6 +217,16 @@ enum Messages {
     }
 
     static let ping: [String: Any] = ["type": "ping"]
+
+    /// Tope del base64 de una imagen: 256 KB de PNG son ~342 KB en base64.
+    static let maxIconBase64 = 360_000
+
+    static func iconImage(hash: String) -> [String: Any] {
+        return ["type": "iconImage", "hash": hash]
+    }
+
+    static let metricsSubscribe: [String: Any] = ["type": "metrics_subscribe"]
+    static let metricsUnsubscribe: [String: Any] = ["type": "metrics_unsubscribe"]
 
     /// Pide el espejo de un monitor. Sin `video` llega en JPEG, y fps y calidad
     /// los decide el servidor; con `video`, en H.264 dentro de esa caja.

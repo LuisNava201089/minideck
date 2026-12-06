@@ -30,18 +30,32 @@ final class ScreenshotTests: XCTestCase {
         store.upsert(device)
         store.selectedID = device.id
         let h = Harness()
+        // Una imagen real para el primer botón (prioridad sobre el ícono del set).
+        let shotFolder = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: shotFolder) }
+        let iconStore = IconImageStore(requester: FakeIconRequester(), disk: IconDiskCache(directory: shotFolder),
+                                       clock: FakeClock(), io: { $0() }, main: { $0() })
+        let shotPNG = makeTestPNG(width: 96, height: 96, hue: 0.08)
+        let shotHash = PNGCheck.sha256Hex(shotPNG)
+        iconStore.connectionChanged(connected: true)
+        iconStore.want([shotHash])
+        iconStore.received(hash: shotHash, png: shotPNG, error: nil)
         h.queue.suspend()   // nada de la conexión llega a la vista fuera del hilo principal
         let root = RootContainerViewController(store: store, tokens: FakeTokenStore(),
                                                idleTimer: IdleTimerController(provider: ShotIdleProvider(), clock: FakeClock()),
                                                launchedAt: Date(), connection: h.conn,
                                                screenSession: ScreenSession(connection: h.conn, clock: FakeClock()),
-                                               settings: AppSettings(defaults: defaults), clock: FakeClock())
+                                               settings: AppSettings(defaults: defaults), clock: FakeClock(),
+                                               icons: iconStore)
         root.loadViewIfNeeded()
         h.conn.delegate = h.recorder
+        h.conn.iconDelegate = nil
+        h.conn.metricsDelegate = nil
         h.queue.resume()
         let icons = ["play", "mic-off", "folder", "video", "radio", "zap", "globe", "terminal", "music", "icono-nuevo", "sun"]
         var buttons = icons.enumerated().map { DeckButton(id: "b\($0.offset)", label: $0.element.capitalized,
                                                           color: ["#3B82F6", "#EF4444", "#22C55E", "#A855F7"][$0.offset % 4], icon: $0.element) }
+        buttons[0] = DeckButton(id: "b0", label: "Con imagen", color: "#3B82F6", icon: "play", iconImage: shotHash)
         buttons[2] = DeckButton(id: "f", label: "Carpeta", color: "#F59E0B", kind: .folder([]), icon: "folder")
         buttons[3] = DeckButton(id: "m", label: "Rutina de inicio de transmisión", color: "#22C55E", kind: .multi(steps: 3), icon: "video")
         buttons[4] = DeckButton(id: "s", label: "Transmitir", color: "#EF4444", obs: .stream, icon: "radio")
@@ -55,6 +69,14 @@ final class ScreenshotTests: XCTestCase {
             root.select(page)
             try save(root, name)
         }
+        // Métricas: datos de ejemplo, todo null y sin datos.
+        root.select(.metrics)
+        root.metrics.render(.data(sampleMetrics))
+        try save(root, "metricas-datos")
+        root.metrics.render(.data(HostMetrics()))
+        try save(root, "metricas-todo-null")
+        root.metrics.render(.noData)
+        try save(root, "metricas-sin-datos")
         try save(root.makeSettings(), "ajustes")
         window.isHidden = true
         defaults.removePersistentDomain(forName: "test.shots")
