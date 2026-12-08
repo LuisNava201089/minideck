@@ -59,11 +59,12 @@ describe("XML de la tarea", () => {
     expect(xml).not.toMatch(/HighestAvailable|Password|S4U|ServiceAccount/);
   });
 
-  it("reinicia ante caída: 3 intentos, cada 1 minuto", () => {
-    const restart = element(xml, "RestartOnFailure");
-    expect(restart).not.toBeNull();
-    expect(element(restart!, "Count")).toBe("3");
-    expect(element(restart!, "Interval")).toBe("PT1M");
+  // Comprobado a mano: tras taskkill /F al node la tarea quedó "Listo" con
+  // resultado 1 y no se reinició. El reinicio lo hace el lanzador; dejar aquí
+  // un RestartOnFailure que no actúa solo engaña (y si algún día actuara,
+  // sumaría sus reintentos a los del lanzador).
+  it("sin RestartOnFailure: el reinicio es del lanzador", () => {
+    expect(xml).not.toContain("RestartOnFailure");
   });
 
   it("sin límite de tiempo, con batería y con prioridad normal", () => {
@@ -100,6 +101,76 @@ describe("lanzador C# (fuente)", () => {
     expect(source).toMatch(/WaitForExit\(\)/);
     expect(source).toMatch(/return\s+\w+\.ExitCode/);
     expect(source).toContain("--autostart");
+  });
+
+  // El .cs no corre en vitest (y las pruebas no lanzan procesos reales): la
+  // regla de reinicio se comprueba por la forma del código. La lógica está
+  // aislada en ShouldRestart, sin reloj ni procesos, para que se lea entera.
+  /** El cuerpo de un método por su nombre (hasta la llave que lo cierra). */
+  function method(name: string): string {
+    const start = source.search(new RegExp(`static\\s+[\\w<>?]+\\s+${name}\\s*\\(`));
+    expect(start, name).toBeGreaterThan(-1);
+    let depth = 0;
+    for (let i = source.indexOf("{", start); i < source.length; i++) {
+      if (source[i] === "{") depth++;
+      if (source[i] === "}" && --depth === 0) return source.slice(start, i + 1);
+    }
+    throw new Error(`${name} sin cerrar`);
+  }
+
+  it("reinicio: hasta 3 veces en 10 min, 5 s después de la caída", () => {
+    expect(source).toMatch(/const\s+int\s+MaxRestarts\s*=\s*3\s*;/);
+    expect(source).toMatch(/const\s+int\s+RestartWindowMinutes\s*=\s*10\s*;/);
+    expect(source).toMatch(/const\s+int\s+RestartDelayMs\s*=\s*5000\s*;/);
+    expect(source).toMatch(/Thread\.Sleep\(RestartDelayMs\)/);
+  });
+
+  it("ShouldRestart: con 0 nunca; con error, solo si hubo menos de 3 en la ventana", () => {
+    const body = method("ShouldRestart");
+    // Primero el 0 (autostart:stop): sale sin relanzar.
+    expect(body).toMatch(/if\s*\(\s*exitCode\s*==\s*0\s*\)\s*return\s+false\s*;/);
+    // Olvida los reinicios fuera de la ventana y cuenta los que quedan.
+    expect(body).toMatch(/RemoveAll/);
+    expect(body).toMatch(/TimeSpan\.FromMinutes\(RestartWindowMinutes\)/);
+    expect(body).toMatch(/return\s+\w+\.Count\s*<\s*MaxRestarts\s*;/);
+    // Sin efectos: ni procesos, ni archivos, ni reloj propio.
+    expect(body).not.toMatch(/Process|File|Sleep|DateTime\.(Utc)?Now/);
+  });
+
+  it("el bucle: relanza solo si ShouldRestart lo dice; si no, sale con el código de node", () => {
+    const main = method("Main");
+    expect(main).toMatch(/while\s*\(\s*true\s*\)/);
+    expect(main).toMatch(/if\s*\(\s*!ShouldRestart\(\s*code\s*,/);
+    expect(main).toMatch(/return\s+code\s*;/);
+    // Reloj monótono: un cambio de hora no borra ni inventa reinicios.
+    expect(source).toMatch(/Stopwatch\.StartNew\(\)/);
+    // Cada reinicio se anota antes de dormir y relanzar.
+    const restart = main.slice(main.search(/if\s*\(\s*!ShouldRestart/));
+    const add = restart.search(/\.Add\(/);
+    const log = restart.search(/Log\(/);
+    const sleep = restart.search(/Thread\.Sleep/);
+    expect(add).toBeGreaterThan(-1);
+    expect(log).toBeGreaterThan(-1);
+    expect(add).toBeLessThan(sleep);
+    expect(log).toBeLessThan(sleep);
+  });
+
+  it("log: una línea por reinicio en logs\\minideck.log, UTF-8 con BOM al crear, sin rutas", () => {
+    expect(source).toContain('"logs"');
+    expect(source).toContain('"minideck.log"');
+    const log = method("Log");
+    expect(log).toMatch(/0xEF,\s*0xBB,\s*0xBF|Bom/);
+    expect(log).toMatch(/Length\s*==\s*0/);
+    expect(log).toMatch(/new\s+UTF8Encoding\(\s*false\s*\)/);
+    // La misma fecha que el logger de node (toISOString).
+    expect(source).toContain("yyyy-MM-dd'T'HH:mm:ss.fff'Z'");
+    // Nunca lanza: sin log antes que sin MiniDeck.
+    expect(log).toMatch(/catch/);
+    // Las líneas llevan el código y la cuenta; nunca la ruta de node, del script ni de la carpeta.
+    const calls = source.match(/\bLog\([^;]*;/g) ?? [];
+    expect(calls.length).toBeGreaterThanOrEqual(2);
+    // Fuera del texto entre comillas ("node terminó…" es texto, no la variable).
+    for (const call of calls) expect(call.replace(/"[^"]*"/g, '""')).not.toMatch(/\b(node|script|info|args|workDir)\b/);
   });
 
   it("C# 5 (el csc del .NET Framework): sin interpolación ni =>", () => {
@@ -201,7 +272,7 @@ describe("autostart:install", () => {
     expect(create.args).toEqual(["/Create", "/TN", TASK_NAME, "/XML", join(launcherDir, "tarea.xml"), "/F"]);
     expect(element(create.xml!, "Command")).toBe(join(launcherDir, LAUNCHER_EXE));
     expect(element(create.xml!, "Delay")).toBe("PT20S");
-    expect(element(create.xml!, "Count")).toBe("3");
+    expect(create.xml).not.toContain("RestartOnFailure");
 
     // Queda solo el lanzador: ni el XML ni el temporal de la compilación.
     expect(readdirSync(launcherDir)).toEqual([LAUNCHER_EXE]);
@@ -291,6 +362,26 @@ describe("autostart:remove", () => {
     const { tools, calls } = fakeAutostart({ query: 1 });
     expect(tools.remove()).toMatchObject({ existed: false });
     expect(calls.map((call) => call.args[0])).toEqual(["/Query"]);
+  });
+});
+
+describe("isInstalled (para los mensajes de cómo arrancar)", () => {
+  it("schtasks /Query de la tarea, con argumentos fijos y solo eso", () => {
+    const { tools, calls } = fakeAutostart();
+    expect(tools.isInstalled()).toBe(true);
+    expect(calls.map((call) => call.args)).toEqual([["/Query", "/TN", TASK_NAME]]);
+    expect(calls[0]!.command.toLowerCase()).toMatch(/[\\/]system32[\\/]schtasks\.exe$/);
+  });
+
+  it("sin tarea, o si schtasks no se pudo correr: no instalada", () => {
+    expect(fakeAutostart({ query: 1 }).tools.isInstalled()).toBe(false);
+    const broken = createWindowsAutostart({
+      env: { WINDIR: "C:\\Windows" },
+      account: () => "x",
+      runSync: () => ({ status: null, error: new Error("ENOENT") }),
+      runOutput: () => ({ status: 0, stdout: "" }),
+    });
+    expect(broken.isInstalled()).toBe(false);
   });
 });
 
@@ -385,6 +476,7 @@ describe("npm run autostart:* (CLI)", () => {
       autostart: {
         install: (spec: AutostartInstall) => (seen.push(spec), { ok: true as const }),
         remove: () => ({ existed: true }),
+        isInstalled: () => true,
         endTask: () => {},
         isNodeProcess: () => false,
         killTree: () => false,
@@ -409,6 +501,7 @@ describe("npm run autostart:* (CLI)", () => {
       autostart: {
         install: () => ({ ok: false as const, reason: "motivo de prueba" }),
         remove: () => ({ existed: false }),
+        isInstalled: () => false,
         endTask: () => {},
         isNodeProcess: () => false,
         killTree: () => false,

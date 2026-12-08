@@ -49,6 +49,8 @@ export interface AutostartTools {
   install(spec: AutostartInstall): { ok: true } | { ok: false; reason: string };
   /** Quita la tarea y el lanzador. existed: si había tarea. error: no se pudo quitar. note: aviso. */
   remove(): { existed: boolean; error?: string; note?: string };
+  /** true si la tarea está creada (para decir cómo arrancarla). No lanza. */
+  isInstalled(): boolean;
   /** Termina la tarea en curso (para que no cuente como caída). No lanza. */
   endTask(): void;
   /** true si el PID es un node.exe vivo. */

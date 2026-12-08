@@ -5,7 +5,9 @@
 // Por qué un lanzador: node.exe es un programa de consola y, lanzado directo
 // por la tarea, abre una ventana. El lanzador es de tipo ventana (winexe, sin
 // consola), arranca node con CreateNoWindow, espera a que termine y devuelve
-// su código de salida (la tarea reintenta si no es 0).
+// su código de salida. Si node se cae (código distinto de 0) el propio lanzador
+// lo relanza: el RestartOnFailure de la tarea no actúa cuando el programa ya
+// arrancó y después sale con error (comprobado con taskkill /F al node).
 //
 // Todo con argumentos fijos y sin shell. Si algo falla no queda nada a medias.
 import { spawnSync } from "node:child_process";
@@ -45,7 +47,7 @@ function quoted(path: string): string {
 
 /**
  * La tarea en XML (lo que schtasks /XML espera). Con flags de línea no se
- * puede quitar el límite de 72 h, permitir batería ni pedir el reinicio.
+ * puede quitar el límite de 72 h ni permitir batería.
  */
 export function taskXml(spec: TaskSpec): string {
   const user = xmlEscape(spec.userId);
@@ -92,11 +94,7 @@ export function taskXml(spec: TaskSpec): string {
     "    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
     // 4 = prioridad normal. La de por defecto (7) es "bajo lo normal" y la heredaría node.
     "    <Priority>4</Priority>",
-    // Caída (código distinto de 0): hasta 3 reintentos, uno por minuto.
-    "    <RestartOnFailure>",
-    "      <Interval>PT1M</Interval>",
-    "      <Count>3</Count>",
-    "    </RestartOnFailure>",
+    // Sin RestartOnFailure: no actúa si el lanzador ya arrancó; reinicia el lanzador (ver MiniDeckOculto.cs).
     "  </Settings>",
     '  <Actions Context="Author">',
     "    <Exec>",
@@ -273,6 +271,11 @@ export function createWindowsAutostart(deps: WindowsAutostartDeps): AutostartToo
         }
       }
       return note === undefined ? { existed } : { existed, note };
+    },
+
+    isInstalled() {
+      const result = deps.runSync(schtasks, ["/Query", "/TN", TASK_NAME]);
+      return !result.error && result.status === 0;
     },
 
     endTask() {

@@ -629,7 +629,7 @@ export function start(options: StartOptions): Server {
  * cierre de la consola (SIGHUP). Todas cierran el servidor antes de salir.
  */
 export function run(options: StartOptions): Server {
-  // Sale con 0: para la tarea programada es "detenido en orden", no una caída que reintentar.
+  // Sale con 0: para el lanzador de la tarea es "detenido en orden", no una caída que relanzar.
   const stop = (): void => {
     server.close();
     process.exit(0);
@@ -837,7 +837,7 @@ export function main(argv: string[], deps: MainDeps): Promise<void> {
       (running) => {
         if (!running) return launch();
         // Con 0: no es un error (y npm no agrega su "Lifecycle script failed"),
-        // y la tarea programada no lo toma como una caída que reintentar.
+        // y el lanzador de la tarea no lo toma como una caída que relanzar.
         print(runningMessage(mode));
         exit(0);
       },
@@ -868,7 +868,7 @@ if (import.meta.main) {
   });
   if (runModeOf(process.argv.slice(2)) === "autostart") {
     // Sin consola a la vista: un error fatal queda en el log (sin rutas) y sale
-    // con 1, que la tarea programada toma como caída y reintenta.
+    // con 1, que el lanzador de la tarea toma como caída y relanza (ver MiniDeckOculto.cs).
     process.on("uncaughtException", (err) => {
       fileLogger?.write(`Error fatal: ${safeMessage(err)}`);
       process.exit(1);

@@ -45,6 +45,17 @@ const DECK_TOKEN = newToken();
 const PANEL_TOKEN = "Abc_-123".repeat(5) + "xyz";
 const PANEL_URL = `http://127.0.0.1:47801/${PANEL_TOKEN}/`;
 
+/** El BOM de UTF-8 tal como lo deja readFileSync(…, "utf8"). */
+const BOM = "﻿";
+const BOM_BYTES = [0xef, 0xbb, 0xbf];
+
+/** Cuántas veces aparece el BOM en el archivo (en bytes). */
+function bomCount(bytes: Buffer): number {
+  let count = 0;
+  for (let at = bytes.indexOf(Buffer.from(BOM_BYTES)); at !== -1; at = bytes.indexOf(Buffer.from(BOM_BYTES), at + 1)) count++;
+  return count;
+}
+
 describe("redact", () => {
   it("los formatos de token, la URL del panel y los códigos, aunque nadie los avise", () => {
     expect(PANEL_TOKEN).toHaveLength(43);
@@ -113,7 +124,7 @@ describe("createFileLogger", () => {
     logger.write("[2026-12-08T10:00:00.000Z] segunda con fecha propia");
     const text = readFileSync(join(dir, LOG_FILE), "utf8");
     expect(text).toBe(
-      "2026-12-08T10:20:30.456Z primera\n2026-12-08T10:20:30.456Z segunda con fecha propia\n",
+      BOM + "2026-12-08T10:20:30.456Z primera\n2026-12-08T10:20:30.456Z segunda con fecha propia\n",
     );
   });
 
@@ -121,7 +132,7 @@ describe("createFileLogger", () => {
     const dir = join(tempDir(), LOGS_DIR);
     const logger = createFileLogger({ dir, now: () => new Date(0) });
     logger.write("uno\ndos\r\ntres");
-    expect(readFileSync(join(dir, LOG_FILE), "utf8")).toBe("1970-01-01T00:00:00.000Z uno dos tres\n");
+    expect(readFileSync(join(dir, LOG_FILE), "utf8")).toBe(BOM + "1970-01-01T00:00:00.000Z uno dos tres\n");
   });
 
   it("secret(): ignora valores cortos (no borra números cualquiera)", () => {
@@ -130,7 +141,7 @@ describe("createFileLogger", () => {
     logger.secret("12");
     logger.secret("482913");
     logger.write("Botones: 12, código viejo 482913x");
-    expect(readFileSync(join(dir, LOG_FILE), "utf8")).toBe(`1970-01-01T00:00:00.000Z Botones: 12, código viejo ${REDACTED}x\n`);
+    expect(readFileSync(join(dir, LOG_FILE), "utf8")).toBe(BOM + `1970-01-01T00:00:00.000Z Botones: 12, código viejo ${REDACTED}x\n`);
   });
 
   it("secret(): recuerda los últimos 64 (el más viejo se olvida)", () => {
@@ -138,7 +149,7 @@ describe("createFileLogger", () => {
     const logger = createFileLogger({ dir, now: () => new Date(0) });
     for (let i = 0; i <= 64; i++) logger.secret(`s3cr${String(i).padStart(3, "0")}`);
     logger.write("s3cr000 s3cr001 s3cr064");
-    expect(readFileSync(join(dir, LOG_FILE), "utf8")).toBe(`1970-01-01T00:00:00.000Z s3cr000 ${REDACTED} ${REDACTED}\n`);
+    expect(readFileSync(join(dir, LOG_FILE), "utf8")).toBe(BOM + `1970-01-01T00:00:00.000Z s3cr000 ${REDACTED} ${REDACTED}\n`);
   });
 
   it("rota por tamaño: minideck.log, .1 y .2, nunca más", () => {
@@ -155,6 +166,49 @@ describe("createFileLogger", () => {
     const lastOlder = Number(/(\d{3}) x+\n$/.exec(older)![1]);
     const firstNew = Number(/número (\d{3})/.exec(readFileSync(join(dir, LOG_FILE), "utf8"))![1]);
     expect(lastOlder + 1).toBe(firstNew);
+  });
+
+  // PowerShell 5.1 (Get-Content sin -Encoding) lee un archivo sin BOM como
+  // ANSI y rompe las tildes. Con BOM lo lee como UTF-8.
+  it("UTF-8 con BOM al crear el archivo: una vez, al principio, no en cada línea", () => {
+    const dir = join(tempDir(), LOGS_DIR);
+    const logger = createFileLogger({ dir, now: () => new Date(0) });
+    logger.write("código de salida, canción");
+    logger.write("segunda");
+    const bytes = readFileSync(join(dir, LOG_FILE));
+    expect([...bytes.subarray(0, 3)]).toEqual(BOM_BYTES);
+    expect(bomCount(bytes)).toBe(1);
+    expect(bytes.subarray(3).toString("utf8")).toBe(
+      "1970-01-01T00:00:00.000Z código de salida, canción\n1970-01-01T00:00:00.000Z segunda\n",
+    );
+  });
+
+  it("cada archivo rotado empieza con su BOM (una sola vez) y respeta el tope", () => {
+    const dir = join(tempDir(), LOGS_DIR);
+    const logger = createFileLogger({ dir, maxBytes: 200, now: () => new Date(0) });
+    for (let i = 0; i < 60; i++) logger.write(`línea ${String(i).padStart(3, "0")} ${"x".repeat(20)}`);
+    expect(readdirSync(dir).sort()).toEqual([LOG_FILE, `${LOG_FILE}.1`, `${LOG_FILE}.2`]);
+    for (const name of readdirSync(dir)) {
+      const bytes = readFileSync(join(dir, name));
+      expect([...bytes.subarray(0, 3)], name).toEqual(BOM_BYTES);
+      expect(bomCount(bytes), name).toBe(1);
+      expect(bytes.length, name).toBeLessThanOrEqual(200);
+    }
+  });
+
+  it("archivo que ya existe vacío: recibe el BOM; con contenido (log viejo): se anexa sin BOM en el medio", () => {
+    const root = tempDir();
+    const empty = join(root, "vacio");
+    mkdirSync(empty);
+    writeFileSync(join(empty, LOG_FILE), "");
+    createFileLogger({ dir: empty, now: () => new Date(0) }).write("hola");
+    expect(readFileSync(join(empty, LOG_FILE), "utf8")).toBe(BOM + "1970-01-01T00:00:00.000Z hola\n");
+
+    const old = join(root, "viejo");
+    mkdirSync(old);
+    writeFileSync(join(old, LOG_FILE), "línea vieja\n");
+    createFileLogger({ dir: old, now: () => new Date(0) }).write("nueva");
+    expect(bomCount(readFileSync(join(old, LOG_FILE)))).toBe(0);
   });
 
   it("el tope por defecto es 5 MB", () => {

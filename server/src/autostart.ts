@@ -39,6 +39,13 @@ export interface CliDeps {
 
 const USAGE = "Uso: npm run autostart:install | autostart:remove | autostart:stop | abrir-panel";
 const ONLY_WINDOWS = "El arranque con la sesión es solo Windows por ahora.";
+const START_TASK = "Arráncalo con: schtasks /Run /TN MiniDeck";
+const START_NPM = "Arráncalo con: npm start";
+
+/** Cómo arrancarlo de nuevo: la tarea si está instalada (mismo modo sin ventana), si no npm start. */
+function startHint(deps: CliDeps): string {
+  return deps.platform.autostart?.isInstalled() === true ? START_TASK : START_NPM;
+}
 
 export async function cli(command: string | undefined, deps: CliDeps): Promise<number> {
   switch (command) {
@@ -122,6 +129,7 @@ async function stop(deps: CliDeps): Promise<number> {
       return 1;
     }
     deps.print("MiniDeck no está corriendo.");
+    deps.print(startHint(deps));
     return 0;
   }
   const autostart = record?.autostart === true;
@@ -130,15 +138,17 @@ async function stop(deps: CliDeps): Promise<number> {
     removePidFile(dir, pid);
     removePanelUrl(dir);
   };
+  const stopped = (line: string): number => {
+    cleanup();
+    deps.print(line);
+    deps.print(startHint(deps));
+    return 0;
+  };
 
   // 1) En orden: el propio MiniDeck mata nvidia-smi, el PowerShell de red, el micrófono y ffmpeg, y sale con 0.
   const url = readPanelUrl(dir);
   if (url !== null) await deps.requestShutdown(url).catch(() => false);
-  if (await waitGone(deps, pid)) {
-    cleanup();
-    deps.print(`MiniDeck detenido.${again}`);
-    return 0;
-  }
+  if (await waitGone(deps, pid)) return stopped(`MiniDeck detenido.${again}`);
 
   // 2) A la fuerza, solo sobre ese PID y solo si de verdad es node.exe.
   const tools = deps.platform.autostart;
@@ -150,22 +160,18 @@ async function stop(deps: CliDeps): Promise<number> {
     deps.printError("El proceso anotado ya no es node.exe (no es MiniDeck): no se toca.");
     return 1;
   }
-  // Primero la tarea: así su fin no cuenta como caída y no se reintenta.
+  // Primero la tarea: termina el lanzador, que si no relanzaría node al verlo morir.
   if (autostart) tools.endTask();
   // /T: el árbol entero, con nvidia-smi y el PowerShell de red si siguen vivos.
   tools.killTree(pid);
-  if (await waitGone(deps, pid)) {
-    cleanup();
-    deps.print(`MiniDeck detenido a la fuerza (no respondió al cierre ordenado).${again}`);
-    return 0;
-  }
+  if (await waitGone(deps, pid)) return stopped(`MiniDeck detenido a la fuerza (no respondió al cierre ordenado).${again}`);
   deps.printError("MiniDeck no se detuvo ni a la fuerza. Ciérralo desde el Administrador de tareas (node.exe).");
   return 1;
 }
 
 async function openPanel(deps: CliDeps): Promise<number> {
   if (livePid(deps.dir, deps.probe) === null) {
-    deps.printError("MiniDeck no está corriendo. Arráncalo con npm start, o inicia sesión de nuevo si tiene el arranque con Windows.");
+    deps.printError(`MiniDeck no está corriendo. ${startHint(deps)}`);
     return 1;
   }
   const url = readPanelUrl(deps.dir);

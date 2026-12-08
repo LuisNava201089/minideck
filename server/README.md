@@ -315,7 +315,7 @@ Para probar sin cerrar la sesión, tras instalar: `schtasks /Run /TN MiniDeck`.
 
 - disparador: al iniciar sesión **tu** cuenta, con 20 s de espera; corre solo con la sesión iniciada (`InteractiveToken`) y sin admin (`LeastPrivilege`);
 - sin límite de tiempo (el de Windows por defecto la mataría a las 72 h), también con batería, prioridad normal;
-- si node cae (sale con un código distinto de 0), Windows reintenta hasta 3 veces, una por minuto. Detenerlo con `autostart:stop` sale con 0 y no se reintenta;
+- si node cae (sale con un código distinto de 0), **el lanzador** lo relanza a los 5 s, hasta 3 veces en 10 minutos; si se cae una cuarta vez en esa ventana, se rinde y la tarea queda con ese código. Cada reinicio deja una línea en `logs/minideck.log`. Detenerlo con `autostart:stop` sale con 0 y no se relanza. La tarea no usa el reinicio de Windows (RestartOnFailure): no actúa cuando el programa ya arrancó y después falla;
 - usa el `node.exe` y la ruta del repo de cuando corriste `autostart:install`: si cambias de versión de node o mueves el repo, vuelve a correrlo.
 
 **Una sola instancia.** Si ya hay un MiniDeck corriendo (su archivo de PID está vivo o el puerto 47800 está ocupado), `npm start`, `npm run panel` y `npm run pair` lo dicen y salen sin arrancar otro. Para emparejar con el de la tarea, usa el botón **Emparejar iPad** de su panel.
@@ -326,7 +326,7 @@ Para probar sin cerrar la sesión, tras instalar: `schtasks /Run /TN MiniDeck`.
 
 - `panel-url.local.json`: la URL del panel con su token, legible solo por tu usuario (`icacls`). Es lo que usa `abrir-panel`. Se borra al cerrar.
 - `minideck.pid.local.json`: el PID del servidor en marcha. Un PID de antes de reiniciar el PC se ignora.
-- `logs/minideck.log`: el log, con la fecha en cada línea. Rota a los 5 MB: `minideck.log`, `minideck.log.1` y `minideck.log.2`. Con `npm start` la consola se ve igual que siempre y el log guarda una copia. **Nunca** lleva el token del iPad, el del panel, los códigos de emparejamiento ni la URL del panel: se quitan antes de escribir (los valores conocidos y todo lo que tenga su forma) y quedan como `[oculto]`. Por eso, en el primer arranque sin consola el token no se muestra en ningún lado: empareja el iPad con un código desde el panel.
+- `logs/minideck.log`: el log, con la fecha en cada línea. Rota a los 5 MB: `minideck.log`, `minideck.log.1` y `minideck.log.2`. Va en UTF-8 con BOM, así `Get-Content` de PowerShell 5.1 lo lee bien sin `-Encoding`. Con `npm start` la consola se ve igual que siempre y el log guarda una copia. **Nunca** lleva el token del iPad, el del panel, los códigos de emparejamiento ni la URL del panel: se quitan antes de escribir (los valores conocidos y todo lo que tenga su forma) y quedan como `[oculto]`. Por eso, en el primer arranque sin consola el token no se muestra en ningún lado: empareja el iPad con un código desde el panel.
 
 ## Cliente de prueba
 

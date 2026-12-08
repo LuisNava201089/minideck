@@ -9,6 +9,13 @@ import { LOG_FILE } from "./data-files.ts";
 export const LOG_MAX_BYTES = 5 * 1024 * 1024;
 /** Archivos en total: minideck.log, minideck.log.1 y minideck.log.2. */
 export const LOG_FILES = 3;
+/**
+ * Al principio de cada archivo nuevo (también los rotados): sin BOM, Get-Content
+ * de PowerShell 5.1 lee el log como ANSI y rompe las tildes. Solo al crear:
+ * un log viejo sin BOM se sigue anexando tal cual.
+ */
+export const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
+
 /** Lo que queda en lugar de un secreto. */
 export const REDACTED = "[oculto]";
 
@@ -94,8 +101,10 @@ export function createFileLogger(options: FileLoggerOptions): FileLogger {
           }
         }
         if (size > 0 && size + bytes.length > maxBytes) rotate();
-        appendFileSync(file, bytes);
-        size += bytes.length;
+        // Archivo nuevo o vacío (también justo después de rotar): primero el BOM.
+        const chunk = size === 0 ? Buffer.concat([UTF8_BOM, bytes]) : bytes;
+        appendFileSync(file, chunk);
+        size += chunk.length;
       } catch {
         // Sin log antes que sin MiniDeck. Se deja de intentar: nada de reintentos por línea.
         broken = true;

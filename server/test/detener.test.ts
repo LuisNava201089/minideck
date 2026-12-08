@@ -157,6 +157,8 @@ interface StopWorld {
   startedAt?: number;
   portBusy?: boolean;
   noPid?: boolean;
+  /** Lo que contesta schtasks /Query: si la tarea MiniDeck está instalada. Default true. */
+  installed?: boolean;
 }
 
 function stopDeps(world: StopWorld) {
@@ -168,6 +170,7 @@ function stopDeps(world: StopWorld) {
   const tools: AutostartTools = {
     install: () => ({ ok: true }),
     remove: () => ({ existed: true }),
+    isInstalled: () => world.installed ?? true,
     endTask: () => void events.push("schtasks /End"),
     isNodeProcess: (pid) => (events.push(`tasklist ${pid}`), world.isNode ?? true),
     killTree: (pid) => {
@@ -256,6 +259,30 @@ describe("npm run autostart:stop", () => {
     expect(events).toEqual([]);
     expect(out.join("\n")).toMatch(/no está corriendo/);
     expect(existsSync(join(dir, PANEL_URL_FILE))).toBe(false);
+  });
+
+  it("con la tarea instalada: detenido y no corriendo dicen cómo arrancar la tarea, no npm start", async () => {
+    for (const world of [{ diesOn: "apagar" as const }, { diesOn: "taskkill" as const }, { diesOn: "nunca" as const, noPid: true }]) {
+      const { deps, out } = stopDeps({ ...world, installed: true });
+      expect(await cli("stop", deps)).toBe(0);
+      const text = out.join("\n");
+      expect(text, world.diesOn).toContain("Arráncalo con: schtasks /Run /TN MiniDeck");
+      expect(text, world.diesOn).not.toContain("npm start");
+    }
+  });
+
+  it("sin la tarea (o sin herramientas de arranque): dicen npm start", async () => {
+    for (const world of [
+      { diesOn: "apagar" as const, installed: false, autostart: false },
+      { diesOn: "nunca" as const, noPid: true, installed: false },
+      { diesOn: "apagar" as const, noTools: true, autostart: false },
+    ]) {
+      const { deps, out } = stopDeps(world);
+      expect(await cli("stop", deps)).toBe(0);
+      const text = out.join("\n");
+      expect(text).toContain("Arráncalo con: npm start");
+      expect(text).not.toContain("schtasks");
+    }
   });
 
   it("PID de antes de reiniciar el PC: es basura, no se mata aunque haya un proceso con ese número", async () => {

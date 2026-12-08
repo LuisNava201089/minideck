@@ -29,13 +29,15 @@ function tempDir(): string {
   return dir;
 }
 
-function fakeWindows() {
+/** installed: lo que contesta schtasks /Query /TN MiniDeck (falso: nada real). */
+function fakeWindows(installed = true) {
   const runs: string[][] = [];
   const platform = createWindowsPlatform({
     account: "EQUIPO-DE-PRUEBA\\usuario-de-prueba",
     env: {},
     runSync: (_command, args) => {
       runs.push(args);
+      if (args[0] === "/Query") return { status: installed ? 0 : 1 };
       return { status: 0 };
     },
     loadRobot: () => {
@@ -200,14 +202,14 @@ describe("start() con runtimeFiles", () => {
 
 const HOUR = 3_600_000;
 
-function openDeps(dir: string, alive = true): CliDeps & { out: string[]; err: string[]; opened: string[] } {
+function openDeps(dir: string, alive = true, installed = true): CliDeps & { out: string[]; err: string[]; opened: string[] } {
   const out: string[] = [];
   const err: string[] = [];
   const opened: string[] = [];
   return {
     dir,
     appDir: APP_DIR,
-    platform: fakeWindows().platform,
+    platform: fakeWindows(installed).platform,
     print: (line) => out.push(line),
     printError: (line) => err.push(line),
     probe: { now: () => 10 * HOUR, uptimeMs: () => 5 * HOUR, isAlive: () => alive, probePort: async () => false, selfPid: 1 },
@@ -245,6 +247,24 @@ describe("npm run abrir-panel", () => {
     const stale = openDeps(dir, true);
     expect(await cli("abrir-panel", stale)).toBe(1);
     expect(stale.opened).toEqual([]);
+  });
+
+  it("sin MiniDeck corriendo y con la tarea instalada: dice cómo arrancar la tarea, no npm start", async () => {
+    const dir = tempDir();
+    const deps = openDeps(dir, false, true);
+    expect(await cli("abrir-panel", deps)).toBe(1);
+    const text = deps.err.join("\n");
+    expect(text).toContain("Arráncalo con: schtasks /Run /TN MiniDeck");
+    expect(text).not.toContain("npm start");
+  });
+
+  it("sin MiniDeck corriendo y sin la tarea: dice npm start", async () => {
+    const dir = tempDir();
+    const deps = openDeps(dir, false, false);
+    expect(await cli("abrir-panel", deps)).toBe(1);
+    const text = deps.err.join("\n");
+    expect(text).toContain("Arráncalo con: npm start");
+    expect(text).not.toContain("schtasks");
   });
 
   it("corriendo pero sin URL válida (panel apagado o archivo tocado): no abre nada", async () => {
