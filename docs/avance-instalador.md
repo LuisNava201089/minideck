@@ -1,8 +1,8 @@
 # Avance del instalador
 
-Lo actualiza el piloto automático (ver `docs/plan-instalador.md`, punto 10) después de cada paso. Para retomar si se corta: la primera fila que no esté `LISTO` es la siguiente.
+Lo actualiza el piloto automático (ver `docs/plan-instalador.md`, punto 10) después de cada paso. Para retomar si se corta: la primera fila que no esté `LISTO` (ni `OPCIONAL (no bloquea)`) es la siguiente.
 
-Estados: `PENDIENTE` · `EN CURSO` · `EN REVISIÓN` (construida, espera a su verificador) · `LISTO` · `NO LISTO` · `DETENIDO` (con motivo) · `ESPERA A LUIS` (pasos U).
+Estados: `PENDIENTE` · `EN CURSO` · `EN REVISIÓN` (construida, espera a su verificador) · `LISTO` · `NO LISTO` · `DETENIDO` (con motivo) · `ESPERA A LUIS` (pasos U) · `OPCIONAL (no bloquea)` (U1: el piloto la salta).
 
 Solo estado, commit y veredicto: aquí no van reportes de los constructores (los verificadores no leen este archivo).
 
@@ -16,16 +16,17 @@ Solo estado, commit y veredicto: aquí no van reportes de los constructores (los
 | I4 | Ícono propio y generador `.ico` | PENDIENTE | — | — | — | — | — |
 | I5 | Bandeja C# | PENDIENTE | — | — | — | — | — |
 | I6 | Construcción de `dist\` y CI de Windows | PENDIENTE | — | — | — | — | — |
-| U0 | Luis instala Inno Setup 6 (anota la versión aquí) | PENDIENTE | — | — | — | — | — |
+| U0 | Luis instala Inno Setup 7 (anota la versión aquí) | PENDIENTE | — | — | — | — | — |
 | I7 | Instalador Inno y archivo de Sandbox | PENDIENTE | — | — | — | — | — |
-| V-I | Verificador del instalador (inicio de I4..fin de I7) | PENDIENTE | — | — | 0 | — | — |
-| U1 | Luis: prueba en Windows Sandbox (pasos que fallaron y respuesta del paso 4) | PENDIENTE | — | — | — | — | — |
+| I7b | Prueba de instalación en CI (job "instalar") | PENDIENTE | — | — | — | — | — |
+| V-I | Verificador del instalador (inicio de I4..fin de I7b) | PENDIENTE | — | — | 0 | — | — |
+| U1 | Luis: prueba en Windows Sandbox (pasos que fallaron y respuesta del paso 4) | OPCIONAL (no bloquea) | — | — | — | — | — |
 | I8 | Documentación y cierre del ADR | PENDIENTE | — | — | — | — | — |
-| U2 | Luis: instalar en el PC real y probar (pasos que fallaron) | PENDIENTE | — | — | — | — | — |
+| U2 | Luis: instalar en el PC real y probar (pasos que fallaron y respuesta del paso 9) | PENDIENTE | — | — | — | — | — |
 
 ## Rangos para los verificadores
 
 El piloto los completa al llegar a cada verificador.
 
 - V-S: `8eb7bf6` .. `<último commit de I3>`
-- V-I: `<primer commit de I4>` .. `<último commit de I7>`
+- V-I: `<primer commit de I4>` .. `<último commit de I7b>`

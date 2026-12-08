@@ -195,7 +195,7 @@ Entre el ADR y hoy se construyeron S1–S3 y la sesión **S** (arranque simple c
 **8. Ícono propio** dibujado en `installer/icono/minideck.svg` (solo `rect` con `rx` y `circle`, sin marcas ni íconos ajenos). `installer/icono/generar-ico.mjs` (sin dependencias) lo rasteriza con supermuestreo 4×4 a 16, 20, 24, 32, 40, 48, 64 y 256 px y arma un `.ico` con entradas PNG. El `.ico` **no se versiona** (`*.ico` al `.gitignore` y a `binarios.yml`): se genera en cada build; dos corridas con el mismo node dan los mismos bytes.
 - En contra: un rasterizador propio solo entiende ese subconjunto de SVG; si el diseño crece, hay que ampliarlo. Bajar una librería de SVG traería dependencias opacas al build.
 
-**9. Construcción: en el PC, con Inno Setup 6 de versión fijada; el CI de Windows la ensaya sin publicar.** `npm run instalador` (en `installer/`) baja node con versión y SHA256 constantes, arma `dist\MiniDeck\` por lista blanca, compila la bandeja, genera el `.ico` y llama a ISCC. Un workflow `instalador.yml` en `windows-latest` corre las pruebas de `installer/` y el build con `--sin-iscc` (todo menos ISCC) y **nunca sube artefactos**. Construir en el PC evita la marca de descarga (sin SmartScreen) y el repo público no distribuye ejecutables.
+**9. Construcción: en el PC, con Inno Setup 7 (7.1 o posterior; corrección C1 del 2026-12-08, antes decía 6); el CI de Windows la ensaya sin publicar.** `npm run instalador` (en `installer/`) baja node con versión y SHA256 constantes, arma `dist\MiniDeck\` por lista blanca, compila la bandeja, genera el `.ico` y llama a ISCC. Un workflow `instalador.yml` en `windows-latest` corre las pruebas de `installer/` y el build con `--sin-iscc` (todo menos ISCC) y **nunca sube artefactos**; su job "instalar" (I7b) instala Inno Setup 7 de versión fija, construye el instalador y lo instala, actualiza y desinstala en el runner con datos ficticios. Construir en el PC evita la marca de descarga (sin SmartScreen) y el repo público no distribuye ejecutables.
 - En contra: el instalador que usa Luis no sale de un entorno limpio; un PC comprometido produciría un instalador comprometido. Se acepta para un instalador de uso propio; si algún día se distribuye, se construye en CI y se firma.
 
 **10. Datos al desinstalar: se conservan por defecto.** El desinstalador pregunta "¿Borrar también tu configuración y el emparejamiento del iPad?" con **No** por defecto (y No en modo silencioso). Si dice Sí, corre `runtime\node.exe app\src\index.ts --data-dir %APPDATA%\MiniDeck --borrar-datos` **antes** de borrar el programa: solo borra nombres de la lista de `src/data-files.ts` y la carpeta si queda vacía; lo ajeno se queda.
@@ -205,8 +205,8 @@ Entre el ADR y hoy se construyeron S1–S3 y la sesión **S** (arranque simple c
 
 ### Lo que sigue siendo NO SÉ
 
-- Si la regla de bloqueo suprime el aviso de firewall de Windows en red pública (Sandbox, U1).
+- Si la regla de bloqueo suprime el aviso de firewall de Windows en red pública (U2, paso 9; U1 en Sandbox pasó a opcional).
 - Si `SILENT_BREAKAWAY_OK` en el Job de la bandeja, junto con el Job anidado de libuv, deja fuera de verdad a las apps que abre el deck (prueba manual en el PC, U2: OBS sigue abierto tras Salir).
-- Si `windows-latest` trae Inno Setup instalado (el CI de I6 solo informa si lo trae; nunca compila el instalador).
-- Si Windows Sandbox está activado en el PC de Luis (activarlo pide admin y reinicio: lo hace Luis, ver U1).
+- Si `windows-latest` trae Inno Setup instalado (el CI de I6 solo informa si lo trae; desde I7b el job "instalar" instala Inno Setup 7 de versión fija y no depende de eso).
+- Si Windows Sandbox está activado en el PC de Luis (activarlo pide admin y reinicio: lo hace Luis, ver U1, que es opcional).
 - Si los verificadores A y B del plan original corrieron: no hay commits suyos en el historial. El verificador del servidor (V-S) cubre desde `8eb7bf6` para cerrar ese hueco.

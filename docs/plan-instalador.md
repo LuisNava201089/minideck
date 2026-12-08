@@ -80,7 +80,7 @@ La red de Luis hoy está en perfil **Público**. Decisión (argumento en contra 
 - **Herramientas fijadas:**
   - node del runtime: **v26.14.0** (la misma que se usa hoy para desarrollar y probar), `node-v26.14.0-win-x64.zip`. Versión y SHA256 son constantes en `installer/versiones.mjs`. El SHA256 se toma una vez de `https://nodejs.org/dist/v26.14.0/SHASUMS256.txt` en I6 y queda versionado; el build **no** baja SHASUMS en cada corrida y falla si el hash no coincide. Caché en `installer/.cache/` (ignorada).
   - Bandeja: `csc.exe` de `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319` (C# 5).
-  - Instalador: **Inno Setup 6**; el build exige que ISCC diga "Inno Setup 6." y anota la versión exacta en su salida. Lo instala Luis (U0).
+  - Instalador: **Inno Setup 7** (7.1.1 o posterior; la 7 es la que recomienda jrsoftware.org desde 2026); el build busca ISCC en la variable `ISCC`, `%ProgramFiles%\Inno Setup 7\ISCC.exe`, `%ProgramFiles(x86)%\Inno Setup 7\ISCC.exe` y `%LOCALAPPDATA%\Programs\Inno Setup 7\ISCC.exe`, exige que diga "Inno Setup 7." y anota la versión exacta en su salida. Lo instala Luis (U0); el CI lo instala con versión fija (I7b).
   - Dependencias de node: `npm ci --omit=dev --ignore-scripts` (sin scripts de instalación; robotjs usa su prebuild N-API y el build comprueba que carga con el node incluido).
 - **Qué entra (lista blanca):**
   ```
@@ -120,14 +120,15 @@ La red de Luis hoy está en perfil **Público**. Decisión (argumento en contra 
 | I4 | Ícono propio y su generador | `installer/icono/`, `.gitignore`, `binarios.yml` | — |
 | I5 | Bandeja C# | `installer/bandeja/`, `installer/test/` | — |
 | I6 | Construcción: `dist\` por lista blanca, node fijado, CI de Windows | `installer/construir.mjs`, `installer/versiones.mjs`, `.github/workflows/instalador.yml` | — |
-| U0 | Luis instala Inno Setup 6 | — | **Sí** |
+| U0 | Luis instala Inno Setup 7 | — | **Sí** |
 | I7 | Instalador Inno + archivo de Windows Sandbox | `installer/MiniDeck.iss`, `installer/sandbox/` | — |
-| V-I | **Verificador del instalador** (inicio de I4..fin de I7) | solo lectura | — |
-| U1 | Prueba en Windows Sandbox | — | **Sí** (UAC, activar Sandbox) |
+| I7b | Prueba de instalación en CI (instalar, actualizar, desinstalar en `windows-latest`) | `.github/workflows/instalador.yml`, `installer/ci/` | — |
+| V-I | **Verificador del instalador** (inicio de I4..fin de I7b) | solo lectura | — |
+| U1 | Prueba en Windows Sandbox — **OPCIONAL (no bloquea)** | — | Opcional (UAC, activar Sandbox) |
 | I8 | Documentación y cierre del ADR | `README.md`, `server/README.md`, ADR | — |
 | U2 | Instalar en el PC real y probar | — | **Sí** (UAC, iPad, OBS) |
 
-Estimado: **8 sesiones de construcción + 2 verificadores + 3 pasos de Luis**, más una vuelta de arreglo por cada NO LISTO.
+Estimado: **9 sesiones de construcción + 2 verificadores + 2 pasos obligatorios de Luis** (U1 es opcional), más una vuelta de arreglo por cada NO LISTO.
 
 Modelo: todas las sesiones de construcción usan el agente `constructor` (Opus: varias tocan red, cierre de procesos, permisos o datos, y cada vuelta fallida en I5–I7 le cuesta a Luis una prueba manual). I4 alcanzaría con Sonnet; se usa el mismo agente para no tener dos definiciones. En contra: I4 gasta más tokens de lo necesario. Los verificadores usan el agente `verificador` (Opus, sesión nueva).
 
@@ -385,7 +386,7 @@ Sesión I6 de docs/plan-instalador.md: script de construcción de dist\MiniDeck 
 Lee: CLAUDE.md; docs/plan-instalador.md (punto 6 completo y esta sesión); la decisión 9 de la "Reconciliación 2026-12" del ADR-001; server/package.json; server/src/icons.ts (ICONS_DIR: icons\ queda junto a app\); server/src/buttons.ts (de dónde copia buttons.example.json); installer/README.md; installer/icono/ e installer/bandeja/ (I4 e I5); .github/workflows/binarios.yml.
 
 Tarea:
-1. installer/versiones.mjs: NODE_VERSION = "26.14.0" y NODE_ZIP_SHA256 de node-v26.14.0-win-x64.zip, copiado una vez de https://nodejs.org/dist/v26.14.0/SHASUMS256.txt (anota en el commit de dónde salió). INNO_MAJOR = 6.
+1. installer/versiones.mjs: NODE_VERSION = "26.14.0" y NODE_ZIP_SHA256 de node-v26.14.0-win-x64.zip, copiado una vez de https://nodejs.org/dist/v26.14.0/SHASUMS256.txt (anota en el commit de dónde salió). INNO_MAJOR = 7.
 2. installer/construir.mjs [--sin-iscc]:
    - Borra y crea dist\MiniDeck (solo esa carpeta, comprobando que está dentro del repo).
    - node: usa installer/.cache/node-v26.14.0-win-x64.zip o lo baja por https de nodejs.org; verifica SHA256 contra la constante (si no calza: borra la descarga y falla). Extrae SOLO node.exe y LICENSE (tar.exe de System32 con argumentos fijos, o un lector de zip propio) a runtime\ y LICENCIAS\node.txt.
@@ -395,7 +396,7 @@ Tarea:
    - LICENCIAS\: el LICENSE de cada paquete de app\node_modules de producción y el de icons, más LICENCIAS\LEEME.txt con la lista (paquete, versión, licencia).
    - Revisión de contenido: recorre dist\MiniDeck; falla si hay cualquier archivo fuera de la lista blanca del punto 6 o cualquiera de la lista "nunca entra" (*.local.*, *.bak.json, .env*, logs\, iconos\, test\, tools\, .stryker-tmp\, reports\, ios\, docs\, vitest, typescript, @stryker-mutator).
    - Humo: con runtime\node.exe, import('@jitsi/robotjs') desde app\; y app\src\index.ts --bandeja --solo-local --data-dir <temporal> con un config.local.json de prueba creado por el script (token aleatorio que se tira, port y panelPort libres por encima de 50000): espera panel-url.local.json (máx. 20 s), cierra stdin, exige salida 0, borra la carpeta temporal.
-   - Sin --sin-iscc: busca ISCC (variable ISCC, %LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe, %ProgramFiles(x86)%\Inno Setup 6\ISCC.exe), exige "Inno Setup 6." en su salida y compila installer\MiniDeck.iss SI EXISTE (lo crea I7; si no existe, termina con "dist listo; falta MiniDeck.iss (I7)"). Imprime la ruta relativa y el SHA256 del instalador.
+   - Sin --sin-iscc: busca ISCC (variable ISCC, %ProgramFiles%\Inno Setup 7\ISCC.exe, %ProgramFiles(x86)%\Inno Setup 7\ISCC.exe, %LOCALAPPDATA%\Programs\Inno Setup 7\ISCC.exe), exige "Inno Setup 7." en su salida y compila installer\MiniDeck.iss SI EXISTE (lo crea I7; si no existe, termina con "dist listo; falta MiniDeck.iss (I7)"). Imprime la ruta relativa y el SHA256 del instalador.
    - Mensajes sin rutas de usuario (rutas relativas al repo).
 3. Pruebas (node --test installer/test/), primero: la revisión de contenido rechaza cada patrón de "nunca entra" y un archivo fuera de la lista (carpetas temporales armadas por la prueba); el verificador de SHA256 rechaza un zip alterado; la búsqueda de ISCC usa variables de entorno falsas. Las pruebas no bajan nada ni corren npm.
 4. .github/workflows/instalador.yml: windows-latest; on push y pull_request con paths installer/**, server/**, icons/** y el propio workflow; actions/setup-node con node-version 26.14.0; npm ci en server; node --test installer/test/; node installer/construir.mjs --sin-iscc; un paso que diga si el runner trae ISCC (solo informa). permissions: contents: read. SIN actions/upload-artifact ni ningún paso que publique archivos.
@@ -424,15 +425,17 @@ REGLAS FIJAS (no se negocian):
 
 ---
 
-### U0: Luis instala Inno Setup 6 (en el PC)
+### U0: Luis instala Inno Setup 7 (en el PC)
 
-El piloto se detiene aquí y le pide a Luis:
+El piloto se detiene aquí y le pide a Luis (PowerShell normal):
 
 ```powershell
-winget install --id JRSoftware.InnoSetup -e --scope user
-& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /?
+winget install --id JRSoftware.InnoSetup -e
+$iscc = @("$env:ProgramFiles\Inno Setup 7\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+$iscc
+& $iscc /?
 ```
-Qué debe ver: la segunda línea empieza con `Inno Setup 6 Command-Line Compiler` y una versión `6.x.y`. Si winget lo instaló en `C:\Program Files (x86)\Inno Setup 6\` (instalación para todos, pide UAC), también sirve. Luis anota la versión en `docs/avance-instalador.md` y dice "sigue".
+Qué debe ver: `$iscc` muestra una de las tres rutas, y la salida de `/?` dice `Inno Setup 7` con una versión `7.x.y` (7.1.1 o posterior). Si `$iscc` sale vacío, winget no instaló la 7: no sigas y avísale al piloto. Si winget pidió UAC (instalación para todos, en `Program Files`), también sirve. Luis anota la versión en `docs/avance-instalador.md` y dice "sigue".
 
 ---
 
@@ -448,13 +451,14 @@ Lee: CLAUDE.md; docs/plan-instalador.md (puntos 3, 4, 6 y 7 completos y esta ses
 
 Si ISCC no está (ver cómo lo busca construir.mjs): PARA y pide U0.
 
-Tarea: installer/MiniDeck.iss (Inno Setup 6; #error si la versión es menor que 6.3) que:
-- [Setup]: AppId fijo (genera un GUID una vez y déjalo en el .iss), AppName MiniDeck, AppVersion leída de server/package.json por construir.mjs (/D), DefaultDirName={localappdata}\Programs\MiniDeck, PrivilegesRequired=lowest, sin PrivilegesRequiredOverridesAllowed, DisableDirPage=yes, DisableProgramGroupPage=yes, ArchitecturesAllowed=x64compatible, ArchitecturesInstallIn64BitMode=x64compatible, SetupIconFile y UninstallDisplayIcon con MiniDeck.ico, AppMutex=Local\MiniDeck.Bandeja, CloseApplications=no, OutputDir=Output, OutputBaseFilename=MiniDeck-Setup, Compression=lzma2, SolidCompression=yes.
+Tarea: installer/MiniDeck.iss (Inno Setup 7; #error si la versión es menor que 7.1) que:
+- Antes de escribirlo: revisa cada directiva de [Setup] de esta lista contra la ayuda de Inno Setup 7 (https://jrsoftware.org/ishelp/) y usa la forma vigente en la 7; si una no existe o cambió de sentido, PARA y repórtalo.
+- [Setup]: AppId fijo (genera un GUID una vez y déjalo en el .iss), AppName MiniDeck, AppVersion leída de server/package.json por construir.mjs (/D), AppVerName explícito ("MiniDeck {#AppVersion}"), DefaultDirName={localappdata}\Programs\MiniDeck, PrivilegesRequired=lowest, sin PrivilegesRequiredOverridesAllowed, DisableDirPage=yes, DisableProgramGroupPage=yes, ArchitecturesAllowed=x64compatible, ArchitecturesInstallIn64BitMode=x64compatible, SetupIconFile y UninstallDisplayIcon con MiniDeck.ico, AppMutex=Local\MiniDeck.Bandeja, CloseApplications=no, OutputDir=Output, OutputBaseFilename=MiniDeck-Setup, Compression=lzma2, SolidCompression=yes.
 - [Files]: dist\MiniDeck\* recursivo a {app}. Nada más.
 - [Tasks]: desktopicon (marcada), inicio ("Abrir MiniDeck al iniciar sesión", marcada), firewall ("Abrir el puerto para el iPad en redes privadas", marcada).
 - [Icons]: {autoprograms}\MiniDeck y, con desktopicon, {autodesktop}\MiniDeck, ambos a {app}\MiniDeck.exe.
 - [Registry]: con inicio, HKCU\Software\Microsoft\Windows\CurrentVersion\Run, valor MiniDeck = """{app}\MiniDeck.exe""", uninsdeletevalue.
-- [Run]: {app}\MiniDeck.exe, postinstall, nowait, "Abrir MiniDeck", marcada.
+- [Run]: {app}\MiniDeck.exe, postinstall, nowait, skipifsilent, "Abrir MiniDeck", marcada (en /SILENT y /VERYSILENT no abre MiniDeck).
 - [Code]:
   - PrepareToInstall: si {app}\MiniDeck.exe existe, corre "--salir" y espera; si sale con 1, devuelve un mensaje que pide cerrar MiniDeck desde la bandeja.
   - Página de migración (punto 3 del plan): casilla "Ya usaba MiniDeck desde el repo" + carpeta; valida que tenga config.local.json y src\index.ts (sin leerlos). En ssPostInstall, ANTES de cualquier primer arranque, corre {app}\runtime\node.exe "{app}\app\src\index.ts" --data-dir "{userappdata}\MiniDeck" --migrate-from "<carpeta>" oculto y espera. 0 o 3 = sigue; 5 = mensaje del punto 3 con Reintentar/Cancelar; otro = error que dice "No se migró; MiniDeck no se abrió para no crear un emparejamiento nuevo. Mira el log." y desmarca abrir MiniDeck. Con 0 o 3: corre "{app}\app\src\autostart.ts" remove --solo-la-de-minideck con el mismo node y muestra su resultado si no fue 0.
@@ -465,7 +469,7 @@ Tarea: installer/MiniDeck.iss (Inno Setup 6; #error si la versión es menor que 
 - installer/README.md: cómo construir el instalador y cómo armar el Sandbox.
 - construir.mjs: pasa /DAppVersion a ISCC.
 
-Pruebas (node --test installer/test/), primero: el .iss no tiene [UninstallDelete] ni DelTree ni {userappdata} fuera de los Exec permitidos; tiene PrivilegesRequired=lowest, AppMutex y uninsdeletevalue; ningún "runas" fuera de --firewall; crear-wsb produce XML válido con ReadOnly=true. Después: node installer/construir.mjs completo (con ISCC) y comprueba que installer\Output\MiniDeck-Setup.exe existe.
+Pruebas (node --test installer/test/), primero: el .iss no tiene [UninstallDelete] ni DelTree ni {userappdata} fuera de los Exec permitidos; tiene PrivilegesRequired=lowest, AppMutex, AppVerName, uninsdeletevalue y skipifsilent en la entrada "Abrir MiniDeck" de [Run]; ningún "runas" fuera de --firewall; crear-wsb produce XML válido con ReadOnly=true. Después: node installer/construir.mjs completo (con ISCC) y comprueba que installer\Output\MiniDeck-Setup.exe existe.
 
 PROHIBIDO en esta sesión ejecutar el instalador, el desinstalador, MiniDeck.exe sin --autoprueba, o cualquier --firewall que no sea plan/estado: eso es U1 (Sandbox) y U2 (PC). El instalador se ejecuta solo en Windows Sandbox o por Luis.
 
@@ -492,9 +496,60 @@ REGLAS FIJAS (no se negocian):
 
 ---
 
-### U1: prueba en Windows Sandbox (Luis, en el PC)
+### I7b: prueba de instalación en CI
 
-Va después de V-I LISTO. El piloto se detiene y le pasa a Luis esta lista.
+**Modelo:** agente `constructor` (Opus). Instala, actualiza y desinstala de verdad (firewall, clave Run, datos): solo en el runner de CI; un error en el script o una guarda floja lo correría en el PC de Luis.
+
+**PROMPT PARA CLAUDE CODE (I7b)**
+```
+Sesión I7b de docs/plan-instalador.md: prueba de instalación en CI (instalar, actualizar y desinstalar MiniDeck-Setup.exe en windows-latest). Rama: instalador (git checkout instalador && git pull).
+
+Lee: CLAUDE.md; docs/plan-instalador.md (puntos 4, 6 y 7 completos, I7 y esta sesión); installer/README.md; installer/construir.mjs; installer/versiones.mjs; installer/MiniDeck.iss; .github/workflows/instalador.yml; server/src/data-files.ts y server/src/config.ts (solo para saber el formato de config.local.json y buttons.local.json); server/src/icon-store.ts (nombre de las imágenes de iconos\).
+
+Tarea:
+1. installer/versiones.mjs: INNO_VERSION con la versión exacta de Inno Setup 7 que instala el CI (7.1.1 o posterior) y, si se baja el instalador oficial, su SHA256 constante. Si no puedes fijar la versión exacta (winget/choco con --version exacta, o el instalador oficial de jrsoftware.org verificado por SHA256 constante): PARA y repórtalo; no instales "la última".
+2. Job nuevo "instalar" en .github/workflows/instalador.yml: runs-on windows-latest; permissions: contents: read; SIN actions/upload-artifact ni ningún paso que publique archivos. Pasos: checkout; actions/setup-node con node-version 26.14.0; instala Inno Setup 7 con la versión fija del punto 1 y comprueba que ISCC /? dice esa versión exacta (si no, el job falla); node installer/construir.mjs (completo, con ISCC); pwsh -File installer/ci/prueba-instalacion.ps1.
+3. installer/ci/prueba-instalacion.ps1:
+   - Guarda al inicio: si $env:GITHUB_ACTIONS no es "true" o $env:RUNNER_OS no es "Windows", sale con 1 sin tocar nada ("solo corre en el runner de CI"). Nada que tenga que ver con el PC de Luis.
+   - (a) Crea %APPDATA%\MiniDeck con datos FICTICIOS: config.local.json con un token aleatorio generado en el job (RandomNumberGenerator, nunca impreso; si lo pasas por el entorno, ::add-mask:: antes), buttons.local.json mínimo válido e iconos\<sha256>.png con un PNG válido cuyo nombre sea su sha256. Anota el SHA256 de los tres archivos. Crea la regla de firewall vieja: netsh advfirewall firewall add rule name="MiniDeck" dir=in action=allow protocol=TCP localport=47800.
+   - (b) Instala: installer\Output\MiniDeck-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="desktopicon,inicio,firewall" /LOG="<carpeta temporal>\instalar.log"; espera a que termine y exige salida 0.
+   - (c) Comprueba: los archivos del programa en %LOCALAPPDATA%\Programs\MiniDeck (MiniDeck.exe, MiniDeck.ico, runtime\node.exe, app\src\index.ts, unins000.exe); el valor "MiniDeck" de HKCU\Software\Microsoft\Windows\CurrentVersion\Run = la ruta entre comillas de MiniDeck.exe; el acceso MiniDeck.lnk en el menú Inicio del usuario; las dos reglas exactas del punto 4 con netsh advfirewall firewall show rule name=<regla> verbose: "MiniDeck iPad" (perfil Private solo, TCP, LocalPort 47800, RemoteIP LocalSubnet, Program = el node.exe instalado, Action Allow, entrada) y "MiniDeck bloqueo red publica" (perfiles Domain y Public, Program = el node.exe instalado, Action Block, entrada); que la regla "MiniDeck" vieja ya no existe; que los SHA256 de los tres archivos de datos no cambiaron.
+   - (d) Reinstala (actualizar) con los mismos argumentos y repite (c).
+   - (e) Desinstala con "%LOCALAPPDATA%\Programs\MiniDeck\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES y espera a que termine (el desinstalador se relanza desde una copia temporal: espera hasta 60 s a que la carpeta desaparezca). Comprueba: carpeta del programa borrada; el valor "MiniDeck" ya no está en Run; las dos reglas ya no existen; los datos siguen intactos (mismos SHA256).
+   - (f) Imprime una línea "PASA <chequeo>" o "FALLA <chequeo>: <motivo>" por cada chequeo; al final, si hubo alguna FALLA, sale con 1 (job rojo). Si falla a mitad, igual intenta desinstalar al final. El token ficticio nunca se imprime (ni en errores ni en el log de Inno que vuelques).
+   - No arranca la bandeja ni node (eso es de U2); no abre el puerto ni hace pedidos de red.
+4. installer/README.md: qué prueba el job "instalar" y que el script solo corre en CI.
+
+Pruebas (node --test installer/test/), primero, commit "I7b: pruebas en rojo (…)": el workflow tiene el job "instalar" en windows-latest, permissions contents: read, ningún upload-artifact ni paso que publique, y la versión de Inno fijada igual a INNO_VERSION; prueba-instalacion.ps1 tiene la guarda de GITHUB_ACTIONS/RUNNER_OS al inicio (antes de cualquier netsh, New-Item o instalador) y los argumentos /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="desktopicon,inicio,firewall" /LOG; la guarda es la primera instrucción ejecutable del script (lectura estática: nada de netsh, New-Item, Set-Content, Start-Process ni rutas de APPDATA antes de ella); el script nunca hace Write-Output/Write-Host de la variable del token. Estas pruebas son de lectura del texto: NUNCA ejecutan prueba-instalacion.ps1 en el PC (si la guarda tuviera un error, instalaría de verdad).
+
+PROHIBIDO en esta sesión ejecutar en el PC el instalador, el desinstalador, prueba-instalacion.ps1 con GITHUB_ACTIONS=true, MiniDeck.exe sin --autoprueba o cualquier --firewall que no sea plan/estado. La instalación real corre solo en el runner de CI. Para ver el job, push y gh run list/view.
+
+Qué se puede romper: que el script corra en el PC de Luis (por eso la guarda); que el token ficticio salga en el log del CI; que el CI suba el instalador; que "datos intactos" se compruebe mal (comparar hashes, no fechas); que el job pase en verde con un chequeo que no corrió (cada chequeo imprime PASA o FALLA).
+
+Terminado cuando: node --test installer/test/ verde; el job "instalar" verde en CI con todas las líneas PASA (cópialas al reporte, sin el token); el resto de workflows verdes; git ls-files sin binarios.
+
+REGLAS FIJAS (no se negocian):
+- Una sola tarea: esta sesión. No adelantes trabajo de otras sesiones.
+- Lee solo lo que nombra este prompt (y lo que haga falta para entenderlo, sin abrir *.local.* ni .env).
+- Pruebas primero: escribe las pruebas nuevas, córrelas y míralas FALLAR por una aserción (nunca ejecutando algo real) y haz el commit de pruebas en rojo. Después el código.
+- Antes de correr una prueba que pueda lanzar procesos, teclas o red: conecta primero el falso y comprueba que el código lo usa. Una opción que el código aún no lee se ignora en silencio y la prueba ejecuta lo real.
+- No debilites pruebas: prohibido borrar, saltar (skip/only/todo), relajar aserciones o subir timeouts de pruebas existentes. Si una prueba existente choca con este plan, PARA y explica.
+- PROHIBIDO interactuar con ventanas, apps o procesos que ya estén abiertos en el equipo (incluido el MiniDeck que esté corriendo, OBS y la tarea MiniDeck). Solo procesos que la prueba o el build crean y cierran; nunca matar por nombre.
+- Sin UAC ni admin. No toques el firewall, tareas programadas, la clave Run ni los datos reales de %APPDATA%\MiniDeck o de server/*.local.json.
+- vitest (si tocas server/): corre con server como carpeta actual y la letra de unidad en MAYÚSCULA (Set-Location con "C:\", nunca "c:\").
+- Al final, una vez: node --test installer/test/ y el build completo (y npm test + npm run typecheck si tocaste server/). Todo verde.
+- CI: después del push revisa los workflows de la rama (gh run list --branch instalador). Máximo 3 intentos de arreglo por fallo; al tercero, PARA.
+- Revisión adversarial antes del commit final: ataca el script (guarda saltada, chequeo que no corre y no imprime FALLA, desinstalador que tarda, regla con nombre parecido, token en la salida) y deja una prueba por caso encontrado.
+- SEGURIDAD: cero tokens, claves, IPs reales, rutas de usuario, nombres de equipo o datos personales en commits. Valores sensibles solo en archivos ignorados; ejemplos con valores ficticios. No leas ni copies archivos *.local.* ni .env. Antes de cada commit: git diff --cached + gitleaks sobre lo staged. Si encuentras algo, NO commitees y avísame.
+- PARA y reporta sin seguir si: necesitas UAC, admin o una prueba manual; aparece una decisión que el plan y el ADR no cubren; algo es irreversible (reescribir historial, force push, borrar datos del usuario); tendrías que tocar procesos o ventanas abiertas del usuario.
+- Al terminar: commit, git pull --rebase, push a instalador (nunca a main, nunca merge), reporte de 10 a 15 líneas (qué hiciste, pruebas nuevas, commits, CI, NO SÉ) y PARAS.
+```
+
+---
+
+### U1: prueba en Windows Sandbox (Luis, en el PC) — OPCIONAL (no bloquea)
+
+**Opcional desde 2026-12-08:** la instalación, actualización y desinstalación las prueba el CI (I7b), y los pasos 3 a 9 (bandeja, aviso de firewall, menú) se hacen en U2. El piloto **no se detiene** en U1: deja la fila en `OPCIONAL (no bloquea)` y sigue con I8. Si Luis la quiere correr, va después de V-I LISTO con esta lista.
 
 **Una sola vez, si Sandbox no está activado** (PowerShell como administrador, pide UAC y reinicio):
 ```powershell
@@ -528,7 +583,7 @@ Start-Process installer\Output\MiniDeck.wsb
 | 16 | Instalar de nuevo y repetir el paso 12 | **El mismo hash** que en el 12 |
 | 17 | Desinstalar respondiendo **Sí** a borrar datos | `Test-Path "$env:APPDATA\MiniDeck"` da `False` |
 
-Luis pega en `docs/avance-instalador.md` (fila U1): qué pasos fallaron y la respuesta del paso 4. Cerrar el Sandbox lo borra todo.
+Si la corrió, Luis pega en `docs/avance-instalador.md` (fila U1): qué pasos fallaron y la respuesta del paso 4. Cerrar el Sandbox lo borra todo.
 
 ---
 
@@ -540,13 +595,13 @@ Luis pega en `docs/avance-instalador.md` (fila U1): qué pasos fallaron y la res
 ```
 Sesión I8 de docs/plan-instalador.md: documentación del instalador y cierre del ADR. Rama: instalador (git checkout instalador && git pull).
 
-Lee: CLAUDE.md; docs/plan-instalador.md; docs/avance-instalador.md (solo la fila U1: resultado del Sandbox); docs/adr/001-empaquetado-windows.md; README.md; server/README.md; installer/README.md.
+Lee: CLAUDE.md; docs/plan-instalador.md; docs/avance-instalador.md (solo la fila U1: resultado del Sandbox, si se corrió; U1 es opcional); docs/adr/001-empaquetado-windows.md; README.md; server/README.md; installer/README.md.
 
 Tarea:
 1. README.md raíz: sección "Instalar en Windows" corta (construir, instalar, migrar desde el repo, red Privada, desinstalar y qué se conserva) que enlaza a installer/README.md.
 2. installer/README.md: instalación paso a paso; ffmpeg (no se incluye: winget install Gyan.FFmpeg o screen.ffmpegPath); red Pública (por qué el iPad no conecta y cómo marcarla Privada); SmartScreen (construido en el mismo PC no aparece; desde otra carpeta o descarga, "Más información → Ejecutar"); dónde están los logs; qué hace el firewall (las dos reglas, el comando para quitarlas a mano); licencias de terceros (carpeta LICENCIAS); desinstalar.
 3. server/README.md: en "Arrancar con Windows, sin ventana" una línea: con el instalador no hace falta; el instalador retira esta tarea al migrar.
-4. ADR-001: en "NO SÉ" de la reconciliación, escribe lo que respondió U1 (paso 4 y lo que haya fallado). Si U1 dejó un fallo sin arreglar, NO lo arregles aquí: PARA y repórtalo.
+4. ADR-001: en "NO SÉ" de la reconciliación, escribe lo que respondió U1 (paso 4 y lo que haya fallado). Si U1 no se corrió, escribe que esos NO SÉ se responden en U2 y que instalar/actualizar/desinstalar quedó probado por el job "instalar" del CI (I7b). Si U1 dejó un fallo sin arreglar, NO lo arregles aquí: PARA y repórtalo.
 5. Estado del ADR: "aceptado; I1–I7 construidas; falta U2".
 
 Sin código y sin pruebas nuevas (es solo documentación). Revisa a mano que cada enlace relativo nuevo apunte a algo que existe.
@@ -579,14 +634,21 @@ REGLAS FIJAS (no se negocian):
 | 5 | `(Get-FileHash "$env:APPDATA\MiniDeck\config.local.json").Hash` | **El mismo hash** del paso 2 |
 | 6 | `Get-ScheduledTask -TaskName MiniDeck` | Error "No MSFT_ScheduledTask objects found" (la tarea del repo se retiró) |
 | 7 | Configuración → Red e Internet → la red de la casa → Tipo de perfil de red → **Privada**; después `Get-NetConnectionProfile \| Select Name, NetworkCategory` | `Private` |
-| 8 | Abrir la app en el iPad | Conecta **sin emparejar**; botones con sus imágenes; botones de OBS funcionan |
-| 9 | Menú de la bandeja: Abrir panel, Emparejar iPad (sin usar el código), Ver log, Reiniciar | Lo mismo que en U1; el iPad se reconecta solo tras Reiniciar |
-| 10 | Abrir OBS desde un botón del iPad; bandeja → Salir | **OBS sigue abierto** (NO SÉ del breakaway) |
-| 11 | Abrir MiniDeck desde Inicio; en el iPad activar el espejo; en el Administrador de tareas, finalizar el `node.exe` que cuelga de MiniDeck | `ffmpeg.exe` desaparece en menos de 5 s; la bandeja relanza node; el iPad vuelve a conectar |
-| 12 | Cerrar sesión de Windows y volver a entrar | Aparece la bandeja, **sin ventana de consola**; el iPad conecta |
-| 13 | Borrar el `MiniDeck.bat` que usabas | — |
+| 8 | Mirar la bandeja (el instalador del paso 4 terminó con "Abrir MiniDeck" marcada) | Ícono de MiniDeck en la bandeja, **ninguna ventana de consola** |
+| 9 | **¿Apareció el aviso de Windows "¿Permitir acceso?" para node desde el paso 4?** | Anotar **sí** o **no** (es el NO SÉ del firewall) |
+| 10 | Menú → Abrir panel | El navegador abre `http://127.0.0.1:47801/…/` con el panel |
+| 11 | Menú → Emparejar iPad (sin usar el código) | El panel con el código de 6 dígitos |
+| 12 | Volver a abrir MiniDeck desde Inicio | No aparece otra bandeja; se abre el panel |
+| 13 | Menú → Ver log | Bloc de notas con el log, tildes bien, sin token ni URL completa (busca `[oculto]`) |
+| 14 | Menú → Detener, luego Iniciar; después Reiniciar | Tooltip cambia a detenido / funcionando |
+| 15 | Abrir la app en el iPad | Conecta **sin emparejar**; botones con sus imágenes; botones de OBS funcionan |
+| 16 | Menú de la bandeja → Reiniciar | El iPad se reconecta solo |
+| 17 | Abrir OBS desde un botón del iPad; bandeja → Salir | **OBS sigue abierto** (NO SÉ del breakaway) |
+| 18 | Abrir MiniDeck desde Inicio; en el iPad activar el espejo; en el Administrador de tareas, finalizar el `node.exe` que cuelga de MiniDeck | `ffmpeg.exe` desaparece en menos de 5 s; la bandeja relanza node; el iPad vuelve a conectar |
+| 19 | Cerrar sesión de Windows y volver a entrar | Aparece la bandeja, **sin ventana de consola**; el iPad conecta |
+| 20 | Borrar el `MiniDeck.bat` que usabas | — |
 
-Luis anota en `docs/avance-instalador.md` (fila U2) qué pasos fallaron. Con todo bien, Luis hace el merge de `instalador` a `main`.
+Los pasos 8 a 14 son los pasos 3 a 9 de U1 (que pasó a ser opcional). Luis anota en `docs/avance-instalador.md` (fila U2) qué pasos fallaron y la respuesta del paso 9. Con todo bien, Luis hace el merge de `instalador` a `main`.
 
 ---
 
@@ -606,7 +668,7 @@ Trabaja en un worktree aparte: git fetch && git worktree add ../minideck-verif-s
 
 Rango: 8eb7bf6^..<FIN>, solo server/, icons/ y .github/. Spec: docs/plan-instalador.md (puntos 1 a 4 y 7, sesiones I1–I3), la "Reconciliación 2026-12" y la parte "Migración" de docs/adr/001-empaquetado-windows.md, server/README.md y CLAUDE.md.
 
-1. Lee la spec y haz una lista numerada de lo que promete (cada regla e invariante). Como mínimo: el token del iPad nunca cambia al migrar y nunca sale por el panel, el log ni la consola en modo bandeja/autostart; la URL del panel nunca va al log; las guardias del panel (token, Host, Origin, Sec-Fetch-Site, 127.0.0.1) siguen en todas las rutas nuevas (B1, /api/apagar); la descarga de íconos web bloquea IPs privadas/loopback después del DNS y en cada redirección; ningún proceso se mata por nombre; detener solo mata un PID confirmado como node.exe; la migración copia iconos/ verificando el hash, config al último, código 5 con el origen corriendo; --borrar-datos nunca borra lo ajeno ni sigue enlaces; remove --solo-la-de-minideck no borra una tarea ajena; --bandeja: cierre por stdin una sola vez, salida 4 si ya corre, sin "npm run" ni token en sus mensajes; --solo-local escucha solo en 127.0.0.1.
+1. Lee la spec y haz una lista numerada de lo que promete (cada regla e invariante). Como mínimo: el token del iPad nunca cambia al migrar y nunca sale por el panel, el log ni la consola en modo bandeja/autostart; la URL del panel nunca va al log; las guardias del panel (token, Host, Origin, Sec-Fetch-Site, 127.0.0.1) siguen en todas las rutas nuevas (B1, /api/apagar); la descarga de íconos web bloquea IPs privadas/loopback después del DNS y en cada redirección; net-guard bloquea las IPv4 mapeadas en IPv6 (::ffff:127.0.0.1, ::ffff:10.x, ::ffff:192.168.x) igual que las privadas; el favicon tiene tope de 1 MB en la página y en la imagen, 5 s y 3 redirecciones; un .url que apunta a una unidad mapeada o de red no cuelga la extracción; statfs en unidades de red no cuelga las métricas (tiene plazo); nvidia-smi y el PowerShell de red corren solo con suscriptores y mueren al irse el último; ningún proceso se mata por nombre; detener solo mata un PID confirmado como node.exe y usa taskkill solo sobre ese PID confirmado; el XML de la tarea programada y el lanzador C# no ejecutan nada fuera de su ruta fija; la migración copia iconos/ verificando el hash, config al último, código 5 con el origen corriendo; --borrar-datos nunca borra lo ajeno ni sigue enlaces; remove --solo-la-de-minideck no borra una tarea ajena; --bandeja: cierre por stdin una sola vez, salida 4 si ya corre, sin "npm run" ni token en sus mensajes; --solo-local escucha solo en 127.0.0.1.
 2. Para cada promesa, busca en el código dónde se cumple y la prueba que la cubre. Marca las que no tengan código o prueba.
 3. Pruebas: en el worktree, por cada sesión del rango que trajo código (B1, B2, S, I1, I2, I3), revierte SOLO el código de producción de esa sesión a su commit anterior (deja las pruebas) y corre sus pruebas nuevas. Deben FALLAR. Las que pasan sin el código no prueban nada: lístalas. ANTES de correr con código revertido, confirma que los guardias de test/setup (proceso-real, teclado-real, red-real, puerto-real) siguen cargados en vitest.config.ts: sin ellos no corras nada. vitest con la letra de unidad en MAYÚSCULA (Set-Location con "C:\").
 4. Corre en el worktree, con todo restaurado: npm test, npm run typecheck y npm run test:ataque. Anota fallos.
@@ -616,7 +678,7 @@ Rango: 8eb7bf6^..<FIN>, solo server/, icons/ y .github/. Spec: docs/plan-instala
 
 ### V-I: verificador del instalador
 
-Va después de I7. Rango: desde el primer commit de I4 hasta el último de I7.
+Va después de I7b. Rango: desde el primer commit de I4 hasta el último de I7b.
 
 **PROMPT FIJO (V-I)** (el piloto reemplaza `<INICIO>` y `<FIN>`)
 ```
@@ -624,11 +686,11 @@ Eres verificador. NO leas reportes de otras sesiones ni confíes en ellos: ni do
 
 Trabaja en un worktree aparte: git fetch && git worktree add ../minideck-verif-i <FIN> (al final: git worktree remove ../minideck-verif-i --force). Ahí sí puedes correr npm ci, el build y revertir archivos para el paso 3.
 
-Rango: <INICIO>^..<FIN>: installer/, .github/workflows/instalador.yml, .github/workflows/binarios.yml, .gitignore. Spec: docs/plan-instalador.md (puntos 2 a 7, sesiones I4–I7), la "Reconciliación 2026-12" de docs/adr/001-empaquetado-windows.md y CLAUDE.md.
+Rango: <INICIO>^..<FIN>: installer/, .github/workflows/instalador.yml, .github/workflows/binarios.yml, .gitignore. Spec: docs/plan-instalador.md (puntos 2 a 7, sesiones I4–I7b), la "Reconciliación 2026-12" de docs/adr/001-empaquetado-windows.md y CLAUDE.md.
 
-1. Lee la spec y haz una lista numerada de lo que promete. Como mínimo: ninguna ruta de instalación pide admin salvo el firewall (1 UAC al instalar, 0 al actualizar, 1 al desinstalar); las reglas son exactamente las del punto 4 (privado + localsubnet + programa + 47800; bloqueo en público y dominio) y la vieja "MiniDeck" se borra; --firewall corre solo elevado, solo netsh de System32 y solo con el node de su propia carpeta; la migración corre antes de cualquier primer arranque y un error impide abrir MiniDeck; la tarea del repo solo se retira si es la de MiniDeck; desinstalar conserva %APPDATA%\MiniDeck salvo que se responda Sí, y nunca con DelTree; --salir antes de actualizar y desinstalar; la bandeja solo abre URLs del panel validadas; node vive en un Job con KILL_ON_JOB_CLOSE + SILENT_BREAKAWAY_OK; relanzar sigue la política 3 en 10 min; códigos 0/4; dist\ solo con la lista blanca; node fijado por SHA256 constante (el build no baja SHASUMS); npm ci --ignore-scripts; .ico reproducible y no versionado; el CI no sube artefactos.
+1. Lee la spec y haz una lista numerada de lo que promete. Como mínimo: ninguna ruta de instalación pide admin salvo el firewall (1 UAC al instalar, 0 al actualizar, 1 al desinstalar); las reglas son exactamente las del punto 4 (privado + localsubnet + programa + 47800; bloqueo en público y dominio) y la vieja "MiniDeck" se borra; --firewall corre solo elevado, solo netsh de System32 y solo con el node de su propia carpeta; la migración corre antes de cualquier primer arranque y un error impide abrir MiniDeck; la tarea del repo solo se retira si es la de MiniDeck; desinstalar conserva %APPDATA%\MiniDeck salvo que se responda Sí, y nunca con DelTree; --salir antes de actualizar y desinstalar; la bandeja solo abre URLs del panel validadas; node vive en un Job con KILL_ON_JOB_CLOSE + SILENT_BREAKAWAY_OK; relanzar sigue la política 3 en 10 min; códigos 0/4; dist\ solo con la lista blanca; node fijado por SHA256 constante (el build no baja SHASUMS); npm ci --ignore-scripts; .ico reproducible y no versionado; el CI no sube artefactos; el job "instalar" (I7b) usa Inno Setup 7 de versión fija, comprueba instalar/actualizar/desinstalar (reglas, Run, regla vieja borrada, datos intactos por hash), imprime PASA/FALLA por chequeo y sale en rojo con cualquier FALLA; prueba-instalacion.ps1 no corre fuera del runner de CI y nunca imprime el token ficticio.
 2. Para cada promesa, busca dónde se cumple (archivo:línea) y la prueba que la cubre. Marca las que no tengan código o prueba.
-3. Pruebas: en el worktree, por cada sesión (I4, I5, I6, I7), revierte SOLO su código de producción al commit anterior (deja las pruebas) y corre node --test installer/test/. Las pruebas nuevas de esa sesión deben FALLAR; lista las que pasan sin el código.
+3. Pruebas: en el worktree, por cada sesión (I4, I5, I6, I7, I7b), revierte SOLO su código de producción al commit anterior (deja las pruebas) y corre node --test installer/test/. Las pruebas nuevas de esa sesión deben FALLAR; lista las que pasan sin el código.
 4. Con todo restaurado: node --test installer/test/ dos veces seguidas (después de cada corrida, confirma con Get-Process -Id <pid> sobre los PID que la prueba anotó que no quedó nada vivo); node installer/construir.mjs --sin-iscc; recorre dist\MiniDeck tú mismo y compáralo con la lista blanca del punto 6; comprueba el SHA256 del zip de node en la caché contra la constante; git ls-files | findstr /i "\.exe \.ico \.zip \.dll \.node local .env" no debe listar nada.
 5. Busca un caso que rompa una regla y que nadie haya probado (por ejemplo: carpeta de usuario con apóstrofo o tildes en el .iss; panel-url con un salto de línea; node que sale con 4 en bucle; UAC rechazado a mitad de la desinstalación; --salir mientras la bandeja está relanzando node). Escribe cuál es y cómo se reproduciría, sin arreglarlo.
 6. Veredicto en 10 líneas: LISTO o NO LISTO, con lo que falla primero (promesa, archivo:línea, prueba que falta).
@@ -678,9 +740,10 @@ Piloto automático del instalador. Lee docs/plan-instalador.md (punto 10 complet
 
 Bucle:
 1. git checkout instalador && git pull (si no existe la rama, la crea el constructor de I1). Toma la primera fila de docs/avance-instalador.md que no esté LISTO.
-2. Si es una sesión I1–I8: lanza el agente "constructor" con el PROMPT PARA CLAUDE CODE de esa sesión copiado tal cual del plan. Al volver: marca la fila EN REVISIÓN (si la sigue un verificador) o LISTO, con el hash del último commit de esa sesión (git log -1 --format=%h).
+2. Si es una sesión I1–I8 (incluida I7b): lanza el agente "constructor" con el PROMPT PARA CLAUDE CODE de esa sesión copiado tal cual del plan. Al volver: comprueba la CI tú mismo (paso 2b) y después marca la fila EN REVISIÓN (si la sigue un verificador) o LISTO, con el hash del último commit de esa sesión (git log -1 --format=%h).
+2b. CI, antes de marcar EN REVISIÓN o LISTO (nunca confíes en que el reporte diga "CI verde"): git fetch y comprueba que el último commit de la sesión está en origin/instalador (git branch -r --contains <hash>); después gh run list --branch instalador --commit <hash> y exige que TODOS los workflows de ese commit terminen en success. Si aún corren, revisa cada 60 s hasta 20 min. Si alguno falla, el commit no está en origin o no aparece ningún workflow en 20 min: fila DETENIDO con motivo "CI".
 3. Si es V-S o V-I: lanza el agente "verificador" (agente NUEVO, nunca uno reanudado) con su PROMPT FIJO, reemplazando <INICIO>/<FIN> por los hashes de la tabla. No le pases nada del constructor. Copia a la fila su veredicto (LISTO o NO LISTO y su primera línea). Con LISTO, marca LISTO las sesiones que cubre. Con NO LISTO: lanza "constructor" con el prompt de vuelta de arreglo y el veredicto completo, y después un verificador nuevo; suma 1 a "Vueltas NO LISTO".
-4. Si es U0, U1 o U2: DETENTE y muéstrale a Luis los comandos y lo que debe ver, copiados del plan.
+4. Si es U0 o U2: DETENTE y muéstrale a Luis los comandos y lo que debe ver, copiados del plan. U1 es OPCIONAL (no bloquea): no te detengas; deja la fila en "OPCIONAL (no bloquea)" y sigue con I8.
 5. Después de cada paso: actualiza docs/avance-instalador.md, commit "Avance instalador: <fila> <estado>", git pull --rebase, push a instalador. Revisa con gitleaks lo staged antes del commit.
 6. Revisa las REGLAS DE DETENCIÓN antes de seguir con la fila siguiente.
 
@@ -698,5 +761,17 @@ El piloto (y cada agente) para, deja la fila en `DETENIDO` con el motivo y le av
 5. Habría que **tocar procesos o ventanas abiertas del usuario** (el MiniDeck que corre, OBS, la tarea MiniDeck, el navegador).
 6. gitleaks o `git diff --cached` muestran algo sensible.
 7. Un agente vuelve sin commit, o con un reporte que dice que paró.
+8. **CI** (lo comprueba el piloto, paso 2b): el último commit de la sesión no está en `origin/instalador`, o algún workflow de ese commit no termina en `success` (o no aparece) en 20 min.
 
 Nunca: merge a `main`, crear PR, publicar releases ni subir el instalador a ningún lado.
+
+---
+
+## 11. Correcciones del arquitecto 2026-12-08
+
+Aplicadas sobre `d2a91de` antes de arrancar el piloto. Mandan sobre cualquier texto anterior de este plan, del ADR o del avance que las contradiga.
+
+- **C1. Inno Setup 7 en vez de 6** (la 7 es la recomendada por jrsoftware.org desde 2026; 7.1.1 es la última estable). `INNO_MAJOR = 7`; el build exige "Inno Setup 7." en la salida de ISCC y lo busca en la variable `ISCC`, `%ProgramFiles%\Inno Setup 7\`, `%ProgramFiles(x86)%\Inno Setup 7\` y `%LOCALAPPDATA%\Programs\Inno Setup 7\`; el `.iss` tiene `#error` si la versión es menor que 7.1. U0: `winget install --id JRSoftware.InnoSetup -e` y `ISCC.exe /?` desde la ruta encontrada debe decir Inno Setup 7. I7 revisa cada directiva de `[Setup]` contra la ayuda de Inno Setup 7, fija `AppVerName` explícito y agrega `skipifsilent` a "Abrir MiniDeck" en `[Run]`.
+- **C2. U1 (Windows Sandbox) pasa a OPCIONAL y se agrega I7b** entre I7 y V-I: job "instalar" en `instalador.yml` (windows-latest, `contents: read`, sin artefactos) que instala Inno Setup 7 de versión fija, construye y corre `installer/ci/prueba-instalacion.ps1` (datos ficticios con hashes y regla vieja "MiniDeck"; instalar silencioso con las tres tareas; comprobar programa, Run, Inicio, las dos reglas del punto 4, regla vieja borrada y datos intactos; actualizar y repetir; desinstalar y comprobar; PASA/FALLA por chequeo; nunca imprime el token; no arranca la bandeja). V-I cubre desde el primer commit de I4 hasta el último de I7b. Los pasos 3 a 9 de U1 (bandeja sin consola, aviso "¿Permitir acceso?", Abrir panel, Emparejar, segunda apertura, Ver log, Detener/Iniciar/Reiniciar) pasan a U2 como pasos 8 a 14.
+- **C3. El piloto comprueba la CI él mismo** antes de marcar EN REVISIÓN o LISTO: el último commit de la sesión en `origin/instalador` y todos sus workflows en `success` (`gh run list --branch instalador --commit <hash>`, hasta 20 min revisando cada 60 s). Si no: DETENIDO con motivo "CI". Nunca confía en que el reporte diga "CI verde".
+- **C4. V-S verifica también**: net-guard bloquea IPv4 mapeadas en IPv6 (`::ffff:127.0.0.1`, `::ffff:10.x`, `::ffff:192.168.x`) igual que las privadas; favicon con tope de 1 MB en página e imagen, 5 s y 3 redirecciones; un `.url` a unidad mapeada o de red no cuelga la extracción; `statfs` en unidades de red no cuelga las métricas (plazo); `nvidia-smi` y el PowerShell de red corren solo con suscriptores y mueren al irse el último; detener usa `taskkill` solo sobre un PID confirmado; el XML de la tarea programada y el lanzador C# no ejecutan nada fuera de su ruta fija.
