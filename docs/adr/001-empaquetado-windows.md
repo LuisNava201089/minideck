@@ -1,6 +1,6 @@
 # ADR-001: Empaquetado Windows de MiniDeck
 
-Estado: aceptado (plan). Nada de esto está implementado todavía; las sesiones del final dicen en qué orden se hace.
+Estado: aceptado (plan). S1–S3 están construidas; el resto se reordenó en la sección [Reconciliación 2026-12](#reconciliación-2026-12), que manda sobre lo de arriba donde lo contradiga.
 
 ## Contexto
 
@@ -140,3 +140,73 @@ Una tarea por sesión, en este orden. El verificador independiente revisa solo e
 | S7 | Instalador Inno + firewall | Instalar, usar y desinstalar en Windows Sandbox; `netsh … show rule verbose`; los NO SÉ del firewall | Instalar en el PC, migrar, el iPad conecta sin volver a emparejar; repetir las pruebas de S5 con lo instalado |
 | | **VERIFICADOR C** (paquete completo): firewall, permisos, token, datos tras desinstalar | | |
 | S8 | Documentación: instalación, ffmpeg, red pública, SmartScreen, logs, licencias de terceros | — | Leerla y retirar `MiniDeck.bat` |
+
+## Reconciliación 2026-12
+
+Estado: aceptado (plan I0, 2026-12-08). **Manda sobre lo de arriba donde lo contradiga.** Las sesiones S4–S8 de la tabla anterior quedan reemplazadas por las sesiones I1–I7 de `docs/plan-instalador.md`.
+
+Entre el ADR y hoy se construyeron S1–S3 y la sesión **S** (arranque simple con Windows, commits `0928bbb` y `0556665`), que resolvió por su cuenta cosas que el ADR había decidido distinto. Esta sección dice, para cada diferencia, qué queda y por qué.
+
+### Qué existe y se reutiliza (VERIFICADO leyendo el código en `0fd1ac6`)
+
+| Pieza | Dónde | Queda | Cambia | Sobra |
+|---|---|---|---|---|
+| Carpeta de programa y de datos | `resolveDirs`, `dataDirArg` (`src/index.ts`), `src/platform/data-dir.ts` | `--data-dir` con ruta absoluta, fuera del programa, protegida con icacls | — | — |
+| Guarda de carpeta ajena | `src/data-files.ts` | Lista única de nombres (config, botones, OBS, respaldos, `iconos/`, `logs/`, PID, URL del panel) | Suma lo que agregue I2 si crea archivos nuevos | — |
+| Migración | `src/migrate.ts` | Estados E1–E4, `.migrando`, config al último, códigos 0/3/1 | **No copia `iconos/`** (solo avisa): I2 la agrega | — |
+| Logger | `src/logger.ts` | Rotación 3×5 MB, BOM, redacción por valor y por forma | — | — |
+| Una instancia | `src/instance.ts` | PID fresco + puerto ocupado | Modo `bandeja` con su mensaje y código propio (I1) | — |
+| Archivos de ejecución | `src/runtime-files.ts` | `minideck.pid.local.json`, `panel-url.local.json` (icacls) | La bandeja también lee la URL (misma validación) | — |
+| Cierre ordenado | `POST /<token>/api/apagar` (`src/panel/http.ts`), `shutdown` en `src/index.ts` | El camino de cierre (métricas, espejo, micrófono, salir con 0) | La bandeja lo dispara cerrando stdin, no por HTTP (I1) | — |
+| Arranque con la sesión (modo repo) | `src/autostart.ts`, `src/platform/windows-autostart.ts`, tarea **MiniDeck** | Sigue para quien corre desde el repo | — | En la instalación: no se usa; el instalador la retira (ver Migración) |
+| Lanzador sin ventana | `tools/arranque/MiniDeckOculto.cs` | Su política de reinicio (3 en 10 min, 5 s) y su forma de escribir el log | Se **copia** a la bandeja, no se comparte el archivo | — |
+
+### Decisiones (cada una con su argumento en contra)
+
+**1. Logs: en la carpeta de datos (`%APPDATA%\MiniDeck\logs\`), como hizo S.** Ya está construido y probado, hereda la protección icacls de la carpeta de datos y la guarda de carpeta ajena ya conoce `logs/`. Reemplaza `%LOCALAPPDATA%\MiniDeck\logs\` del ADR.
+- En contra: `%APPDATA%` es "Roaming"; en un equipo de dominio los 15 MB de log viajarían con el perfil. En un PC personal no aplica. Si algún día importa, se mueve con un solo cambio en `createLogger`.
+
+**2. Arranque con la sesión: clave Run de HKCU (lo del ADR), no tarea programada.** Es lo normal para una app de bandeja: Inno la crea y la borra sola (`uninsdeletevalue`), el usuario la ve y la apaga en "Aplicaciones de inicio" del Administrador de tareas, y no hace falta XML ni `schtasks`. El reinicio ante caídas lo hace la bandeja (copiando la política de `MiniDeckOculto.cs`), no Windows.
+- En contra: si la propia bandeja se cae, nadie la relanza hasta el próximo inicio de sesión (la tarea tampoco lo hacía: el lanzador era el que relanzaba). Sin los 20 s de espera de la tarea: la bandeja aparece enseguida y node arranca al tiro; si eso compite con el inicio de Windows, se agrega una espera en la bandeja, no una tarea.
+
+**3. Una sola instancia: las dos barreras, cada una para lo suyo.**
+- **Mutex `Local\MiniDeck.Bandeja`** en la bandeja: impide dos bandejas. La segunda **no usa un pipe**: avisa a la primera con el evento con nombre `Local\MiniDeck.AbrirPanel` y sale. La primera abre el panel.
+- **PID + puerto** en node (lo de S, sin cambios): es lo único que detecta un MiniDeck del repo corriendo a la vez que el instalado, porque cada uno tiene su carpeta de datos (y su archivo de PID).
+- En contra: dos mecanismos que mantener. Un proceso del mismo usuario puede crear antes el mutex o el evento y "bloquear" MiniDeck; ese proceso ya tiene el control total del usuario, así que no se defiende.
+
+**4. Detener: cerrar stdin de node (bandeja) y `/api/apagar` (modo repo).** La bandeja es dueña del stdin de node: cerrarlo dispara el mismo cierre ordenado que `/api/apagar`. Sin HTTP, sin token, sin cabeceras Host/Origin en C#. Y si la bandeja muere de golpe, el pipe se corta y node cierra igual. `/api/apagar` queda para `npm run autostart:stop` y no se toca. **Del canal JSON por stdin/stdout del ADR solo queda el cierre:** la URL del panel la lee la bandeja de `panel-url.local.json` (protegido con icacls desde S), que ya existe y está probado.
+- En contra: la URL del panel (token de sesión) vive en disco, no solo en memoria como quería el ADR. Se acepta: el archivo es solo del usuario, el token del iPad ya está en disco al lado, y quien lee archivos del usuario ya tiene su control total.
+- Para que el instalador y el desinstalador detengan MiniDeck: `MiniDeck.exe --salir` activa el evento `Local\MiniDeck.Salir`; la bandeja cierra stdin, espera a node (10 s, después lo termina vía su Job) y sale. `--salir` espera hasta 15 s a que se libere el mutex.
+
+**5. Sí: el lanzador C# pasa a ser la bandeja, como programa nuevo.** `installer/bandeja/MiniDeck.cs` (C# 5, `csc` del .NET Framework 4.x, `/target:winexe`, `/win32icon`) hace: mutex, eventos, `NotifyIcon` con menú, Job Object con `KILL_ON_JOB_CLOSE` + `SILENT_BREAKAWAY_OK`, lanzar `runtime\node.exe app\src\index.ts --bandeja --data-dir %APPDATA%\MiniDeck` con stdin redirigido y consola oculta, relanzar ante caída y el modo `--autoprueba`. `MiniDeckOculto.cs` sigue igual para el modo repo.
+- En contra: la política de reinicio y el log quedan duplicados en dos `.cs` (~40 líneas) que pueden divergir. Compartir el archivo obligaría a tocar el arranque del modo repo, que ya funciona y tiene pruebas; no vale el riesgo.
+
+**6. Códigos de salida de node en modo `--bandeja`:** 0 = detenido en orden (no se relanza); 4 = ya hay otro MiniDeck (no se relanza; la bandeja muestra "Otro MiniDeck ya está corriendo"); cualquier otro = caída (política de reinicio). Hoy "ya corre" sale con 0 y la bandeja no podría distinguirlo de un cierre pedido.
+
+**7. Firewall: una regla de permitir solo en perfil Privado y una de bloquear en Público y Dominio, las dos limitadas al node de MiniDeck.** La red de Luis está hoy en perfil **Público**: con esta decisión el iPad **no conecta hasta que esa red se marque como Privada** (Configuración → Red e Internet → la red → Tipo de perfil de red → Privada). El instalador lo detecta y lo explica; no lo cambia.
+- Permitir: entrada, TCP, puerto local 47800, programa `{app}\runtime\node.exe`, `remoteip=localsubnet`, `profile=private`, nombre `MiniDeck iPad`.
+- Bloquear: entrada, programa `{app}\runtime\node.exe`, todos los puertos, `profile=public,domain`, nombre `MiniDeck bloqueo red publica` (nombres sin tildes ni paréntesis: `netsh` los recibe por la línea de comandos). Sirve para que Windows no ofrezca su aviso "¿Permitir acceso?" en red pública (si alguien lo acepta, Windows crea un permiso para todo el programa en ese perfil). Una regla de bloqueo gana a una de permitir. **NO SÉ** si suprime el aviso: se prueba en Windows Sandbox (U1) antes del PC.
+- Borra la regla vieja `MiniDeck` del README (cualquier programa, puerto 47800) en la misma elevación. **No** toca las reglas que Windows creó para el node del repo (`Program Files\nodejs\node.exe`): son del node de desarrollo de Luis.
+- **UAC: 1 al instalar** (si la casilla está marcada; por defecto sí), **0 al actualizar** (la ruta del programa no cambia; el instalador solo comprueba que las reglas existen), **1 al desinstalar** (opcional: si se rechaza, las reglas quedan apuntando a un programa que ya no existe y el desinstalador dice cómo quitarlas).
+- Quién eleva: `MiniDeck.exe --firewall instalar|quitar` con `ShellExec('runas')` desde Inno. Verbos fijos; nombres de regla constantes; la ruta del programa la calcula el propio exe desde su carpeta y comprueba que existe. Corre `netsh.exe` de System32 con argumentos fijos.
+- En contra de "solo privado": un paso manual más (marcar la red como Privada) y, si Luis lo olvida, "el iPad no conecta" sin otro síntoma; el instalador y el panel lo avisan. La alternativa (permitir en Público con `localsubnet`) funciona al tiro, pero en un café "subred local" son todos los desconocidos de ese Wi-Fi: se descarta (regla de `seguridad-repos`: firewall solo para red privada).
+- En contra de elevar `MiniDeck.exe`: es un binario en una carpeta del usuario; otro proceso del mismo usuario podría cambiarlo antes del UAC. Ese proceso igual podría pedir su propio UAC; el aviso muestra el nombre. Se acepta. La alternativa (`cmd /c netsh … & netsh …` elevado) obliga a citar una ruta con el nombre de usuario dentro de `cmd`, que es más frágil.
+
+**8. Ícono propio** dibujado en `installer/icono/minideck.svg` (solo `rect` con `rx` y `circle`, sin marcas ni íconos ajenos). `installer/icono/generar-ico.mjs` (sin dependencias) lo rasteriza con supermuestreo 4×4 a 16, 20, 24, 32, 40, 48, 64 y 256 px y arma un `.ico` con entradas PNG. El `.ico` **no se versiona** (`*.ico` al `.gitignore` y a `binarios.yml`): se genera en cada build; dos corridas con el mismo node dan los mismos bytes.
+- En contra: un rasterizador propio solo entiende ese subconjunto de SVG; si el diseño crece, hay que ampliarlo. Bajar una librería de SVG traería dependencias opacas al build.
+
+**9. Construcción: en el PC, con Inno Setup 6 de versión fijada; el CI de Windows la ensaya sin publicar.** `npm run instalador` (en `installer/`) baja node con versión y SHA256 constantes, arma `dist\MiniDeck\` por lista blanca, compila la bandeja, genera el `.ico` y llama a ISCC. Un workflow `instalador.yml` en `windows-latest` corre las pruebas de `installer/` y el build con `--sin-iscc` (todo menos ISCC) y **nunca sube artefactos**. Construir en el PC evita la marca de descarga (sin SmartScreen) y el repo público no distribuye ejecutables.
+- En contra: el instalador que usa Luis no sale de un entorno limpio; un PC comprometido produciría un instalador comprometido. Se acepta para un instalador de uso propio; si algún día se distribuye, se construye en CI y se firma.
+
+**10. Datos al desinstalar: se conservan por defecto.** El desinstalador pregunta "¿Borrar también tu configuración y el emparejamiento del iPad?" con **No** por defecto (y No en modo silencioso). Si dice Sí, corre `runtime\node.exe app\src\index.ts --data-dir %APPDATA%\MiniDeck --borrar-datos` **antes** de borrar el programa: solo borra nombres de la lista de `src/data-files.ts` y la carpeta si queda vacía; lo ajeno se queda.
+- En contra: la opción "Sí" agrega código que borra datos del usuario. Por eso va en node, con la misma lista de la guarda y con pruebas, y nunca como `DelTree` de Inno.
+
+**11. Migración desde el modo repo** (detalle en `docs/plan-instalador.md`, punto 3): página opcional del instalador; exige que el MiniDeck del repo esté detenido (puerto 47800 libre); corre `--migrate-from` (ahora con `iconos/`); después, si existe la tarea **MiniDeck** y su acción apunta a `%LOCALAPPDATA%\MiniDeck\arranque\MiniDeckOculto.exe`, la borra (`schtasks /Delete`, sin admin) junto con ese lanzador. Si la tarea apunta a otra cosa, no se toca y se avisa.
+
+### Lo que sigue siendo NO SÉ
+
+- Si la regla de bloqueo suprime el aviso de firewall de Windows en red pública (Sandbox, U1).
+- Si `SILENT_BREAKAWAY_OK` en el Job de la bandeja, junto con el Job anidado de libuv, deja fuera de verdad a las apps que abre el deck (prueba manual en el PC, U2: OBS sigue abierto tras Salir).
+- Si `windows-latest` trae Inno Setup instalado (el CI de I6 solo informa si lo trae; nunca compila el instalador).
+- Si Windows Sandbox está activado en el PC de Luis (activarlo pide admin y reinicio: lo hace Luis, ver U1).
+- Si los verificadores A y B del plan original corrieron: no hay commits suyos en el historial. El verificador del servidor (V-S) cubre desde `8eb7bf6` para cerrar ese hueco.

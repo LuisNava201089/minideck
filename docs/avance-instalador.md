@@ -1,0 +1,31 @@
+# Avance del instalador
+
+Lo actualiza el piloto automático (ver `docs/plan-instalador.md`, punto 10) después de cada paso. Para retomar si se corta: la primera fila que no esté `LISTO` es la siguiente.
+
+Estados: `PENDIENTE` · `EN CURSO` · `EN REVISIÓN` (construida, espera a su verificador) · `LISTO` · `NO LISTO` · `DETENIDO` (con motivo) · `ESPERA A LUIS` (pasos U).
+
+Solo estado, commit y veredicto: aquí no van reportes de los constructores (los verificadores no leen este archivo).
+
+| Fila | Qué | Estado | Último commit | Veredicto | Vueltas NO LISTO | CI fallidos | Detenido por |
+|---|---|---|---|---|---|---|---|
+| I0 | Plan, reconciliación del ADR y agentes | LISTO | (este commit) | — | 0 | 0 | — |
+| I1 | node: modo `--bandeja`, `--solo-local`, salida 4, `#emparejar` | PENDIENTE | — | — | — | — | — |
+| I2 | Migración: `iconos/` y origen en uso (código 5) | PENDIENTE | — | — | — | — | — |
+| I3 | `--borrar-datos` y retiro seguro de la tarea del repo | PENDIENTE | — | — | — | — | — |
+| V-S | Verificador del servidor (`8eb7bf6`..fin de I3) | PENDIENTE | — | — | 0 | — | — |
+| I4 | Ícono propio y generador `.ico` | PENDIENTE | — | — | — | — | — |
+| I5 | Bandeja C# | PENDIENTE | — | — | — | — | — |
+| I6 | Construcción de `dist\` y CI de Windows | PENDIENTE | — | — | — | — | — |
+| U0 | Luis instala Inno Setup 6 (anota la versión aquí) | PENDIENTE | — | — | — | — | — |
+| I7 | Instalador Inno y archivo de Sandbox | PENDIENTE | — | — | — | — | — |
+| V-I | Verificador del instalador (inicio de I4..fin de I7) | PENDIENTE | — | — | 0 | — | — |
+| U1 | Luis: prueba en Windows Sandbox (pasos que fallaron y respuesta del paso 4) | PENDIENTE | — | — | — | — | — |
+| I8 | Documentación y cierre del ADR | PENDIENTE | — | — | — | — | — |
+| U2 | Luis: instalar en el PC real y probar (pasos que fallaron) | PENDIENTE | — | — | — | — | — |
+
+## Rangos para los verificadores
+
+El piloto los completa al llegar a cada verificador.
+
+- V-S: `8eb7bf6` .. `<último commit de I3>`
+- V-I: `<primer commit de I4>` .. `<último commit de I7>`
