@@ -8,6 +8,8 @@ config.local.*
 *.bak.json
 # Imágenes de los botones en modo repo (carpeta de datos = server/)
 server/iconos/
+# Log a archivo en modo repo (src/logger.ts): carpeta de datos = server/.
+server/logs/
 secrets/
 *.pem
 *.p12

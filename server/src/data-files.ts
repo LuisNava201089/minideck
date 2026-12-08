@@ -22,6 +22,16 @@ export const MIGRATING_DIR = ".migrando";
  * tmp-<hex>.part. --migrate-from no la mueve (pendiente del empaquetado).
  */
 export const ICON_IMAGES_DIR = "iconos";
+/** Subcarpeta del log (logger a archivo). Solo minideck.log y sus rotaciones .1 y .2. */
+export const LOGS_DIR = "logs";
+/** Log actual dentro de logs/. Los viejos: minideck.log.1, minideck.log.2. */
+export const LOG_FILE = "minideck.log";
+/** PID del servidor en marcha (una sola instancia, autostart:stop). Ignorado por git (*.local.json). */
+export const PID_FILE = "minideck.pid.local.json";
+/** URL del panel con su token (npm run abrir-panel). Solo el usuario actual. Ignorado por git. */
+export const PANEL_URL_FILE = "panel-url.local.json";
+/** Intermedio de PANEL_URL_FILE. Ignorado por git (*.local.json). */
+export const PANEL_URL_TMP_FILE = "panel-url.tmp.local.json";
 /** Nombre de una imagen guardada: el sha256 (hex en minúsculas) de sus bytes. */
 export const ICON_IMAGE_FILE_RE = /^[0-9a-f]{64}\.png$/;
 /** Temporal de una imagen a medio escribir. */
@@ -54,7 +64,13 @@ const BACKUPS = Array.from({ length: BUTTONS_BACKUP_MAX }, (_, i) => buttonsBack
  */
 export const MIGRATED_FILES: readonly string[] = [BUTTONS_FILE, OBS_FILE, PANEL_BACKUP_FILE, ...BACKUPS, CONFIG_FILE];
 
-const ALLOWED: readonly string[] = [...MIGRATED_FILES, BUTTONS_TMP_FILE, PANEL_TMP_FILE];
+/** Lo que vive solo mientras corre (o en cada arranque): nunca se migra. */
+const RUNTIME_FILES: readonly string[] = [PID_FILE, PANEL_URL_FILE, PANEL_URL_TMP_FILE];
+
+const ALLOWED: readonly string[] = [...MIGRATED_FILES, BUTTONS_TMP_FILE, PANEL_TMP_FILE, ...RUNTIME_FILES];
+
+/** Lo que puede haber en logs/: el log y sus rotaciones (ver src/logger.ts). */
+const LOG_NAMES: readonly string[] = [LOG_FILE, `${LOG_FILE}.1`, `${LOG_FILE}.2`];
 
 /**
  * Cómo compara nombres el sistema (Platform.fileNameKey): dos nombres son el
@@ -99,7 +115,19 @@ export function assertOnlyMiniDeckFiles(
       assertOnlyIconFiles(join(dir, entry.name), list, key);
       continue;
     }
+    if (key(entry.name) === key(LOGS_DIR)) {
+      if (entry.kind !== "dir") throw new Error(FOREIGN);
+      assertOnlyListed(join(dir, entry.name), LOG_NAMES, list, key);
+      continue;
+    }
     if (entry.kind !== "file" || !isListed(ALLOWED, entry.name, key)) throw new Error(FOREIGN);
+  }
+}
+
+/** Error si `dir` tiene algo que no sea un archivo de `names`. */
+function assertOnlyListed(dir: string, names: readonly string[], list: ListDir, key: NameKey): void {
+  for (const entry of list(dir)) {
+    if (entry.kind !== "file" || !isListed(names, entry.name, key)) throw new Error(FOREIGN);
   }
 }
 

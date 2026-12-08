@@ -64,6 +64,11 @@ export interface PanelBackend {
   obtainIcon?: (request: IconRequest) => Promise<string>;
   /** Qué fuentes hay en este sistema (el panel habilita los botones según esto). */
   iconSources?: readonly string[];
+  /**
+   * Cierre ordenado de todo MiniDeck (npm run autostart:stop). Se llama una
+   * sola vez, después de mandar la respuesta. Ausente = "unsupported".
+   */
+  shutdown?: () => void;
 }
 
 /** Largo máximo de una ruta o URL pedida para "Obtener ícono". */
@@ -283,6 +288,8 @@ export function createPanelServer(options: PanelOptions): PanelServer {
   let testSeq = 0;
   let lastTest: TestResult | null = null;
   let picking = false;
+  /** Ya se pidió el cierre: un segundo pedido (doble clic, reintento) no lo repite. */
+  let shuttingDown = false;
 
   // requireHostHeader: false para que un pedido sin Host reciba el mismo 403
   // que todos los malos (y no un 400 de Node).
@@ -427,6 +434,23 @@ export function createPanelServer(options: PanelOptions): PanelServer {
       case "/api/pair":
         json(res, 200, { ok: true, ...backend.newPairCode() });
         return;
+      case "/api/apagar": {
+        // Mismas barreras que todo POST (token, Host, Origin, JSON). Quien
+        // tiene el token ya podía mucho más (atajos como Win+R).
+        const shutdown = backend.shutdown;
+        if (!shutdown) {
+          json(res, 200, { ok: false, error: "unsupported" });
+          return;
+        }
+        if (!shuttingDown) {
+          shuttingDown = true;
+          // Recién con la respuesta entregada (o con el cliente ya ido: "close"
+          // llega siempre, "finish" no): el cierre sale del proceso.
+          res.once("close", () => setImmediate(shutdown));
+        }
+        json(res, 200, { ok: true });
+        return;
+      }
       case "/api/pick-file": {
         if (!backend.pickFile) {
           json(res, 200, { ok: false, error: "unsupported" });
