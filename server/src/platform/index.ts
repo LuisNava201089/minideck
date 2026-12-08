@@ -31,6 +31,34 @@ export interface OpenCommand {
   attached?: boolean;
 }
 
+/** Lo que necesita autostart:install para crear la tarea. Rutas absolutas. */
+export interface AutostartInstall {
+  /** node.exe con el que se corre hoy (process.execPath). */
+  node: string;
+  /** src/index.ts del repo. */
+  script: string;
+  /** Carpeta del programa (server/). */
+  workDir: string;
+  /** Fuente C# del lanzador sin ventana. */
+  source: string;
+}
+
+/** Arranque con la sesión (tarea programada del usuario). Ausente donde no está hecho. */
+export interface AutostartTools {
+  /** Compila el lanzador y crea la tarea. Si algo falla no deja nada a medias y devuelve el motivo. */
+  install(spec: AutostartInstall): { ok: true } | { ok: false; reason: string };
+  /** Quita la tarea y el lanzador. existed: si había tarea. error: no se pudo quitar. note: aviso. */
+  remove(): { existed: boolean; error?: string; note?: string };
+  /** true si la tarea está creada (para decir cómo arrancarla). No lanza. */
+  isInstalled(): boolean;
+  /** Termina la tarea en curso (para que no cuente como caída). No lanza. */
+  endTask(): void;
+  /** true si el PID es un node.exe vivo. */
+  isNodeProcess(pid: number): boolean;
+  /** Mata ese proceso y sus hijos. true si se pudo. */
+  killTree(pid: number): boolean;
+}
+
 export interface Platform {
   readonly name: "windows" | "macos" | "linux";
   /** Cómo abrir `target` (URL, app, archivo o carpeta) con el programa asociado. */
@@ -85,6 +113,8 @@ export interface Platform {
    * Linux): ahí solo se aceptan PNG que ya pasen la validación.
    */
   imageTools?: ImageTools;
+  /** Arranque con la sesión (npm run autostart:*). Ausente si el sistema no lo tiene. */
+  autostart?: AutostartTools;
 }
 
 /** `id` con los valores de process.platform. Lo desconocido se trata como Linux. */

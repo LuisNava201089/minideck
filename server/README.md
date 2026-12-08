@@ -214,7 +214,7 @@ cd server
 npm run panel
 ```
 
-Es el mismo servidor que `npm start`, y además abre el navegador en el panel. Con `npm start` el panel también se enciende: la consola muestra su URL (`http://127.0.0.1:47801/<token de sesión>/`). Si `npm start` ya está corriendo, no corras `npm run panel`: abre la URL de esa consola.
+Es el mismo servidor que `npm start`, y además abre el navegador en el panel. Con `npm start` el panel también se enciende: la consola muestra su URL (`http://127.0.0.1:47801/<token de sesión>/`). Si MiniDeck ya está corriendo (con `npm start` o con el [arranque con Windows](#arrancar-con-windows-sin-ventana)), `npm run panel` lo dice y sale: abre su panel con `npm run abrir-panel`.
 
 Qué se puede hacer:
 
@@ -293,6 +293,40 @@ node src/index.ts --pair # sin pasar por npm
 ```
 
 `serve:direct` también pasa por npm; si el problema sigue, usa la segunda forma.
+
+Si MiniDeck corre sin consola (arranque con Windows), se detiene con `npm run autostart:stop`: ver abajo.
+
+## Arrancar con Windows, sin ventana
+
+Solo Windows, sin instalador ni bandeja y sin admin. Usa el repo tal cual, con la misma carpeta de datos que `npm start` (`server/`): mismo `config.local.json`, mismo token, el iPad sigue emparejado.
+
+| Comando (dentro de `server/`) | Qué hace |
+|---|---|
+| `npm run autostart:install` | Crea la tarea programada **MiniDeck** de tu usuario. Al iniciar sesión (con 20 s de espera) arranca el servidor con el panel, sin ventana. |
+| `npm run autostart:remove` | Quita la tarea y el lanzador. Si MiniDeck está corriendo, sigue hasta que lo detengas o cierres la sesión. |
+| `npm run autostart:stop` | Detiene el MiniDeck que esté corriendo (el de la tarea o el de una consola). La tarea queda: al volver a iniciar sesión, arranca otra vez. |
+| `npm run abrir-panel` | Abre el panel en el navegador predeterminado, sin mostrar su URL. |
+
+Para probar sin cerrar la sesión, tras instalar: `schtasks /Run /TN MiniDeck`.
+
+**Cómo se evita la ventana.** `node.exe` es un programa de consola: lanzado directo por la tarea abriría una. `autostart:install` compila un lanzador chico (`tools/arranque/MiniDeckOculto.cs`) con el `csc.exe` del .NET Framework 4.x que trae Windows. Es un programa de ventana sin consola: arranca node con la consola oculta, espera a que termine y devuelve su código de salida. El `.exe` queda en `%LOCALAPPDATA%\MiniDeck\arranque\`, nunca en el repo. Si `csc.exe` no está o la compilación falla (por ejemplo, la bloquea un antivirus), el comando dice el motivo y no crea la tarea ni deja archivos a medias.
+
+**La tarea** (XML que `schtasks /Create /XML` recibe con argumentos fijos):
+
+- disparador: al iniciar sesión **tu** cuenta, con 20 s de espera; corre solo con la sesión iniciada (`InteractiveToken`) y sin admin (`LeastPrivilege`);
+- sin límite de tiempo (el de Windows por defecto la mataría a las 72 h), también con batería, prioridad normal;
+- si node cae (sale con un código distinto de 0), **el lanzador** lo relanza a los 5 s, hasta 3 veces en 10 minutos; si se cae una cuarta vez en esa ventana, se rinde y la tarea queda con ese código. Cada reinicio deja una línea en `logs/minideck.log`. Detenerlo con `autostart:stop` sale con 0 y no se relanza. La tarea no usa el reinicio de Windows (RestartOnFailure): no actúa cuando el programa ya arrancó y después falla;
+- usa el `node.exe` y la ruta del repo de cuando corriste `autostart:install`: si cambias de versión de node o mueves el repo, vuelve a correrlo.
+
+**Una sola instancia.** Si ya hay un MiniDeck corriendo (su archivo de PID está vivo o el puerto 47800 está ocupado), `npm start`, `npm run panel` y `npm run pair` lo dicen y salen sin arrancar otro. Para emparejar con el de la tarea, usa el botón **Emparejar iPad** de su panel.
+
+**Detener** pide primero un cierre ordenado al panel (`POST /<token>/api/apagar`, con las mismas guardias que el resto del panel): MiniDeck cierra nvidia-smi, el PowerShell de red de las métricas, el micrófono y ffmpeg, y sale. Si en 10 s no terminó, confirma con `tasklist` que ese PID es `node.exe` y mata su árbol (`taskkill /PID <pid> /T /F`). Nunca mata procesos por nombre: un nvidia-smi tuyo no se toca.
+
+**Archivos en la carpeta de datos** (en modo repo, `server/`; todos ignorados por git):
+
+- `panel-url.local.json`: la URL del panel con su token, legible solo por tu usuario (`icacls`). Es lo que usa `abrir-panel`. Se borra al cerrar.
+- `minideck.pid.local.json`: el PID del servidor en marcha. Un PID de antes de reiniciar el PC se ignora.
+- `logs/minideck.log`: el log, con la fecha en cada línea. Rota a los 5 MB: `minideck.log`, `minideck.log.1` y `minideck.log.2`. Va en UTF-8 con BOM, así `Get-Content` de PowerShell 5.1 lo lee bien sin `-Encoding`. Con `npm start` la consola se ve igual que siempre y el log guarda una copia. **Nunca** lleva el token del iPad, el del panel, los códigos de emparejamiento ni la URL del panel: se quitan antes de escribir (los valores conocidos y todo lo que tenga su forma) y quedan como `[oculto]`. Por eso, en el primer arranque sin consola el token no se muestra en ningún lado: empareja el iPad con un código desde el panel.
 
 ## Cliente de prueba
 

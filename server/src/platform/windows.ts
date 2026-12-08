@@ -15,6 +15,8 @@ import type { RobotLoader } from "./robot.ts";
 import { createWindowsImageTools } from "./windows-icon.ts";
 import type { SpawnIcon } from "./windows-icon.ts";
 import { createGpuSource } from "./gpu.ts";
+import { createWindowsAutostart, defaultRunOutput } from "./windows-autostart.ts";
+import type { OutputResult } from "./windows-autostart.ts";
 import { createFsDisks, windowsDriveRoots } from "./metrics.ts";
 import { createWindowsMic } from "./windows-mic.ts";
 import { createWindowsNet } from "./windows-net.ts";
@@ -39,6 +41,8 @@ export interface WindowsDeps {
   account?: string;
   /** Variables de entorno para la carpeta de datos (APPDATA). Solo las pruebas las cambian. */
   env?: Env;
+  /** Como runSync, pero devuelve la salida (tasklist). Solo las pruebas lo cambian. */
+  runOutput?: (command: string, args: string[]) => OutputResult;
 }
 
 const defaultRunSync: RunSync = (command, args) =>
@@ -220,6 +224,12 @@ export function createWindowsPlatform(deps: WindowsDeps = {}): Platform {
     imageTools: createWindowsImageTools({
       powershell: system32("WindowsPowerShell", "v1.0", "powershell.exe"),
       spawn: deps.spawnIcon,
+    }),
+    autostart: createWindowsAutostart({
+      runSync,
+      runOutput: deps.runOutput ?? defaultRunOutput,
+      env: deps.env ?? process.env,
+      account: () => deps.account ?? currentAccount(),
     }),
     pickFile() {
       const encoded = Buffer.from(PICK_FILE_SCRIPT, "utf16le").toString("base64");

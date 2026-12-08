@@ -17,7 +17,11 @@ import {
 } from "./buttons.ts";
 import type { Action, Profile } from "./buttons.ts";
 import { CONFIG_FILE, MIGRATION_PENDING, loadOrCreateConfig } from "./config.ts";
-import { ICON_IMAGES_DIR, migrationPending } from "./data-files.ts";
+import { ICON_IMAGES_DIR, LOGS_DIR, PANEL_URL_FILE, PID_FILE, migrationPending } from "./data-files.ts";
+import { defaultProbeDeps, runModeOf, runningInstance, runningMessage } from "./instance.ts";
+import { createFileLogger } from "./logger.ts";
+import type { FileLogger } from "./logger.ts";
+import { removePanelUrl, removePidFile, writePanelUrl, writePidFile } from "./runtime-files.ts";
 import { fetchFavicon } from "./favicon.ts";
 import type { FaviconFetcher } from "./favicon.ts";
 import { createIconSources } from "./icon-sources.ts";
@@ -39,7 +43,7 @@ import type { Platform } from "./platform/index.ts";
 import { createPanelServer, sendsKeys } from "./panel/http.ts";
 import type { PanelServer } from "./panel/http.ts";
 import { DeckStore } from "./panel/store.ts";
-import { safeMessage } from "./errors.ts";
+import { errorCode, safeMessage } from "./errors.ts";
 import { iconSet } from "./icons.ts";
 import { ScreenHub } from "./screen.ts";
 import { createDeckServer, deckStats, replaceDeckProfiles } from "./server.ts";
@@ -97,6 +101,25 @@ export interface StartOptions {
   testDelayMs?: number;
   /** Descargador de favicons ("Obtener ícono"). Solo por código (pruebas): nunca desde config ni panel. */
   fetchFavicon?: FaviconFetcher;
+  /**
+   * Arrancado por la tarea programada (--autostart): sin consola a la vista.
+   * Ni el token del primer arranque ni la URL del panel se imprimen; se
+   * empareja y se abre el panel con npm run abrir-panel.
+   */
+  autostart?: boolean;
+  /**
+   * Escribe el archivo de PID y el de la URL del panel en la carpeta de datos
+   * (una sola instancia, abrir-panel, autostart:stop). Los borra al cerrar.
+   * Lo pone main(); las pruebas de start() suelto no lo usan.
+   */
+  runtimeFiles?: boolean;
+  /** Avisa de un valor que nunca debe llegar al log (tokens, códigos). */
+  secret?: (value: string) => void;
+  /**
+   * Cierre ordenado pedido por el panel (POST /api/apagar, npm run
+   * autostart:stop). Sin esto la ruta responde "unsupported". run() lo pone.
+   */
+  onShutdown?: () => void;
 }
 
 /** El panel de un servidor arrancado con start(). Para pruebas y para run(). */
@@ -209,7 +232,14 @@ export function start(options: StartOptions): Server {
   const loaded = loadButtons(options.dir, options.appDir ?? options.dir);
   const port = options.port ?? config.port;
 
-  if (created) {
+  options.secret?.(config.token);
+  if (created && options.autostart) {
+    // Sin consola a la vista (y el log nunca lleva el token): se empareja por código.
+    print(
+      `Primer arranque: se creó ${CONFIG_FILE} con un token nuevo. ` +
+        "Empareja el iPad desde el panel: npm run abrir-panel, botón Emparejar iPad.",
+    );
+  } else if (created) {
     // ÚNICA vez que el token sale por consola. Después solo vive en el archivo.
     print("================================================================");
     print(`Primer arranque: se creó ${CONFIG_FILE} con un token nuevo.`);
@@ -261,6 +291,7 @@ export function start(options: StartOptions): Server {
   const showNewCode = (): void => {
     if (!options.pair) return;
     const code = pairing.newCode();
+    options.secret?.(code);
     // El panel que muestre otro código ve que este lo reemplazó.
     pairState.gen++;
     pairState.end = null;
@@ -390,7 +421,7 @@ export function start(options: StartOptions): Server {
         printError("Si es MiniDeck que ya está corriendo, ciérralo y vuelve a correr npm run pair.");
       }
       if (options.openPanel && config.panel) {
-        printError("Si es MiniDeck que ya está corriendo, abre el panel con la URL que muestra su consola.");
+        printError("Si es MiniDeck que ya está corriendo, abre su panel con npm run abrir-panel.");
       }
     } else if (err.code === "EACCES") {
       printError(`Sin permiso para escuchar en el puerto ${port}. Prueba otro puerto.`);
@@ -415,7 +446,57 @@ export function start(options: StartOptions): Server {
     showNewCode();
     // Recién con el puerto abierto: si el arranque falla no queda un auxiliar.
     if (usesMic(allItems)) mic.start();
+    // Recién escuchando: un arranque que falla nunca deja un PID que parezca vivo.
+    if (options.runtimeFiles && !closed) {
+      try {
+        writePidFile(options.dir, { pid: process.pid, startedAt: Date.now(), autostart: options.autostart === true });
+      } catch (err) {
+        printError(`Aviso: no se pudo escribir ${PID_FILE} (${errorCode(err) ?? "error"}).`);
+      }
+    }
   });
+
+  /** true desde que el servidor se cerró: no se vuelve a escribir ningún archivo de ejecución. */
+  let closed = false;
+  /** La URL del panel ya escrita en su archivo (para borrarla al cerrar solo si sigue siendo esta). */
+  let writtenUrl: string | undefined;
+  if (options.runtimeFiles) {
+    const cleanRuntimeFiles = (): void => {
+      try {
+        removePidFile(options.dir, process.pid);
+        if (writtenUrl !== undefined) removePanelUrl(options.dir, writtenUrl);
+      } catch {
+        // Al salir no hay a quién avisar: el siguiente arranque los reconoce como viejos.
+      }
+    };
+    // Como las capturas: una salida sin server.close() también limpia.
+    process.on("exit", cleanRuntimeFiles);
+    server.on("close", () => {
+      closed = true;
+      process.off("exit", cleanRuntimeFiles);
+      cleanRuntimeFiles();
+    });
+  } else {
+    server.on("close", () => {
+      closed = true;
+    });
+  }
+
+  /**
+   * Cierre ordenado pedido desde el panel: primero los procesos auxiliares
+   * (nvidia-smi, el PowerShell de red, el micrófono, ffmpeg), después run()
+   * cierra el servidor y sale con 0.
+   */
+  const onShutdown = options.onShutdown;
+  const shutdown = onShutdown
+    ? (): void => {
+        print(`[${new Date().toISOString()}] cierre ordenado pedido (npm run autostart:stop)`);
+        metrics.stop();
+        screen?.stop();
+        mic.stop();
+        onShutdown();
+      }
+    : undefined;
 
   if (config.panel) {
     const store = new DeckStore({ dir: options.dir, inUse: () => profiles, hasIconImage });
@@ -458,6 +539,7 @@ export function start(options: StartOptions): Server {
         }),
         newPairCode() {
           const code = pairing.newCode();
+          options.secret?.(code);
           pairState.gen++;
           pairState.end = null;
           // El código se ve en el panel; en la consola solo el aviso.
@@ -486,6 +568,7 @@ export function start(options: StartOptions): Server {
             if (isMulti) multiLock.running = false;
           }
         },
+        shutdown,
         pickFile: options.platform.pickFile?.bind(options.platform),
         iconImage: (hash) => iconStore.get(hash),
         obtainIcon: (request) => iconSources.obtain(request),
@@ -495,10 +578,24 @@ export function start(options: StartOptions): Server {
     const panelPort = options.panelPort ?? config.panelPort;
     const ready = panel.listen(panelPort).then(
       (url) => {
-        print("----------------------------------------------------------------");
-        print("Panel de configuración (solo en este equipo; no compartas la URL):");
-        print(`  ${url}`);
-        print("----------------------------------------------------------------");
+        options.secret?.(panel.token);
+        if (options.runtimeFiles && !closed) {
+          try {
+            writePanelUrl(options.dir, url, options.platform, printError);
+            writtenUrl = url;
+          } catch (err) {
+            printError(`Aviso: no se pudo escribir ${PANEL_URL_FILE} (${errorCode(err) ?? "error"}): npm run abrir-panel no lo encontrará.`);
+          }
+        }
+        if (options.autostart) {
+          // Sin consola a la vista: la URL nunca se imprime (ni va al log).
+          print("Panel listo: ábrelo con npm run abrir-panel.");
+        } else {
+          print("----------------------------------------------------------------");
+          print("Panel de configuración (solo en este equipo; no compartas la URL):");
+          print(`  ${url}`);
+          print("----------------------------------------------------------------");
+        }
         if (options.openPanel) {
           const open = options.openBrowser ?? ((target: string) => run({ type: "url", url: target }, {}));
           // Recién con el deck escuchando: si su puerto está ocupado el proceso termina y no hay nada que abrir.
@@ -532,12 +629,13 @@ export function start(options: StartOptions): Server {
  * cierre de la consola (SIGHUP). Todas cierran el servidor antes de salir.
  */
 export function run(options: StartOptions): Server {
-  const server = start(options);
-  const print = options.print ?? ((line: string) => console.log(line));
+  // Sale con 0: para el lanzador de la tarea es "detenido en orden", no una caída que relanzar.
   const stop = (): void => {
     server.close();
     process.exit(0);
   };
+  const server = start({ ...options, onShutdown: options.onShutdown ?? stop });
+  const print = options.print ?? ((line: string) => console.log(line));
   process.on("SIGINT", createInterruptHandler({ print, stop }));
   process.on("SIGTERM", stop);
   process.on("SIGHUP", stop);
@@ -674,38 +772,90 @@ export interface MainDeps {
   stdin?: StartOptions["stdin"];
   /** Solo las pruebas lo cambian (para inyectar fallos en la migración). */
   migrateFs?: MigrateFs;
+  /**
+   * true si ya hay otro MiniDeck con esa carpeta de datos (PID vivo o puerto
+   * ocupado). Con esto, además, el servidor escribe sus archivos de ejecución.
+   * Sin esto (pruebas viejas) se arranca directo, como antes.
+   */
+  findRunning?: (dataDir: string) => Promise<boolean>;
+  /** Log a archivo en la carpeta de datos. Sin esto, no hay log. */
+  createLogger?: (dataDir: string) => FileLogger;
 }
 
-/** Decide entre migrar (y salir) y arrancar el servidor. Ningún error sale con rutas. */
-export function main(argv: string[], deps: MainDeps): void {
-  const { platform, appDir: programDir, print, printError, exit } = deps;
+/**
+ * Decide entre migrar (y salir) y arrancar el servidor. Ningún error sale con
+ * rutas. Resuelve cuando ya arrancó o ya decidió no hacerlo.
+ */
+export function main(argv: string[], deps: MainDeps): Promise<void> {
+  const { platform, appDir: programDir, exit } = deps;
+  let print = deps.print;
+  let printError = deps.printError;
   try {
     if (wantsMigration(argv)) {
       exit(runMigrate(argv, platform, programDir, print, printError, deps.migrateFs));
-      return;
+      return Promise.resolve();
     }
+    const mode = runModeOf(argv);
+    const autostart = mode === "autostart";
     const { appDir, dataDir, installed } = resolveDirs(argv, platform, programDir, printError);
+    const logger = deps.createLogger?.(dataDir);
+    if (logger) {
+      // --autostart: no hay consola a la vista, todo va al log. Si no, la
+      // consola queda igual que siempre y el log recibe una copia redactada.
+      const toConsole = { print, printError };
+      print = autostart ? (line) => logger.write(line) : (line) => (toConsole.print(line), logger.write(line));
+      printError = autostart ? (line) => logger.write(line) : (line) => (toConsole.printError(line), logger.write(line));
+    }
     if (!installed) {
       const notice = otherInstallNotice(platform);
       if (notice) printError(notice);
     }
-    deps.run({
-      dir: dataDir,
-      appDir,
-      platform,
-      pair: argv.includes("--pair"),
-      openPanel: argv.includes("--panel"),
-      stdin: deps.stdin,
-    });
+    const launch = (): void => {
+      try {
+        deps.run({
+          dir: dataDir,
+          appDir,
+          platform,
+          pair: mode === "pair",
+          openPanel: mode === "panel",
+          // Sin consola no hay Enter que leer.
+          stdin: autostart ? undefined : deps.stdin,
+          autostart,
+          runtimeFiles: deps.findRunning !== undefined,
+          ...(logger ? { print, printError, secret: (value: string) => logger.secret(value) } : {}),
+        });
+      } catch (err) {
+        printError(`No se pudo arrancar: ${safeMessage(err)}`);
+        exit(1);
+      }
+    };
+    if (!deps.findRunning) {
+      launch();
+      return Promise.resolve();
+    }
+    return deps.findRunning(dataDir).then(
+      (running) => {
+        if (!running) return launch();
+        // Con 0: no es un error (y npm no agrega su "Lifecycle script failed"),
+        // y el lanzador de la tarea no lo toma como una caída que relanzar.
+        print(runningMessage(mode));
+        exit(0);
+      },
+      // Si no se pudo mirar, se arranca: el puerto ocupado igual lo frena con su mensaje.
+      () => launch(),
+    );
   } catch (err) {
     printError(`No se pudo arrancar: ${safeMessage(err)}`);
     exit(1);
+    return Promise.resolve();
   }
 }
 
 // Solo cuando se ejecuta directo (npm start / npm run pair); al importarlo no arranca nada.
 if (import.meta.main) {
-  main(process.argv.slice(2), {
+  const probe = defaultProbeDeps();
+  let fileLogger: FileLogger | undefined;
+  void main(process.argv.slice(2), {
     platform: currentPlatform(),
     appDir: APP_DIR,
     print: (line) => console.log(line),
@@ -713,5 +863,15 @@ if (import.meta.main) {
     exit: (code) => process.exit(code),
     run,
     stdin: process.stdin,
+    findRunning: async (dir) => (await runningInstance(dir, probe)) !== null,
+    createLogger: (dir) => (fileLogger = createFileLogger({ dir: join(dir, LOGS_DIR) })),
   });
+  if (runModeOf(process.argv.slice(2)) === "autostart") {
+    // Sin consola a la vista: un error fatal queda en el log (sin rutas) y sale
+    // con 1, que el lanzador de la tarea toma como caída y relanza (ver MiniDeckOculto.cs).
+    process.on("uncaughtException", (err) => {
+      fileLogger?.write(`Error fatal: ${safeMessage(err)}`);
+      process.exit(1);
+    });
+  }
 }
