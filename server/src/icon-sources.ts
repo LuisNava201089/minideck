@@ -17,7 +17,7 @@ import type { IconStore } from "./icon-store.ts";
 import { MAX_ICON_BYTES, checkPng, sniffImage } from "./png.ts";
 import type { ImageTools } from "./platform/image-tools.ts";
 import { findSteamIcon, steamAppId } from "./platform/steam.ts";
-import { readUrlShortcut } from "./url-shortcut.ts";
+import { createUrlShortcutReader } from "./url-shortcut.ts";
 
 /** Tope de una imagen subida desde el panel (antes de convertirla). */
 export const MAX_UPLOAD_BYTES = 512 * 1024;
@@ -37,6 +37,8 @@ export interface IconSourcesDeps {
   fetchFavicon: FaviconFetcher;
   /** Solo las pruebas lo cambian. */
   findSteamIcon?: (steamDir: string, appId: string) => string | null;
+  /** Solo las pruebas lo cambian: los bytes de un .url (por defecto, el disco, con tope y plazo). */
+  readUrlBytes?: (path: string) => Promise<Buffer>;
 }
 
 export interface IconSources {
@@ -57,6 +59,8 @@ function readCapped(path: string, max: number): Buffer | null {
 export function createIconSources(deps: IconSourcesDeps): IconSources {
   const { store } = deps;
   const findSteam = deps.findSteamIcon ?? ((dir: string, appId: string) => findSteamIcon(dir, appId));
+  // Una por IconSources: si un .url quedó colgado en una unidad de red, el siguiente es busy.
+  const readUrlShortcut = createUrlShortcutReader(deps.readUrlBytes ? { readBytes: deps.readUrlBytes } : {});
   let running = false;
 
   /** Corre `fn` con temporales propios dentro de iconos/ y los borra pase lo que pase. */
@@ -115,8 +119,8 @@ export function createIconSources(deps: IconSourcesDeps): IconSources {
       case "app": {
         const tools = requireTools("unsupported");
         if (/\.url$/i.test(request.target)) {
-          // Se lee en node (nada de PowerShell): Steam o el IconFile, con las reglas de siempre.
-          const shortcut = readUrlShortcut(request.target);
+          // Se lee en node (nada de PowerShell), asíncrono y con plazo: Steam o el IconFile, con las reglas de siempre.
+          const shortcut = await readUrlShortcut(request.target);
           if (shortcut.kind === "steam") return fromSteam(shortcut.appId);
           return withTemps(1, async ([out]) => {
             await tools.extractIconFile(shortcut.path, shortcut.index, out!);

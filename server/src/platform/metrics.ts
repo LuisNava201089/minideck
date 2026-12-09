@@ -48,15 +48,28 @@ function diskName(root: string): string {
 
 const valid = (n: number): boolean => Number.isFinite(n) && n >= 0;
 
-/** Una lectura de statfs por raíz, en paralelo. La que falla o no contesta a tiempo se omite. */
+/**
+ * Una lectura de statfs por raíz, en paralelo. La que falla o no contesta a tiempo se omite.
+ * Una raíz cuyo statfs anterior sigue sin volver (unidad de red colgada) también se omite
+ * y no se vuelve a pedir: cada pedido colgado ocupa un hilo de libuv y, apilados, dejarían
+ * sin hilos a las demás unidades.
+ */
 export function createFsDisks(options: FsDisksOptions): () => Promise<DiskInfo[]> {
   const stat = options.statfs ?? realStatfs;
   const timeoutMs = options.timeoutMs ?? DISK_TIMEOUT_MS;
+  const pending = new Set<string>();
   const one = async (root: string): Promise<DiskInfo | null> => {
+    if (pending.has(root)) return null;
+    pending.add(root);
+    const reading = (async () => stat(root))();
+    void reading.then(
+      () => pending.delete(root),
+      () => pending.delete(root),
+    );
     let timer: NodeJS.Timeout | undefined;
     try {
       const s = await Promise.race([
-        stat(root),
+        reading,
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error("timeout")), timeoutMs);
         }),

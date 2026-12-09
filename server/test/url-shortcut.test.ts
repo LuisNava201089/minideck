@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { IconError } from "../src/icon-error.ts";
-import { MAX_URL_FILE_BYTES, isUrlShortcutPath, parseUrlShortcut, readUrlShortcut } from "../src/url-shortcut.ts";
+import { MAX_URL_FILE_BYTES, createUrlShortcutReader, isUrlShortcutPath, parseUrlShortcut, readUrlShortcut } from "../src/url-shortcut.ts";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -209,6 +209,20 @@ describe("readUrlShortcut: un .url en una unidad mapeada o de red que no contest
     }
     expect(asked).toEqual([path]);
     expect(ticks).toBeGreaterThan(2);
+  });
+
+  it("una lectura que falla en el acto (incluso síncrona) rechaza sin dejar el lector en busy", async () => {
+    const path = join(tempDir(), "juego.url");
+    let calls = 0;
+    const read = createUrlShortcutReader({
+      readBytes: (): Promise<Buffer> => {
+        calls++;
+        if (calls === 1) throw new IconError("not_found");
+        return Promise.resolve(Buffer.from(STEAM_URL_TEXT));
+      },
+    });
+    expect(await codeOfAsync(() => read(path))).toBe("not_found");
+    expect(await read(path)).toEqual({ kind: "steam", appId: "440" });
   });
 
   it("lo que devuelve la lectura pasa por el mismo análisis; la ruta se valida antes de leer", async () => {
