@@ -187,7 +187,7 @@ describe("migración de iconos/", () => {
     expect(tree(origin.dir)).toEqual(originBefore);
     expect(existsSync(join(to, MIGRATING_DIR))).toBe(false);
     // Solo icacls sobre la carpeta y config: las imágenes heredan la protección.
-    expect(runs.every((run) => !run.some((arg) => arg.includes(ICON_IMAGES_DIR)))).toBe(true);
+    expect(new Set(runs.map((run) => run[1]))).toEqual(new Set([to, join(to, MIGRATING_DIR, CONFIG_FILE)]));
     // Sin avisos de imágenes y sin el texto viejo.
     expect(warns.join("\n")).not.toMatch(/no se migran/);
     expect(result.message).not.toContain(root);
@@ -605,6 +605,88 @@ describe("origen en uso: código 5", () => {
     );
     expect(result.code).toBe(EXIT_MIGRATE_ERROR);
     expect(result.message).not.toContain(root);
+    expect(existsSync(to)).toBe(false);
+  });
+});
+
+describe("migración de iconos/: revisión adversarial", () => {
+  it("iconos/ del origen que es un junction: no se sigue, un aviso sin ruta y el resto migra", () => {
+    const root = tempDir();
+    const origin = makeOrigin(root, { images: 0 });
+    const target = join(root, "imagenes-de-otro");
+    mkdirSync(target);
+    const img = image("ajena");
+    writeFileSync(join(target, img.name), img.data);
+    symlinkSync(target, join(origin.dir, ICON_IMAGES_DIR), "junction");
+    const targetBefore = tree(target);
+    const to = join(root, "datos");
+    const warns: string[] = [];
+    const result = migrate({ from: origin.dir, to, platform: fakeWindows().platform, warn: (line) => warns.push(line) });
+    expect(result.code).toBe(EXIT_MIGRATED);
+    expect(existsSync(join(to, ICON_IMAGES_DIR))).toBe(false);
+    expect(sha(tokenOf(to))).toBe(sha(origin.token));
+    expect(warns.filter((line) => line.includes(ICON_IMAGES_DIR))).toHaveLength(1);
+    expect(warns.join("\n")).not.toContain(root);
+    expect(tree(target)).toEqual(targetBefore);
+  });
+
+  it("E2 con un junction plantado en .migrando/iconos: error, no se borra nada ni se sigue el enlace", () => {
+    const root = tempDir();
+    const origin = makeOrigin(root);
+    const to = join(root, "datos");
+    mkdirSync(join(to, MIGRATING_DIR, ICON_IMAGES_DIR), { recursive: true });
+    writeFileSync(join(to, CONFIG_FILE), JSON.stringify({ token: "e".repeat(64) }));
+    const target = join(root, "no-borrar");
+    mkdirSync(target);
+    writeFileSync(join(target, "importante.txt"), "no tocar");
+    symlinkSync(target, join(to, MIGRATING_DIR, ICON_IMAGES_DIR, image("x").name), "junction");
+    const before = tree(to);
+    const targetBefore = tree(target);
+    const result = migrate({ from: origin.dir, to, platform: fakeWindows().platform, warn: () => {} });
+    expect(result.code).toBe(EXIT_MIGRATE_ERROR);
+    expect(result.message).not.toContain(root);
+    expect(tree(to)).toEqual(before);
+    expect(tree(target)).toEqual(targetBefore);
+  });
+
+  it("error de node al leer una imagen del origen: 1, solo el código (sin ruta) y no se crea nada", () => {
+    const root = tempDir();
+    const origin = makeOrigin(root);
+    const to = join(root, "datos");
+    const victim = origin.images[0]!.name;
+    const fs: MigrateFs = {
+      ...realMigrateFs,
+      readFile(path) {
+        if (basename(path) === victim) {
+          throw Object.assign(new Error(`EACCES: permission denied, open '${path}'`), { code: "EACCES" });
+        }
+        return realMigrateFs.readFile(path);
+      },
+    };
+    const { platform, runs } = fakeWindows();
+    const result = migrate({ from: origin.dir, to, platform, warn: () => {}, fs });
+    expect(result.code).toBe(EXIT_MIGRATE_ERROR);
+    expect(result.message).toContain(victim);
+    expect(result.message).toContain("EACCES");
+    expect(result.message).not.toContain(root);
+    expect(result.message).not.toContain("permission denied");
+    expect(existsSync(to)).toBe(false);
+    expect(runs).toEqual([]);
+  });
+
+  it("origen relativo: no se mira (sería contra la carpeta actual) y es error 1 sin crear nada", async () => {
+    const root = tempDir();
+    const to = join(root, "datos");
+    const asked: string[] = [];
+    const result = await migrateIfStopped(
+      { from: "origen-relativo-minideck", to, platform: fakeWindows().platform, warn: () => {} },
+      async (from) => {
+        asked.push(from);
+        return true;
+      },
+    );
+    expect(result.code).toBe(EXIT_MIGRATE_ERROR);
+    expect(asked).toEqual([]);
     expect(existsSync(to)).toBe(false);
   });
 });

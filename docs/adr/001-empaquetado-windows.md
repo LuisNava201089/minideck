@@ -48,12 +48,15 @@ Límites que no cambian:
   |---|---|
   | 0 | Migrado, o se terminó de limpiar una migración que ya había terminado |
   | 3 | Nada que migrar: el destino ya tiene `config.local.json` (no se toca nada) |
+  | 5 | El MiniDeck del repo (el origen) está corriendo: no se toca nada (I2) |
   | 1 | Error; los mensajes nunca llevan rutas ni contenido de archivos |
 
-  **Para S7:** el instalador trata 0 y 3 como éxito. Cualquier otro código (incluido un crash de node) es un error que impide el primer arranque.
+  **Para el instalador (I7):** 0 y 3 son éxito; 5 = pedir que se detenga el MiniDeck del repo y reintentar. Cualquier otro código (incluido un crash de node) es un error que impide el primer arranque.
 
+  - **Origen en uso (I2):** antes de todo, también antes de E1 y E2, si el origen tiene un PID vivo y fresco o el puerto de **su** config está ocupado, sale con 5 y "El MiniDeck del repo está corriendo: detenlo (npm run autostart:stop en su carpeta server) y vuelve a intentar." No crea la carpeta de datos ni `.migrando`.
   - Solo se copian los archivos de la lista de `src/data-files.ts`: `config`, `buttons`, `obs` y los respaldos `*.bak.json` que genera el servidor. Nunca los temporales del panel ni `buttons.example.json`. Se leen bytes y se escriben dentro de la carpeta de datos ya protegida, sin `copyFile`. `config.local.json` pasa por `writePrivateFile`.
-  - Todo se escribe primero en `<destino>\.migrando\` (con fsync) y se compara byte a byte contra lo leído del origen. Después se renombra cada archivo a su lugar, `config.local.json` al último, y se borra `.migrando`.
+  - **Imágenes (I2):** de `iconos/` del origen, solo entradas tipo archivo cuyo nombre en minúsculas es `<sha256>.png` y cuyo contenido da ese sha256, hasta el tope de `icon-store` (512). Nunca `tmp-*.part`, enlaces ni subcarpetas. Un `.png` cuyo hash no calza no se copia (una línea de aviso, sin ruta). En E4, una imagen idéntica se salta y una distinta es error, como los demás archivos.
+  - Todo se escribe primero en `<destino>\.migrando\` (las imágenes en `.migrando\iconos\`, con fsync) y se compara byte a byte contra lo leído del origen. Después se renombra cada archivo a su lugar: los de la lista, las imágenes y `config.local.json` al último; y se borra `.migrando`. La guarda de carpeta ajena acepta en `.migrando\` solo los nombres de la lista y `iconos\<sha256>.png` (64 hex en minúsculas, archivo).
   - Estados del destino, en este orden:
     - E1: config sin `.migrando` → 3.
     - E2: config con `.migrando` → la migración anterior terminó: se borra `.migrando` y devuelve 0.

@@ -19,7 +19,8 @@ export const PANEL_TMP_FILE = "buttons.panel.tmp.local.json";
 export const MIGRATING_DIR = ".migrando";
 /**
  * Subcarpeta con las imágenes de los botones: solo <sha256>.png y temporales
- * tmp-<hex>.part. --migrate-from no la mueve (pendiente del empaquetado).
+ * tmp-<hex>.part. --migrate-from copia las imágenes (nunca los temporales)
+ * pasando por .migrando/iconos/.
  */
 export const ICON_IMAGES_DIR = "iconos";
 /** Subcarpeta del log (logger a archivo). Solo minideck.log y sus rotaciones .1 y .2. */
@@ -149,14 +150,26 @@ function assertOnlyIconFiles(dir: string, list: ListDir, key: NameKey): void {
   }
 }
 
-/** Error si la subcarpeta de migración tiene algo que no sea un archivo migrable. */
+/**
+ * Error si la subcarpeta de migración tiene algo que no sea un archivo
+ * migrable o la subcarpeta iconos/ con solo imágenes <sha256>.png. Ahí la
+ * migración escribe siempre en minúsculas: a diferencia de iconos/ de la
+ * carpeta de datos, no se aceptan mayúsculas (ni en Windows) ni temporales.
+ */
 export function assertOnlyMigratedFiles(
   dir: string,
   list: ListDir,
-  _join: (a: string, b: string) => string,
+  join: (a: string, b: string) => string,
   key: NameKey,
 ): void {
   for (const entry of list(dir)) {
+    if (key(entry.name) === key(ICON_IMAGES_DIR)) {
+      if (entry.kind !== "dir") throw new Error(FOREIGN);
+      for (const image of list(join(dir, entry.name))) {
+        if (image.kind !== "file" || !ICON_IMAGE_FILE_RE.test(image.name)) throw new Error(FOREIGN);
+      }
+      continue;
+    }
     if (entry.kind !== "file" || !isListed(MIGRATED_FILES, entry.name, key)) throw new Error(FOREIGN);
   }
 }

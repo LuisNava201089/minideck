@@ -239,8 +239,7 @@ Prioridad en el iPad: imagen > ícono del set (`icon`) > ícono por defecto. Nad
   - Una web `http(s)://`: baja `/apple-touch-icon.png` y si no `/favicon.ico` del sitio. Solo http y https, máximo 3 redirecciones, 5 s y 256 KB. Se bloquean loopback, redes privadas, link-local y demás rangos reservados, comprobados **después** del DNS y en cada redirección (la conexión va a la IP comprobada). Si ninguno de los dos sirve, baja la página (mismos topes) y busca `<link rel="icon" | "shortcut icon" | "apple-touch-icon" href=…>` con un extractor simple (no ejecuta nada); el `href` se resuelve contra la URL final y se baja por el mismo camino protegido (`data:` y lo que no sea http/https se rechaza). Sin cookies ni credenciales.
 - **Subir imagen**: un archivo de hasta 512 KB (viaja en base64 dentro del JSON).
 - Al iPad solo llega PNG validado (firma, IHDR, CRC de cada chunk, IDAT e IEND), de hasta 256×256 y 256 KB. ICO, JPEG o un PNG más grande se convierte a PNG de 128×128 con System.Drawing (Windows). En macOS y Linux solo se acepta un PNG que ya pase la validación; lo demás es `convert_unsupported`. Lo que no se puede validar se descarta sin romper nada.
-- Se guardan en `iconos/<sha256>.png` dentro de la carpeta de datos (en modo repo, `server/iconos/`, ignorada por git), hasta 512. Al arrancar se borran los temporales y las imágenes que ningún botón usa.
-- **Pendiente para el empaquetado:** `--migrate-from` todavía no copia `iconos/`; si el origen la tiene, la consola lo avisa. Hasta entonces, tras migrar hay que volver a obtener o subir las imágenes.
+- Se guardan en `iconos/<sha256>.png` dentro de la carpeta de datos (en modo repo, `server/iconos/`, ignorada por git), hasta 512. Al arrancar se borran los temporales y las imágenes que ningún botón usa. `--migrate-from` las copia a la instalación (ver [Migrar desde el repo](#migrar-desde-el-repo---migrate-from)).
 
 ### Qué protege y qué no
 
@@ -349,6 +348,26 @@ runtime\node.exe app\src\index.ts --bandeja --data-dir "%APPDATA%\MiniDeck"
 | 1 (o cualquier otro) | Error al arrancar o caída | Lo relanza según su política |
 
 Los demás modos (`npm start`, `pair`, `panel`, `--autostart`) siguen saliendo con 0 cuando ya hay otro MiniDeck.
+
+### Migrar desde el repo (`--migrate-from`)
+
+Lo corre el instalador si ya usabas MiniDeck desde el repo, para que el iPad no se vuelva a emparejar:
+
+```
+runtime\node.exe app\src\index.ts --data-dir "%APPDATA%\MiniDeck" --migrate-from "<carpeta server del repo>"
+```
+
+- Copia (nunca mueve) `config.local.json` byte a byte (el token no cambia), `buttons.local.json`, `obs.local.json`, los respaldos `*.bak.json` y las imágenes de `iconos/`. Nunca temporales ni `buttons.example.json`. El origen queda intacto.
+- De `iconos/` solo copia archivos `<sha256>.png` cuyo contenido da ese mismo sha256, hasta 512. Un `.png` que no calza con su nombre no se copia (la consola lo avisa, sin rutas); los temporales `tmp-*.part`, los enlaces y las subcarpetas se ignoran.
+- Todo pasa primero por `.migrando\` (con fsync y comparación byte a byte) y `config.local.json` se mueve al último. Mientras exista `.migrando\` el servidor no arranca: se resuelve volviendo a correr la misma migración.
+- **El MiniDeck del repo tiene que estar detenido.** Antes de tocar nada mira el PID del origen y el puerto de su config; si está corriendo, sale con 5 sin crear nada. Detenlo con `npm run autostart:stop` en su carpeta `server` y vuelve a intentar.
+
+| Código de salida | Significa | El instalador |
+|---|---|---|
+| 0 | Migrado (o se terminó de limpiar una migración que ya había terminado) | Sigue |
+| 3 | Nada que migrar: la carpeta de datos ya tiene `config.local.json` (no se tocó nada) | Sigue |
+| 5 | El MiniDeck del repo está corriendo (no se tocó nada) | Pide detenerlo y Reintentar |
+| 1 (o cualquier otro) | Error; el mensaje nunca lleva rutas ni contenido de archivos | No sigue (sin primer arranque, así nunca se crea un token nuevo) |
 
 ## Cliente de prueba
 

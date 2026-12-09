@@ -27,8 +27,8 @@ import { fetchFavicon } from "./favicon.ts";
 import type { FaviconFetcher } from "./favicon.ts";
 import { createIconSources } from "./icon-sources.ts";
 import { createIconStore } from "./icon-store.ts";
-import { EXIT_MIGRATE_ERROR, MIGRATE_FLAG, migrate } from "./migrate.ts";
-import type { MigrateFs } from "./migrate.ts";
+import { EXIT_MIGRATE_ERROR, EXIT_SOURCE_RUNNING, MIGRATE_FLAG, migrate, migrateIfStopped } from "./migrate.ts";
+import type { MigrateFs, MigrateResult } from "./migrate.ts";
 import { createInterface } from "node:readline";
 import { MetricsHub } from "./metrics.ts";
 import { MicMonitor } from "./mic.ts";
@@ -806,9 +806,25 @@ function migrateFromArg(argv: string[]): string {
   return value;
 }
 
+/** Origen y destino de --migrate-from ya validados como texto. Lanza Error si faltan o están mal escritos. */
+function migrateArgs(argv: string[], platform: Platform, appDir: string): { from: string; to: string } {
+  const from = migrateFromArg(argv);
+  const to = dataDirArg(argv, platform, appDir);
+  if (to === null) throw new Error(`${MIGRATE_FLAG} necesita ${DATA_DIR_FLAG} <carpeta de datos de destino>.`);
+  return { from, to };
+}
+
+/** Una línea con el resultado: a la salida de error si no es éxito (0 o 3). */
+function reportMigration(result: MigrateResult, print: (line: string) => void, printError: (line: string) => void): number {
+  const failed = result.code === EXIT_MIGRATE_ERROR || result.code === EXIT_SOURCE_RUNNING;
+  (failed ? printError : print)(result.message);
+  return result.code;
+}
+
 /**
  * node src/index.ts --data-dir <destino> --migrate-from <origen>: migra y
  * devuelve el código de salida (ver src/migrate.ts). Nunca arranca el servidor.
+ * No mira si el origen está corriendo: eso lo hace runMigrateChecked.
  */
 export function runMigrate(
   argv: string[],
@@ -819,16 +835,36 @@ export function runMigrate(
   fs?: MigrateFs,
 ): number {
   try {
-    const from = migrateFromArg(argv);
-    const to = dataDirArg(argv, platform, appDir);
-    if (to === null) throw new Error(`${MIGRATE_FLAG} necesita ${DATA_DIR_FLAG} <carpeta de datos de destino>.`);
-    const result = migrate({ from, to, platform, warn: printError, fs });
-    (result.code === EXIT_MIGRATE_ERROR ? printError : print)(result.message);
-    return result.code;
+    const { from, to } = migrateArgs(argv, platform, appDir);
+    return reportMigration(migrate({ from, to, platform, warn: printError, fs }), print, printError);
   } catch (err) {
     printError(`No se pudo migrar: ${safeMessage(err)}`);
     return EXIT_MIGRATE_ERROR;
   }
+}
+
+/**
+ * Como runMigrate, pero antes de tocar nada mira si el MiniDeck del origen
+ * está corriendo (`isRunning` con la carpeta del origen): si lo está, 5.
+ */
+export async function runMigrateChecked(
+  argv: string[],
+  platform: Platform,
+  appDir: string,
+  print: (line: string) => void,
+  printError: (line: string) => void,
+  isRunning: (from: string) => Promise<boolean>,
+  fs?: MigrateFs,
+): Promise<number> {
+  let args: { from: string; to: string };
+  try {
+    args = migrateArgs(argv, platform, appDir);
+  } catch (err) {
+    printError(`No se pudo migrar: ${safeMessage(err)}`);
+    return EXIT_MIGRATE_ERROR;
+  }
+  const result = await migrateIfStopped({ ...args, platform, warn: printError, fs }, isRunning);
+  return reportMigration(result, print, printError);
 }
 
 /**
@@ -859,8 +895,10 @@ export interface MainDeps {
   migrateFs?: MigrateFs;
   /**
    * true si ya hay otro MiniDeck con esa carpeta de datos (PID vivo o puerto
-   * ocupado). Con esto, además, el servidor escribe sus archivos de ejecución.
-   * Sin esto (pruebas viejas) se arranca directo, como antes.
+   * ocupado). Con esto, además, el servidor escribe sus archivos de ejecución,
+   * y --migrate-from lo usa con la carpeta del origen (el server/ del repo, su
+   * carpeta de datos en modo repo): si está corriendo, sale con 5.
+   * Sin esto (pruebas viejas) se arranca o se migra directo, como antes.
    */
   findRunning?: (dataDir: string) => Promise<boolean>;
   /** Log a archivo en la carpeta de datos. Sin esto, no hay log. */
@@ -877,6 +915,17 @@ export function main(argv: string[], deps: MainDeps): Promise<void> {
   let printError = deps.printError;
   try {
     if (wantsMigration(argv)) {
+      // Con findRunning (el arranque real) se mira antes si el MiniDeck del
+      // origen está corriendo; sin él (pruebas viejas), se migra directo.
+      if (deps.findRunning) {
+        return runMigrateChecked(argv, platform, programDir, print, printError, deps.findRunning, deps.migrateFs).then(
+          exit,
+          (err: unknown) => {
+            printError(`No se pudo migrar: ${safeMessage(err)}`);
+            exit(EXIT_MIGRATE_ERROR);
+          },
+        );
+      }
       exit(runMigrate(argv, platform, programDir, print, printError, deps.migrateFs));
       return Promise.resolve();
     }
