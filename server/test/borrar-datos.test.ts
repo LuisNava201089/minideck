@@ -510,3 +510,145 @@ describe("--borrar-datos: cuándo no se borra nada", () => {
     expectNoPaths(result.lines, data);
   });
 });
+
+describe("--borrar-datos: revisión adversarial", () => {
+  /** fs que registra y no toca el disco: si el código se equivoca, no borra nada real. */
+  function untouchableFs(log: string[]) {
+    return {
+      lstat: (path: string) => (log.push(`lstat ${path}`), lstatSync(path)),
+      readdir: (path: string): string[] => {
+        log.push(`readdir ${path}`);
+        throw new Error("no debía listar");
+      },
+      unlink: (path: string) => {
+        log.push(`unlink ${path}`);
+        throw new Error("no debía borrar");
+      },
+      rmdir: (path: string) => {
+        log.push(`rmdir ${path}`);
+        throw new Error("no debía borrar");
+      },
+    };
+  }
+
+  it("la raíz de una unidad: error 1 sin listar ni borrar nada", async () => {
+    const log: string[] = [];
+    const root = tempDir().slice(0, 3);
+    const result = await erase(["--data-dir", root, "--borrar-datos"], { deps: { eraseFs: untouchableFs(log) } as Partial<MainDeps> });
+    expect(result.exits).toEqual([1]);
+    expect(log.filter((line) => !line.startsWith("lstat"))).toEqual([]);
+    expect(result.probed).toEqual([]);
+  });
+
+  it("dos veces seguidas: la segunda dice que no había datos", async () => {
+    const data = join(tempDir(), "MiniDeck");
+    fillWithMiniDeckFiles(data);
+    expect((await erase(["--data-dir", data, "--borrar-datos"])).exits).toEqual([0]);
+    const second = await erase(["--data-dir", data, "--borrar-datos"]);
+    expect(second.exits).toEqual([0]);
+    expect(second.lines.join("\n")).toMatch(/No había datos/);
+  });
+
+  it("junto con --bandeja: borra y no arranca, sin log (no crea logs/)", async () => {
+    const data = join(tempDir(), "MiniDeck");
+    fillWithMiniDeckFiles(data);
+    const created: string[] = [];
+    const result = await erase(["--bandeja", "--data-dir", data, "--borrar-datos"], {
+      deps: {
+        createLogger: (dir: string) => {
+          created.push(dir);
+          throw new Error("no debía crear el log");
+        },
+      },
+    });
+    expect(result.exits).toEqual([0]);
+    expect(result.started).toBe(0);
+    expect(created).toEqual([]);
+    expect(existsSync(data)).toBe(false);
+  });
+
+  it("junction dentro de iconos/ y de .migrando/iconos/: no se sigue y el destino queda", async () => {
+    const root = tempDir();
+    const outside = join(root, "fuera");
+    mkdirSync(outside);
+    writeFileSync(join(outside, `${HASH}.png`), "no es de esta carpeta");
+    const data = join(root, "MiniDeck");
+    fillWithMiniDeckFiles(data);
+    symlinkSync(outside, join(data, ICON_IMAGES_DIR, "enlace"), "junction");
+    symlinkSync(outside, join(data, MIGRATING_DIR, ICON_IMAGES_DIR, "enlace"), "junction");
+    const result = await erase(["--data-dir", data, "--borrar-datos"]);
+    expect(result.exits).toEqual([0]);
+    expect(tree(outside)).toEqual({ [`${HASH}.png`]: "no es de esta carpeta" });
+    expect(tree(data)).toEqual({
+      [ICON_IMAGES_DIR]: { enlace: "<enlace>" },
+      [MIGRATING_DIR]: { [ICON_IMAGES_DIR]: { enlace: "<enlace>" } },
+    });
+  });
+
+  it("algo aparece en la carpeta mientras se borra (rmdir: ENOTEMPTY): 0 con el aviso, no es error", async () => {
+    const data = join(tempDir(), "MiniDeck");
+    fillWithMiniDeckFiles(data, { migrating: false });
+    const result = await erase(["--data-dir", data, "--borrar-datos"], {
+      deps: {
+        eraseFs: {
+          lstat: (path: string) => lstatSync(path),
+          readdir: (path: string) => readdirSync(path),
+          unlink: (path: string) => unlinkSync(path),
+          rmdir: (path: string) => {
+            if (path === data) throw Object.assign(new Error(`ENOTEMPTY '${path}'`), { code: "ENOTEMPTY" });
+            rmdirSync(path);
+          },
+        },
+      } as Partial<MainDeps>,
+    });
+    expect(result.exits).toEqual([0]);
+    expect(result.lines.join("\n")).toContain("Quedaron archivos que no son de MiniDeck; no se tocaron.");
+    expectNoPaths(result.lines, data);
+  });
+
+  it("un archivo que desaparece antes de borrarlo (ENOENT) no es error", async () => {
+    const data = join(tempDir(), "MiniDeck");
+    fillWithMiniDeckFiles(data, { migrating: false });
+    const result = await erase(["--data-dir", data, "--borrar-datos"], {
+      deps: {
+        eraseFs: {
+          lstat: (path: string) => lstatSync(path),
+          readdir: (path: string) => readdirSync(path),
+          rmdir: (path: string) => rmdirSync(path),
+          unlink: (path: string) => {
+            unlinkSync(path);
+            if (basename(path) === PID_FILE) throw Object.assign(new Error(`ENOENT '${path}'`), { code: "ENOENT" });
+          },
+        },
+      } as Partial<MainDeps>,
+    });
+    expect(result.exits).toEqual([0]);
+    expect(existsSync(data)).toBe(false);
+  });
+
+  it("no se puede listar la carpeta: 1, sin rutas y nada borrado", async () => {
+    const data = join(tempDir(), "MiniDeck");
+    fillWithMiniDeckFiles(data, { migrating: false });
+    const before = tree(data);
+    const result = await erase(["--data-dir", data, "--borrar-datos"], {
+      deps: {
+        eraseFs: {
+          lstat: (path: string) => lstatSync(path),
+          readdir: (path: string): string[] => {
+            throw Object.assign(new Error(`EACCES: permission denied, scandir '${path}'`), { code: "EACCES" });
+          },
+          unlink: () => {
+            throw new Error("no debía borrar");
+          },
+          rmdir: () => {
+            throw new Error("no debía borrar");
+          },
+        },
+      } as Partial<MainDeps>,
+    });
+    expect(result.exits).toEqual([1]);
+    expect(result.lines.join("\n")).toContain("EACCES");
+    expect(tree(data)).toEqual(before);
+    expectNoPaths(result.lines, data);
+  });
+});

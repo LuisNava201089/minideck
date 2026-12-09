@@ -228,3 +228,60 @@ describe("remove --solo-la-de-minideck", () => {
     ]);
   });
 });
+
+describe("remove --solo-la-de-minideck: revisión adversarial", () => {
+  it("XML de UTF-16 leído como UTF-8 (NUL entre letras): se reconoce igual", async () => {
+    const s = setup((launcher) => ({
+      query: { status: 0, stdout: Buffer.from(exported(launcher), "utf16le").toString("utf8") },
+    }));
+    expect(await removeOwn(s)).toBe(0);
+    expect(s.deletes()).toHaveLength(1);
+  });
+
+  it("comentario, otra acción o entidad numérica junto a la acción de MiniDeck: sin /Delete", async () => {
+    const tricks: ((xml: string) => string)[] = [
+      (xml) => xml.replace("    <Exec>", "    <!-- <Exec><Command>x</Command></Exec> -->\r\n    <Exec>"),
+      (xml) => xml.replace("  </Actions>", "    <ComHandler><ClassId>{00000000-0000-0000-0000-000000000000}</ClassId></ComHandler>\r\n  </Actions>"),
+      (xml) => xml.replace("MiniDeckOculto.exe</Command>", "MiniDeckOculto&#46;exe</Command>"),
+      (xml) => xml.replace("<Command>", "<Command><![CDATA[").replace("</Command>", "]]></Command>"),
+      (xml) => `${xml}<Task><Actions><Exec><Command>C:\Otro.exe</Command></Exec></Actions></Task>`,
+      (xml) => xml.replace("<Exec>", '<Exec id="otra">'),
+    ];
+    for (const [i, trick] of tricks.entries()) {
+      const s = setup((launcher) => ({ query: { status: 0, stdout: trick(exported(launcher)) } }));
+      expect(await removeOwn(s), `truco ${i}`).toBe(0);
+      expect(s.deletes(), `truco ${i}`).toEqual([]);
+      expect(existsSync(s.launcher), `truco ${i}`).toBe(true);
+    }
+  });
+
+  it("LOCALAPPDATA con & en la ruta: la entidad se deshace y se reconoce", async () => {
+    const root = tempDir();
+    const localAppData = join(root, "datos & cía");
+    const launcher = join(localAppData, "MiniDeck", "arranque", LAUNCHER_EXE);
+    mkdirSync(join(launcher, ".."), { recursive: true });
+    writeFileSync(launcher, "exe falso");
+    const calls: string[][] = [];
+    const tools = createWindowsAutostart({
+      env: { LOCALAPPDATA: localAppData, WINDIR: join(root, "win") },
+      account: () => "x",
+      runSync: (_command, args) => (calls.push(args), { status: 0 }),
+      runOutput: (_command, args) => (calls.push(args), { status: 0, stdout: exported(launcher) }),
+    });
+    expect(exported(launcher)).toContain("&amp;");
+    expect(tools.removeOwn!()).toEqual({ outcome: "removed" });
+    expect(calls.map((args) => args[0])).toEqual(["/Query", "/Delete"]);
+    expect(existsSync(launcher)).toBe(false);
+  });
+
+  it("el lanzador en uso al borrarlo: la tarea quedó quitada, 0 y un aviso", async () => {
+    const s = setup();
+    // Una carpeta con el nombre del lanzador no se puede borrar con rmSync sin recursive.
+    rmSync(s.launcher);
+    mkdirSync(s.launcher);
+    writeFileSync(join(s.launcher, "dentro"), "x");
+    expect(await removeOwn(s)).toBe(0);
+    expect(s.deletes()).toHaveLength(1);
+    expect(s.out.join("\n")).toMatch(/sigue en uso/);
+  });
+});

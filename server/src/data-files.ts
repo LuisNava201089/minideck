@@ -84,6 +84,21 @@ function isListed(list: readonly string[], name: string, key: NameKey): boolean 
   return list.some((listed) => key(listed) === wanted);
 }
 
+/** true si `name` es un archivo de MiniDeck en la raíz de la carpeta de datos (incluidos los de ejecución y temporales). */
+export function isDataFileName(name: string, key: NameKey): boolean {
+  return isListed(ALLOWED, name, key);
+}
+
+/** true si `name` es un archivo de MiniDeck dentro de logs/. */
+export function isLogFileName(name: string, key: NameKey): boolean {
+  return isListed(LOG_NAMES, name, key);
+}
+
+/** true si `name` es un archivo migrable (lo único que puede haber suelto en .migrando/). */
+export function isMigratedFileName(name: string, key: NameKey): boolean {
+  return isListed(MIGRATED_FILES, name, key);
+}
+
 /** Tipo de una entrada de carpeta. "other": enlace, junction u otra cosa. */
 export type EntryKind = "file" | "dir" | "other";
 

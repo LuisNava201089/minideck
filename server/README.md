@@ -369,6 +369,39 @@ runtime\node.exe app\src\index.ts --data-dir "%APPDATA%\MiniDeck" --migrate-from
 | 5 | El MiniDeck del repo está corriendo (no se tocó nada) | Pide detenerlo y Reintentar |
 | 1 (o cualquier otro) | Error; el mensaje nunca lleva rutas ni contenido de archivos | No sigue (sin primer arranque, así nunca se crea un token nuevo) |
 
+### Retirar la tarea del repo (`remove --solo-la-de-minideck`)
+
+Después de migrar con éxito, el instalador retira el arranque con la sesión del modo repo (la tarea **MiniDeck**), para que los dos MiniDeck no compitan por el puerto al iniciar sesión:
+
+```
+runtime\node.exe app\src\autostart.ts remove --solo-la-de-minideck
+```
+
+- Lee la tarea con `schtasks /Query /TN MiniDeck /XML` y solo la borra (`schtasks /Delete`, sin admin) si su única acción corre exactamente `%LOCALAPPDATA%\MiniDeck\arranque\MiniDeckOculto.exe` (sin distinguir mayúsculas; ni comillas, ni argumentos, ni otra carpeta). Después borra ese lanzador.
+- Si la tarea corre otra cosa, o su XML no se puede leer con certeza: no toca nada (ni la tarea ni el lanzador) y dice "Hay una tarea MiniDeck que no creó MiniDeck: no se tocó."
+- Si no hay tarea: borra el lanzador si quedó.
+- Sale con 0 en esos tres casos; con 1 si no pudo consultar o quitar la tarea, o si falta `LOCALAPPDATA`.
+- `npm run autostart:remove` (sin el flag) sigue igual: quita la tarea MiniDeck que haya. Cualquier otro argumento después de `remove` es un error (sale con 1 sin tocar nada).
+
+### Borrar los datos (`--borrar-datos`)
+
+Lo corre el desinstalador solo si se responde **Sí** a "¿Borrar también tu configuración y el emparejamiento del iPad?", antes de borrar el programa:
+
+```
+runtime\node.exe app\src\index.ts --data-dir "%APPDATA%\MiniDeck" --borrar-datos
+```
+
+- Exige `--data-dir` (validado igual que al arrancar: absoluta, local, fuera de la carpeta del programa) y nunca arranca el servidor, ni crea la carpeta, ni le cambia los permisos.
+- Borra solo **archivos** cuyo nombre es de MiniDeck (la misma lista de `src/data-files.ts` que la guarda de carpeta ajena, incluidos los de ejecución y temporales), los de `logs\`, `iconos\` y `.migrando\`, y después esas subcarpetas y la carpeta de datos si quedan vacías. `config.local.json` (el emparejamiento) va al último.
+- Un enlace o junction nunca se sigue ni se borra: queda, junto con todo lo ajeno, y la consola dice "Quedaron archivos que no son de MiniDeck; no se tocaron."
+- Los mensajes nunca llevan rutas.
+
+| Código de salida | Significa |
+|---|---|
+| 0 | Borrado; o no había datos ("No había datos"); o quedaron archivos ajenos sin tocar |
+| 4 | Hay un MiniDeck corriendo con esa carpeta de datos (no se borró nada) |
+| 1 | Error: falta `--data-dir` o está mal, la carpeta es un archivo, un enlace o la raíz de una unidad, o falló el disco a mitad |
+
 ## Cliente de prueba
 
 Con el servidor arrancado, en otra terminal:

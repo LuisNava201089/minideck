@@ -108,6 +108,38 @@ export function taskXml(spec: TaskSpec): string {
   ].join("\r\n");
 }
 
+const XML_ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+
+/** Deshace xmlEscape. null si hay un & que no es una de esas cinco entidades. */
+function xmlUnescape(text: string): string | null {
+  if (/&(?!(?:amp|lt|gt|quot|apos);)/.test(text)) return null;
+  return text.replace(/&(amp|lt|gt|quot|apos);/g, (_match, name: string) => XML_ENTITIES[name]!);
+}
+
+/** Cuántas veces abre el elemento `name` (con o sin atributos). */
+function opens(text: string, name: string): number {
+  return (text.match(new RegExp(`<${name}[\\s>]`, "g")) ?? []).length;
+}
+
+/**
+ * El <Command> de la única acción de la tarea (lo que da schtasks /Query /XML),
+ * o null si el XML no tiene exactamente esa forma: un solo <Actions> con una
+ * sola <Exec> y nada más (ni otra acción, ni comentarios), y un solo <Command>
+ * en todo el documento. Ante cualquier duda, null: la tarea no se toca.
+ */
+export function taskCommand(xml: string): string | null {
+  // Si schtasks entrega UTF-16 y se leyó como UTF-8, quedan NUL entre letras.
+  const text = xml.replace(/\u0000/g, "").trim();
+  if (opens(text, "Task") !== 1 || !text.endsWith("</Task>")) return null;
+  if (opens(text, "Actions") !== 1 || opens(text, "Exec") !== 1 || opens(text, "Command") !== 1) return null;
+  const actions = /<Actions(?:\s[^>]*)?>([\s\S]*?)<\/Actions>/.exec(text);
+  if (actions === null) return null;
+  const exec = /<Exec>([\s\S]*?)<\/Exec>/.exec(actions[1]!);
+  if (exec === null || actions[1]!.replace(exec[0], "").trim() !== "") return null;
+  const command = /<Command>([^<]*)<\/Command>/.exec(exec[1]!);
+  return command === null ? null : xmlUnescape(command[1]!);
+}
+
 export interface RunResult {
   status: number | null;
   error?: Error;
@@ -167,6 +199,19 @@ export function createWindowsAutostart(deps: WindowsAutostartDeps): AutostartToo
       } catch {
         return;
       }
+    }
+  }
+
+  /** Borra el lanzador y sus restos. Un aviso si sigue en uso; si no, undefined. */
+  function removeLauncher(dir: string): string | undefined {
+    try {
+      rmSync(win32.join(dir, LAUNCHER_TMP), { force: true });
+      rmSync(win32.join(dir, TASK_XML), { force: true });
+      rmSync(win32.join(dir, LAUNCHER_EXE), { force: true });
+      removeIfEmpty(dir);
+      return undefined;
+    } catch {
+      return "El lanzador sigue en uso: se borrará la próxima vez que corras npm run autostart:remove con MiniDeck detenido.";
     }
   }
 
@@ -260,17 +305,32 @@ export function createWindowsAutostart(deps: WindowsAutostartDeps): AutostartToo
         }
       }
       const dir = launcherDir();
-      if (dir !== null) {
-        try {
-          rmSync(win32.join(dir, LAUNCHER_TMP), { force: true });
-          rmSync(win32.join(dir, TASK_XML), { force: true });
-          rmSync(win32.join(dir, LAUNCHER_EXE), { force: true });
-          removeIfEmpty(dir);
-        } catch {
-          note = "El lanzador sigue en uso: se borrará la próxima vez que corras npm run autostart:remove con MiniDeck detenido.";
-        }
-      }
+      if (dir !== null) note = removeLauncher(dir);
       return note === undefined ? { existed } : { existed, note };
+    },
+
+    removeOwn() {
+      // Sin LOCALAPPDATA no se sabe cuál es el lanzador: no se puede confirmar nada.
+      const dir = launcherDir();
+      if (dir === null) return { error: "No se encontró la carpeta LOCALAPPDATA de Windows: no se tocó la tarea MiniDeck." };
+      const query = deps.runOutput(schtasks, ["/Query", "/TN", TASK_NAME, "/XML"]);
+      if (query.error) return { error: `No se pudo consultar la tarea MiniDeck (${errnoCode(query.error)}): no se tocó.` };
+      if (query.status !== 0) {
+        // No hay tarea: solo queda el lanzador, si quedó.
+        const note = removeLauncher(dir);
+        return note === undefined ? { outcome: "absent" as const } : { outcome: "absent" as const, note };
+      }
+      const command = taskCommand(query.stdout);
+      // Sin distinguir mayúsculas (Windows), pero la ruta exacta: ni comillas, ni argumentos, ni otra carpeta.
+      if (command === null || command.toLowerCase() !== win32.join(dir, LAUNCHER_EXE).toLowerCase()) {
+        return { outcome: "foreign" as const };
+      }
+      const deleted = deps.runSync(schtasks, ["/Delete", "/TN", TASK_NAME, "/F"]);
+      if (deleted.error || deleted.status !== 0) {
+        return { error: `Windows no quitó la tarea (schtasks terminó con código ${deleted.status ?? "desconocido"}).` };
+      }
+      const note = removeLauncher(dir);
+      return note === undefined ? { outcome: "removed" as const } : { outcome: "removed" as const, note };
     },
 
     isInstalled() {

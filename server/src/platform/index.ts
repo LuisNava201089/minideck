@@ -49,6 +49,14 @@ export interface AutostartTools {
   install(spec: AutostartInstall): { ok: true } | { ok: false; reason: string };
   /** Quita la tarea y el lanzador. existed: si había tarea. error: no se pudo quitar. note: aviso. */
   remove(): { existed: boolean; error?: string; note?: string };
+  /**
+   * Para el instalador (remove --solo-la-de-minideck): quita la tarea solo si
+   * su acción corre el lanzador de MiniDeck. "removed": quitada con su
+   * lanzador; "absent": no había tarea (se borra el lanzador si quedó);
+   * "foreign": la tarea corre otra cosa o no se pudo confirmar (no se toca
+   * nada). error: no se pudo mirar o quitar (no se tocó el lanzador). note: aviso.
+   */
+  removeOwn?(): { outcome: "removed" | "absent" | "foreign"; note?: string } | { error: string };
   /** true si la tarea está creada (para decir cómo arrancarla). No lanza. */
   isInstalled(): boolean;
   /** Termina la tarea en curso (para que no cuente como caída). No lanza. */

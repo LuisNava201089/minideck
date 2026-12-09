@@ -27,6 +27,8 @@ import { fetchFavicon } from "./favicon.ts";
 import type { FaviconFetcher } from "./favicon.ts";
 import { createIconSources } from "./icon-sources.ts";
 import { createIconStore } from "./icon-store.ts";
+import { dataDirState, eraseDataFiles } from "./erase-data.ts";
+import type { EraseFs } from "./erase-data.ts";
 import { EXIT_MIGRATE_ERROR, EXIT_SOURCE_RUNNING, MIGRATE_FLAG, migrate, migrateIfStopped } from "./migrate.ts";
 import type { MigrateFs, MigrateResult } from "./migrate.ts";
 import { createInterface } from "node:readline";
@@ -722,6 +724,8 @@ export const APP_DIR = resolve(import.meta.dirname, "..");
 
 const DATA_DIR_FLAG = "--data-dir";
 const TRAY_FLAG = "--bandeja";
+/** Borra los datos de MiniDeck de --data-dir y sale (lo corre el desinstalador). */
+const ERASE_FLAG = "--borrar-datos";
 /** Cualquier modo: el deck escucha solo en 127.0.0.1 (prueba de humo del build, sin aviso de firewall). */
 const SOLO_LOCAL_FLAG = "--solo-local";
 
@@ -867,6 +871,70 @@ export async function runMigrateChecked(
   return reportMigration(result, print, printError);
 }
 
+/** true si se pidió borrar los datos (bien o mal escrito): entonces no se arranca el servidor. */
+export function wantsErase(argv: string[]): boolean {
+  return argv.some((arg) => arg === ERASE_FLAG || arg.startsWith(`${ERASE_FLAG}=`));
+}
+
+/**
+ * node src/index.ts --data-dir <carpeta> --borrar-datos: borra los archivos de
+ * MiniDeck de esa carpeta (ver src/erase-data.ts) y devuelve el código de
+ * salida: 0 = borrado, no había datos, o quedaron cosas ajenas (sin tocar);
+ * 4 = hay un MiniDeck corriendo con esa carpeta (no se borró nada); 1 = error.
+ * Nunca crea ni protege la carpeta (sin icacls) ni arranca el servidor.
+ * `isRunning` es obligatorio: sin poder mirarlo no se borra nada.
+ */
+export async function runErase(
+  argv: string[],
+  platform: Platform,
+  appDir: string,
+  print: (line: string) => void,
+  printError: (line: string) => void,
+  isRunning: ((dataDir: string) => Promise<boolean>) | undefined,
+  fs?: EraseFs,
+): Promise<number> {
+  const fail = (why: string): number => {
+    printError(`No se borraron los datos de MiniDeck: ${why}`);
+    return 1;
+  };
+  let dir: string;
+  try {
+    if (argv.some((arg) => arg.startsWith(`${ERASE_FLAG}=`))) throw new Error(`${ERASE_FLAG} va sin valor.`);
+    if (wantsMigration(argv)) throw new Error(`${ERASE_FLAG} no va junto con ${MIGRATE_FLAG}.`);
+    const value = dataDirArg(argv, platform, appDir);
+    if (value === null) throw new Error(`${ERASE_FLAG} necesita ${DATA_DIR_FLAG} <carpeta de datos>.`);
+    dir = resolve(value);
+    if (dataDirState(dir, fs) === "absent") {
+      print("No había datos de MiniDeck: no se borró nada.");
+      return 0;
+    }
+  } catch (err) {
+    return fail(safeMessage(err));
+  }
+  if (!isRunning) return fail("no se puede comprobar si MiniDeck está corriendo.");
+  let running: boolean;
+  try {
+    running = await isRunning(dir);
+  } catch {
+    return fail("no se pudo comprobar si MiniDeck está corriendo.");
+  }
+  if (running) {
+    printError("MiniDeck está corriendo con esta carpeta de datos: detenlo y vuelve a intentar. No se borró nada.");
+    return EXIT_ALREADY_RUNNING;
+  }
+  try {
+    const { foreignLeft } = eraseDataFiles(dir, (name) => platform.fileNameKey(name), fs);
+    print(
+      foreignLeft
+        ? "Se borraron los datos de MiniDeck. Quedaron archivos que no son de MiniDeck; no se tocaron."
+        : "Datos de MiniDeck borrados.",
+    );
+    return 0;
+  } catch (err) {
+    return fail(safeMessage(err));
+  }
+}
+
 /**
  * Modo repo: una línea si la instalación (carpeta de datos por defecto) tiene
  * su propia config. Solo mira si existe: ni la lee, ni la protege, ni escribe.
@@ -893,6 +961,8 @@ export interface MainDeps {
   stdin?: StartOptions["stdin"];
   /** Solo las pruebas lo cambian (para inyectar fallos en la migración). */
   migrateFs?: MigrateFs;
+  /** Solo las pruebas lo cambian (para inyectar fallos en --borrar-datos). */
+  eraseFs?: EraseFs;
   /**
    * true si ya hay otro MiniDeck con esa carpeta de datos (PID vivo o puerto
    * ocupado). Con esto, además, el servidor escribe sus archivos de ejecución,
@@ -914,6 +984,13 @@ export function main(argv: string[], deps: MainDeps): Promise<void> {
   let print = deps.print;
   let printError = deps.printError;
   try {
+    // Antes que todo lo demás: ni arranca el servidor, ni crea ni protege la carpeta.
+    if (wantsErase(argv)) {
+      return runErase(argv, platform, programDir, print, printError, deps.findRunning, deps.eraseFs).then(exit, () => {
+        printError("No se borraron los datos de MiniDeck: error inesperado.");
+        exit(1);
+      });
+    }
     if (wantsMigration(argv)) {
       // Con findRunning (el arranque real) se mira antes si el MiniDeck del
       // origen está corriendo; sin él (pruebas viejas), se migra directo.

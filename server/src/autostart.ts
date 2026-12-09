@@ -5,6 +5,7 @@
 // (mismo token: el iPad sigue emparejado).
 //
 // - install / remove: la tarea programada (ver src/platform/windows-autostart.ts).
+//   remove --solo-la-de-minideck (el instalador): solo si la tarea corre el lanzador de MiniDeck.
 // - stop: cierre ordenado por el panel (POST /api/apagar); si no alcanza, a la
 //   fuerza sobre ESE PID confirmado como node.exe. Nunca por nombre de proceso.
 // - abrir-panel: abre la URL guardada sin mostrarla.
@@ -47,12 +48,23 @@ function startHint(deps: CliDeps): string {
   return deps.platform.autostart?.isInstalled() === true ? START_TASK : START_NPM;
 }
 
-export async function cli(command: string | undefined, deps: CliDeps): Promise<number> {
+/** remove solo si la tarea es la que creó MiniDeck (lo usa el instalador al migrar). */
+const OWN_ONLY_FLAG = "--solo-la-de-minideck";
+const FOREIGN_TASK = "Hay una tarea MiniDeck que no creó MiniDeck: no se tocó.";
+
+/** `flags`: lo que va después del comando. Solo remove lo mira. */
+export async function cli(command: string | undefined, deps: CliDeps, flags: readonly string[] = []): Promise<number> {
   switch (command) {
     case "install":
       return install(deps);
     case "remove":
-      return remove(deps);
+      if (flags.length === 0) return remove(deps);
+      // Un flag mal escrito no puede caer en el remove de siempre (que borra cualquier tarea MiniDeck).
+      if (flags.length !== 1 || flags[0] !== OWN_ONLY_FLAG) {
+        deps.printError(`Uso: node src/autostart.ts remove [${OWN_ONLY_FLAG}]`);
+        return 1;
+      }
+      return removeOwn(deps);
     case "stop":
       return stop(deps);
     case "abrir-panel":
@@ -101,6 +113,33 @@ function remove(deps: CliDeps): number {
   if (result.existed) {
     deps.print("Si MiniDeck está corriendo, sigue hasta que lo detengas (npm run autostart:stop) o cierres la sesión.");
   }
+  return 0;
+}
+
+/** remove --solo-la-de-minideck: la tarea se quita solo si corre el lanzador de MiniDeck. */
+function removeOwn(deps: CliDeps): number {
+  const tools = deps.platform.autostart;
+  if (!tools?.removeOwn) {
+    deps.printError(ONLY_WINDOWS);
+    return 1;
+  }
+  const result = tools.removeOwn();
+  if ("error" in result) {
+    deps.printError(result.error);
+    return 1;
+  }
+  switch (result.outcome) {
+    case "removed":
+      deps.print("Arranque con la sesión del modo repo quitado (tarea MiniDeck y su lanzador).");
+      break;
+    case "absent":
+      deps.print("No había tarea MiniDeck.");
+      break;
+    case "foreign":
+      deps.print(FOREIGN_TASK);
+      break;
+  }
+  if (result.note !== undefined) deps.print(result.note);
   return 0;
 }
 
@@ -258,7 +297,7 @@ if (import.meta.main) {
     open: openInBrowser(platform),
     sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
     nodePath: process.execPath,
-  }).then(
+  }, process.argv.slice(3)).then(
     (code) => {
       process.exitCode = code;
     },
