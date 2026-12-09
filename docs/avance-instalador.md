@@ -12,7 +12,7 @@ Solo estado, commit y veredicto: aquí no van reportes de los constructores (los
 | I1 | node: modo `--bandeja`, `--solo-local`, salida 4, `#emparejar` | EN REVISIÓN | `800f15b` | suite OK (C5: 1382 pruebas, typecheck) | 0 | 0 | — |
 | I2 | Migración: `iconos/` y origen en uso (código 5) | EN REVISIÓN | `097e346` | suite OK (C5: 1423 pruebas, typecheck) | 0 | 0 | — |
 | I3 | `--borrar-datos` y retiro seguro de la tarea del repo | EN REVISIÓN | `fb4b410` | suite OK (C5: 1468 pruebas, typecheck) | 0 | 0 | — |
-| V-S | Verificador del servidor (`8eb7bf6`..fin de I3) | EN CURSO | — | — | 0 | — | — |
+| V-S | Verificador del servidor (`8eb7bf6`..fin de I3) | NO LISTO (vuelta de arreglo 1 en curso) | `fb4b410` | NO LISTO — 1º: C4 ".url a unidad mapeada o de red no cuelga la extracción": `src/url-shortcut.ts:81/87/96` (desde `icon-sources.ts:119`) lee el .url síncrono, sin tipo de unidad ni plazo; falta la prueba | 1 | — | — |
 | I4 | Ícono propio y generador `.ico` | PENDIENTE | — | — | — | — | — |
 | I5 | Bandeja C# | PENDIENTE | — | — | — | — | — |
 | I6 | Construcción de `dist\` y CI de Windows | PENDIENTE | — | — | — | — | — |
