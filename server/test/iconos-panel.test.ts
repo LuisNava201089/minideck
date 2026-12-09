@@ -4,7 +4,7 @@
 // Steam ni al descargador; el welcome y el pedido por TCP usan el almacén.
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import type { IncomingHttpHeaders } from "node:http";
 import type { AddressInfo, Server } from "node:net";
@@ -392,19 +392,33 @@ describe("arranque completo", () => {
 });
 
 describe("migración", () => {
-  it("--migrate-from no mueve iconos/: avisa en consola y el destino queda sin imágenes", () => {
+  it("--migrate-from copia iconos/: las imágenes llegan iguales byte a byte, una con hash que no calza no, y nada dice 'no se migran'", () => {
     const root = tempDir("minideck-migra-iconos-");
     const from = join(root, "origen");
     const to = join(root, "destino");
     mkdirSync(from);
     writeConfig(from);
-    createIconStore(from).put(PNG);
+    const store = createIconStore(from);
+    const hashes = [store.put(PNG), store.put(makePng({ width: 20, height: 20 }))];
+    // Un PNG válido guardado con el nombre de otro hash: no se copia.
+    const wrong = `${"d".repeat(64)}.png`;
+    writeFileSync(join(store.dir, wrong), PNG);
     const warns: string[] = [];
     const platform = createWindowsPlatform({ account: "EQUIPO-DE-PRUEBA\\usuario-de-prueba", env: {}, runSync: () => ({ status: 0 }) });
     const result = migrate({ from, to, platform, warn: (line) => warns.push(line) });
     expect(result.code).toBe(0);
-    expect(existsSync(join(to, ICON_IMAGES_DIR))).toBe(false);
-    expect(warns.some((line) => line.includes(`${ICON_IMAGES_DIR}/`))).toBe(true);
-    expect(warns.join("\n")).not.toContain(root);
+    expect(existsSync(join(to, ICON_IMAGES_DIR))).toBe(true);
+    expect(readdirSync(join(to, ICON_IMAGES_DIR)).sort()).toEqual(hashes.map((hash) => `${hash}.png`).sort());
+    for (const hash of hashes) {
+      expect(readFileSync(join(to, ICON_IMAGES_DIR, `${hash}.png`)).equals(readFileSync(join(store.dir, `${hash}.png`)))).toBe(true);
+      // El almacén del destino las sirve (revalida PNG y hash).
+      expect(createIconStore(to).get(hash)?.equals(readFileSync(join(store.dir, `${hash}.png`)))).toBe(true);
+    }
+    expect(existsSync(join(to, ICON_IMAGES_DIR, wrong))).toBe(false);
+    expect(warns.filter((line) => /imagen/i.test(line))).toHaveLength(1);
+    const text = [...warns, result.message].join("\n");
+    expect(text).not.toContain(root);
+    expect(text).not.toMatch(/no se migran/);
+    expect(readFileSync(join(import.meta.dirname, "..", "src", "migrate.ts"), "utf8")).not.toMatch(/no se migran/);
   });
 });

@@ -44,12 +44,27 @@ import { CONFIG_FILE, ICON_IMAGES_DIR, MIGRATED_FILES, MIGRATING_DIR, assertOnly
 import type { EntryKind, ListDir, NameKey } from "./data-files.ts";
 import { errorCode, safeMessage } from "./errors.ts";
 import { canonicalPath } from "./platform/data-dir.ts";
+import type { ProbeDeps } from "./instance.ts";
 import type { Platform } from "./platform/index.ts";
 
 export const MIGRATE_FLAG = "--migrate-from";
 export const EXIT_MIGRATED = 0;
 export const EXIT_MIGRATE_ERROR = 1;
 export const EXIT_NOTHING_TO_MIGRATE = 3;
+export const EXIT_SOURCE_RUNNING = 5;
+
+/** I2 (pendiente): true si el MiniDeck del origen está corriendo. */
+export function sourceRunning(_from: string, _probe: ProbeDeps): Promise<boolean> {
+  return Promise.resolve(false);
+}
+
+/** I2 (pendiente): migrar solo si el MiniDeck del origen está detenido. */
+export async function migrateIfStopped(
+  options: MigrateOptions,
+  _isRunning: (from: string) => Promise<boolean>,
+): Promise<MigrateResult> {
+  return migrate(options);
+}
 
 /**
  * Lo que la migración usa del disco. A propósito no hay forma de copiar un
@@ -162,7 +177,7 @@ function removeStage(fs: MigrateFs, stage: string, kind: EntryKind, key: NameKey
   }
   // El listado pasa por step: un error de node trae la ruta y aquí solo sale el código.
   const list: ListDir = (dir) => step("leer", MIGRATING_DIR, () => fs.list(dir));
-  ours(() => assertOnlyMigratedFiles(stage, list, key));
+  ours(() => assertOnlyMigratedFiles(stage, list, join, key));
   for (const entry of list(stage)) fs.removeFile(join(stage, entry.name));
   fs.removeDir(stage);
 }

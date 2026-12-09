@@ -84,10 +84,57 @@ describe("guarda de carpeta ajena: subcarpeta iconos/", () => {
     ).not.toThrow();
   });
 
-  it("iconos/ dentro de .migrando no se acepta (la migración no la mueve)", () => {
-    const tree = { [`/d/${MIGRATING_DIR}`]: "dir", [`/d/${MIGRATING_DIR}/iconos`]: "dir" } as Record<string, EntryKind>;
-    expect(() => check(tree)).toThrow(/no son de MiniDeck/);
-    expect(() => assertOnlyMigratedFiles(`/d/${MIGRATING_DIR}`, lister(tree), identity)).toThrow(/no son de MiniDeck/);
+  describe("iconos/ dentro de .migrando (la migración copia las imágenes, I2)", () => {
+    const STAGE = `/d/${MIGRATING_DIR}`;
+    const ICONS = `${STAGE}/iconos`;
+    const base = { [STAGE]: "dir", [ICONS]: "dir" } as Record<string, EntryKind>;
+    /** La guarda completa y la de .migrando sola, con la misma clave de nombres. */
+    const guards = (tree: Record<string, EntryKind>, key: (name: string) => string) => [
+      () => check(tree, key),
+      () => assertOnlyMigratedFiles(STAGE, lister(tree), posix.join, key),
+    ];
+
+    it("acepta .migrando/iconos/ vacía y con <sha256>.png (64 hex en minúsculas, archivo), en posix y en Windows", () => {
+      const trees = [
+        base,
+        { ...base, [`${ICONS}/${HASH}.png`]: "file", [`${ICONS}/${"0123456789abcdef".repeat(4)}.png`]: "file" },
+        { ...base, [`${STAGE}/${CONFIG_FILE}`]: "file", [`${ICONS}/${HASH}.png`]: "file" },
+      ] as Record<string, EntryKind>[];
+      for (const tree of trees) {
+        for (const key of [identity, foldCase]) {
+          for (const guard of guards(tree, key)) expect(guard).not.toThrow();
+        }
+      }
+    });
+
+    const bad: [string, Record<string, EntryKind>][] = [
+      ["otro nombre (foto.jpg)", { [`${ICONS}/foto.jpg`]: "file" }],
+      ["hash de 63", { [`${ICONS}/${"a".repeat(63)}.png`]: "file" }],
+      ["hash que no es hex", { [`${ICONS}/${"g".repeat(64)}.png`]: "file" }],
+      ["config dentro de iconos/", { [`${ICONS}/${CONFIG_FILE}`]: "file" }],
+      ["hash en mayúsculas", { [`${ICONS}/${"A".repeat(64)}.png`]: "file" }],
+      ["extensión en mayúsculas", { [`${ICONS}/${HASH}.PNG`]: "file" }],
+      ["subcarpeta dentro de iconos/", { [`${ICONS}/otra`]: "dir" }],
+      ["<sha256>.png que es una carpeta", { [`${ICONS}/${HASH}.png`]: "dir" }],
+      ["<sha256>.png que es un enlace o junction", { [`${ICONS}/${HASH}.png`]: "other" }],
+      ["temporal tmp-*.part", { [`${ICONS}/tmp-0123456789abcdef.part`]: "file" }],
+    ];
+    it.each(bad)("rechaza en .migrando/iconos/: %s (posix y Windows)", (_label, inside) => {
+      for (const key of [identity, foldCase]) {
+        for (const guard of guards({ ...base, ...inside }, key)) expect(guard).toThrow(/no son de MiniDeck/);
+      }
+    });
+
+    it.each<[string, Record<string, EntryKind>]>([
+      ["iconos como enlace o junction", { [STAGE]: "dir", [ICONS]: "other" }],
+      ["iconos como archivo", { [STAGE]: "dir", [ICONS]: "file" }],
+      ["otra subcarpeta en .migrando", { [STAGE]: "dir", [`${STAGE}/logs`]: "dir" }],
+      ["iconos/ con otra iconos/ dentro", { ...base, [`${ICONS}/iconos`]: "dir" }],
+    ])("rechaza %s", (_label, tree) => {
+      for (const key of [identity, foldCase]) {
+        for (const guard of guards(tree, key)) expect(guard).toThrow(/no son de MiniDeck/);
+      }
+    });
   });
 
   describe("Windows con disco real (icacls falso)", () => {

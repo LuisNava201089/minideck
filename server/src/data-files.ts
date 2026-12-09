@@ -107,7 +107,7 @@ export function assertOnlyMiniDeckFiles(
   for (const entry of list(dir)) {
     if (key(entry.name) === key(MIGRATING_DIR)) {
       if (entry.kind !== "dir") throw new Error(FOREIGN);
-      assertOnlyMigratedFiles(join(dir, entry.name), list, key);
+      assertOnlyMigratedFiles(join(dir, entry.name), list, join, key);
       continue;
     }
     if (key(entry.name) === key(ICON_IMAGES_DIR)) {
@@ -150,7 +150,12 @@ function assertOnlyIconFiles(dir: string, list: ListDir, key: NameKey): void {
 }
 
 /** Error si la subcarpeta de migración tiene algo que no sea un archivo migrable. */
-export function assertOnlyMigratedFiles(dir: string, list: ListDir, key: NameKey): void {
+export function assertOnlyMigratedFiles(
+  dir: string,
+  list: ListDir,
+  _join: (a: string, b: string) => string,
+  key: NameKey,
+): void {
   for (const entry of list(dir)) {
     if (entry.kind !== "file" || !isListed(MIGRATED_FILES, entry.name, key)) throw new Error(FOREIGN);
   }
