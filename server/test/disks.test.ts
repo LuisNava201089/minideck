@@ -50,6 +50,51 @@ describe("createFsDisks", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect((await result).map((d) => d.name)).toEqual(["C:"]);
   });
+  it("una unidad de red colgada no agota el threadpool: mientras su statfs siga sin volver no se repite y las demás siguen saliendo", async () => {
+    vi.useFakeTimers();
+    // statfs falso con un "threadpool" de 4 hilos como el de libuv: cada
+    // llamada ocupa un hilo hasta que vuelve; sin hilo libre, espera en cola.
+    const THREADS = 4;
+    let busy = 0;
+    const queue: (() => void)[] = [];
+    const calls: string[] = [];
+    let releaseZ: (() => void) | undefined;
+    const withThread = (work: (done: () => void) => void): Promise<void> =>
+      new Promise<void>((resolve) => {
+        const run = () => {
+          busy++;
+          work(() => {
+            busy--;
+            queue.shift()?.();
+            resolve();
+          });
+        };
+        if (busy < THREADS) run();
+        else queue.push(run);
+      });
+    const fakeStatfs = async (p: string): Promise<FsStat> => {
+      calls.push(p);
+      await withThread((done) => {
+        if (p.startsWith("Z")) releaseZ = done;
+        else queueMicrotask(done);
+      });
+      return stat();
+    };
+    const disks = createFsDisks({ roots: () => ["C:\\", "Z:\\"], statfs: fakeStatfs });
+    for (let poll = 1; poll <= 6; poll++) {
+      const result = disks();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect((await result).map((d) => d.name), `lectura ${poll}`).toEqual(["C:"]);
+    }
+    expect(calls.filter((p) => p.startsWith("Z"))).toEqual(["Z:\\"]);
+    // Cuando la unidad por fin contesta, se vuelve a mirar.
+    releaseZ!();
+    await vi.advanceTimersByTimeAsync(0);
+    const again = disks();
+    await vi.advanceTimersByTimeAsync(0);
+    expect((await again).map((d) => d.name)).toEqual(["C:", "Z:"]);
+    expect(calls.filter((p) => p.startsWith("Z"))).toEqual(["Z:\\", "Z:\\"]);
+  });
   it("valores imposibles (0 bloques, NaN, negativos, libres mayores que el total) se omiten", async () => {
     const bad: Partial<FsStat>[] = [{ blocks: 0 }, { blocks: Number.NaN }, { bsize: 0 }, { bsize: -1 }, { bfree: -1 }, { bfree: 2_000_000 }, { bfree: Number.NaN }];
     for (const b of bad) {

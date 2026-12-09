@@ -27,6 +27,15 @@ function codeOf(fn: () => unknown): string | null {
   }
 }
 
+async function codeOfAsync(fn: () => unknown): Promise<string | null> {
+  try {
+    await fn();
+    return null;
+  } catch (err) {
+    return err instanceof IconError ? err.code : `otro: ${(err as Error).message}`;
+  }
+}
+
 /** Un .url como los que crea Steam (CRLF, sección GUID antes). */
 export const STEAM_URL_TEXT = [
   "[{000214A0-0000-0000-C000-000000000046}]",
@@ -127,40 +136,40 @@ describe("parseUrlShortcut", () => {
 });
 
 describe("readUrlShortcut: el archivo", () => {
-  it("lee un .url de Steam del disco", () => {
+  it("lee un .url de Steam del disco", async () => {
     const dir = tempDir();
     const path = join(dir, "Team Fortress 2.url");
     writeFileSync(path, STEAM_URL_TEXT);
-    expect(readUrlShortcut(path)).toEqual({ kind: "steam", appId: "440" });
+    expect(await readUrlShortcut(path)).toEqual({ kind: "steam", appId: "440" });
   });
 
-  it(`hasta ${MAX_URL_FILE_BYTES} bytes se lee; uno más es too_large; uno enorme no se lee entero`, () => {
+  it(`hasta ${MAX_URL_FILE_BYTES} bytes se lee; uno más es too_large; uno enorme no se lee entero`, async () => {
     expect(MAX_URL_FILE_BYTES).toBe(16 * 1024);
     const dir = tempDir();
     const exact = join(dir, "justo.url");
     const body = "[InternetShortcut]\nURL=steam://rungameid/440\n";
     writeFileSync(exact, body + ";".repeat(MAX_URL_FILE_BYTES - body.length));
-    expect(readUrlShortcut(exact)).toEqual({ kind: "steam", appId: "440" });
+    expect(await readUrlShortcut(exact)).toEqual({ kind: "steam", appId: "440" });
     const over = join(dir, "pasado.url");
     writeFileSync(over, body + ";".repeat(MAX_URL_FILE_BYTES - body.length + 1));
-    expect(codeOf(() => readUrlShortcut(over))).toBe("too_large");
+    expect(await codeOfAsync(() => readUrlShortcut(over))).toBe("too_large");
     const huge = join(dir, "enorme.url");
     writeFileSync(huge, Buffer.alloc(8 * 1024 * 1024, 0x41));
-    expect(codeOf(() => readUrlShortcut(huge))).toBe("too_large");
+    expect(await codeOfAsync(() => readUrlShortcut(huge))).toBe("too_large");
   });
 
-  it("no existe: not_found; carpeta con nombre .url: bad_target; basura: bad_target", () => {
+  it("no existe: not_found; carpeta con nombre .url: bad_target; basura: bad_target", async () => {
     const dir = tempDir();
-    expect(codeOf(() => readUrlShortcut(join(dir, "no-existe.url")))).toBe("not_found");
+    expect(await codeOfAsync(() => readUrlShortcut(join(dir, "no-existe.url")))).toBe("not_found");
     const folder = join(dir, "carpeta.url");
     mkdirSync(folder);
-    expect(codeOf(() => readUrlShortcut(folder))).toBe("bad_target");
+    expect(await codeOfAsync(() => readUrlShortcut(folder))).toBe("bad_target");
     const junk = join(dir, "basura.url");
     writeFileSync(junk, Buffer.from([0, 1, 2, 3, 0xff, 0xfe, 0xfd]));
-    expect(codeOf(() => readUrlShortcut(junk))).toBe("bad_target");
+    expect(await codeOfAsync(() => readUrlShortcut(junk))).toBe("bad_target");
   });
 
-  it("la ruta del .url sigue las reglas de siempre: UNC, relativa, flujo alterno u otra extensión dan bad_target", () => {
+  it("la ruta del .url sigue las reglas de siempre: UNC, relativa, flujo alterno u otra extensión dan bad_target", async () => {
     for (const path of [
       "\\\\servidor\\compartido\\juego.url",
       "//servidor/compartido/juego.url",
@@ -174,8 +183,40 @@ describe("readUrlShortcut: el archivo", () => {
       "",
     ]) {
       expect(isUrlShortcutPath(path), JSON.stringify(path)).toBe(false);
-      expect(codeOf(() => readUrlShortcut(path)), JSON.stringify(path)).toBe("bad_target");
+      expect(await codeOfAsync(() => readUrlShortcut(path)), JSON.stringify(path)).toBe("bad_target");
     }
     for (const path of ["C:\\Users\\Public\\Desktop\\Juego.url", "d:/atajos/x.URL"]) expect(isUrlShortcutPath(path), path).toBe(true);
+  });
+});
+
+describe("readUrlShortcut: un .url en una unidad mapeada o de red que no contesta", () => {
+  // La lectura es un disco falso que nunca responde (como una unidad de red
+  // caída): nada toca unidades reales.
+  it("rechaza con timeout al plazo y el hilo principal sigue libre mientras espera", async () => {
+    const path = join(tempDir(), "juego.url");
+    const asked: string[] = [];
+    const hung = (p: string): Promise<Buffer> => {
+      asked.push(p);
+      return new Promise<Buffer>(() => {});
+    };
+    let ticks = 0;
+    const ticker = setInterval(() => ticks++, 5);
+    try {
+      const code = await codeOfAsync(() => readUrlShortcut(path, { readBytes: hung, timeoutMs: 80 }));
+      expect(code).toBe("timeout");
+    } finally {
+      clearInterval(ticker);
+    }
+    expect(asked).toEqual([path]);
+    expect(ticks).toBeGreaterThan(2);
+  });
+
+  it("lo que devuelve la lectura pasa por el mismo análisis; la ruta se valida antes de leer", async () => {
+    const path = join(tempDir(), "juego.url");
+    const asked: string[] = [];
+    const disk = async (p: string): Promise<Buffer> => (asked.push(p), Buffer.from(STEAM_URL_TEXT));
+    expect(await readUrlShortcut(path, { readBytes: disk })).toEqual({ kind: "steam", appId: "440" });
+    expect(await codeOfAsync(() => readUrlShortcut("\\\\servidor\\x\\juego.url", { readBytes: disk }))).toBe("bad_target");
+    expect(asked).toEqual([path]);
   });
 });

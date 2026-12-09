@@ -1,7 +1,9 @@
 // Descarga del favicon: todo con transporte y DNS falsos, nunca red real.
 // El transporte falso se porta como node: un host que no es IP literal pasa
 // por el lookup que recibe (el revisado) antes de "conectar".
+import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   FAVICON_MAX_BYTES,
@@ -637,5 +639,17 @@ describe("descarga previa a la conversión: hasta 1 MB", () => {
     expect(await codeOf(byBody)).toBe("too_large");
     const byLength = fetchWith({ "http://ejemplo.com/apple-touch-icon.png": { status: 200, headers: { "content-length": String(2 * MB) }, body: two } });
     expect(await codeOf(byLength)).toBe("too_large");
+  });
+});
+
+describe("README: los topes del favicon", () => {
+  it("la línea de la web dice los mismos topes que el código (redirecciones, segundos y MB)", () => {
+    const readme = readFileSync(join(import.meta.dirname, "..", "README.md"), "utf8");
+    const line = readme.split(/\r?\n/).find((l) => l.includes("/apple-touch-icon.png") && l.includes("redirecciones"));
+    expect(line).toBeDefined();
+    const caps = /máximo (\d+) redirecciones, (\d+) s y (\d+) (KB|MB)/.exec(line!);
+    expect(caps, line).not.toBeNull();
+    const bytes = Number(caps![3]) * (caps![4] === "MB" ? 1024 * 1024 : 1024);
+    expect([Number(caps![1]), Number(caps![2]) * 1000, bytes]).toEqual([FAVICON_MAX_REDIRECTS, FAVICON_TIMEOUT_MS, FAVICON_MAX_BYTES]);
   });
 });

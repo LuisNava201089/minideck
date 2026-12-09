@@ -8,7 +8,7 @@
 // falso, la prueba falla por aserción en lugar de terminar el proceso.
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { Server as NetServer, createServer } from "node:net";
 import type { AddressInfo, Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -475,6 +475,77 @@ describe("modo --bandeja: casos de borde", () => {
     await sleep(100);
     expect(tray.exits).toEqual([0]);
     expect(count(allLogs(tray.data), /cierre ordenado/)).toBe(1);
+  });
+
+  it("start(): si el cierre tarda (el servidor sigue arriba), stdin después de /api/apagar no repite el cierre", async () => {
+    // Sin run(): el onShutdown espía no cierra nada, así stdin sigue mirado
+    // cuando llega su fin. Solo la guarda de start() evita el segundo cierre.
+    const stdin = new PassThrough();
+    const lines: string[] = [];
+    let shutdowns = 0;
+    const stops: string[] = [];
+    const server = index.start({
+      dir: tempDir(),
+      appDir: APP_DIR,
+      platform: fakeWindows(stops),
+      print: (line) => lines.push(line),
+      printError: (line) => lines.push(line),
+      port: 0,
+      listenHost: "127.0.0.1",
+      panelPort: 0,
+      exit: () => {},
+      bandeja: true,
+      stdin,
+      onShutdown: () => void shutdowns++,
+    });
+    cleanups.push(() => new Promise<void>((resolve) => (server.listening ? server.close(() => resolve()) : resolve())));
+    const url = (await panelOf(server)!.ready)!;
+    const port = Number(new URL(url).port);
+    const token = panelOf(server)!.panel.token;
+    const res = await raw(port, { method: "POST", path: `/${token}/api/apagar`, headers: sameOrigin(port), body: "{}" });
+    expect(JSON.parse(res.body)).toEqual({ ok: true });
+    await settle(() => shutdowns > 0);
+    expect(shutdowns).toBe(1);
+    stdin.end();
+    await sleep(100);
+    expect(server.listening).toBe(true);
+    expect(shutdowns).toBe(1);
+    expect(lines.filter((line) => /cierre ordenado/.test(line))).toHaveLength(1);
+  });
+
+  it("start() escucha de verdad en listenHost (127.0.0.1) y, sin él, pide todas las interfaces", async () => {
+    // listen espía: solo deja abrir de verdad en 127.0.0.1; cualquier otro host
+    // se anota y NO se abre (nunca se escucha en la red).
+    const original = NetServer.prototype.listen;
+    const calls: { server: unknown; host: unknown }[] = [];
+    vi.spyOn(NetServer.prototype, "listen").mockImplementation(function (this: NetServer, ...args: unknown[]) {
+      calls.push({ server: this, host: args[1] });
+      if (args[1] === "127.0.0.1") return (original as (...a: unknown[]) => NetServer).apply(this, args);
+      return this;
+    } as never);
+    const boot = (listenHost?: string) => {
+      const server = index.start({
+        dir: tempDir(),
+        appDir: APP_DIR,
+        platform: fakeWindows(),
+        print: () => {},
+        printError: () => {},
+        port: 0,
+        panelPort: 0,
+        ...(listenHost ? { listenHost } : {}),
+        exit: () => {},
+      });
+      cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+      return server;
+    };
+    const local = boot("127.0.0.1");
+    await settle(() => local.listening);
+    expect(calls.filter((c) => c.server === local).map((c) => c.host)).toEqual(["127.0.0.1"]);
+    expect(local.listening).toBe(true);
+    expect((local.address() as AddressInfo).address).toBe("127.0.0.1");
+    const all = boot();
+    expect(calls.filter((c) => c.server === all).map((c) => c.host)).toEqual(["0.0.0.0"]);
+    expect(all.listening).toBe(false);
   });
 
   it("otro MiniDeck corriendo y stdin cerrado mientras se comprobaba: solo 4 (nunca además 0)", async () => {

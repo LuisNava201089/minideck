@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { IconError } from "../src/icon-error.ts";
 import { MAX_UPLOAD_BYTES, createIconSources } from "../src/icon-sources.ts";
 import type { IconSourcesDeps } from "../src/icon-sources.ts";
@@ -78,6 +78,7 @@ function setup(
       return ICO_BYTES;
     }),
     findSteamIcon: extra.findSteamIcon,
+    readUrlBytes: extra.readUrlBytes,
   });
   return { dir, store, sources, calls: fake.calls, fetched };
 }
@@ -311,6 +312,42 @@ describe("obtener ícono de un acceso .url", () => {
     expect(leftovers(store)).toEqual([]);
     // Después de un rechazo se puede seguir usando (no queda "busy").
     expect(await sources.obtain({ source: "upload", data: makePng({ width: 32, height: 32 }) })).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it(".url en una unidad de red que no contesta: timeout a los 3 s, sin herramientas; mientras siga colgada, otro .url es busy sin volver a leer", async () => {
+    // Disco falso: la primera lectura nunca contesta (unidad mapeada caída) hasta que la prueba la suelta.
+    const reads: string[] = [];
+    let release: ((bytes: Buffer) => void) | undefined;
+    const readUrlBytes = (path: string): Promise<Buffer> => {
+      reads.push(path);
+      if (reads.length === 1) return new Promise<Buffer>((resolve) => (release = resolve));
+      return Promise.resolve(Buffer.from("[InternetShortcut]\r\nURL=https://ejemplo.com/\r\nIconFile=C:\\Iconos\\web.ico\r\n"));
+    };
+    const { sources, calls, store } = setup({ readUrlBytes });
+    const target = join(tempDir(), "juego.url");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let settled = false;
+      const first = codeOf(sources.obtain({ source: "app", target })).finally(() => (settled = true));
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await first).toBe("timeout");
+      // La lectura sigue colgada: no se apila otra (cada una ocuparía un hilo de libuv).
+      expect(await codeOf(sources.obtain({ source: "app", target }))).toBe("busy");
+      expect(reads).toEqual([target]);
+      // Lo demás sigue funcionando.
+      expect(await sources.obtain({ source: "upload", data: makePng({ width: 32, height: 32 }) })).toMatch(/^[0-9a-f]{64}$/);
+      // Cuando la unidad por fin contesta, el siguiente .url se lee de nuevo.
+      release!(Buffer.from("basura"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await sources.obtain({ source: "app", target })).toBe(sha(PNG128));
+      expect(reads).toEqual([target, target]);
+      expect(calls.map((c) => c.op)).toEqual(["extractIconFile"]);
+      expect(leftovers(store).every((name) => /^[0-9a-f]{64}\.png$/.test(name))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it(".url sin herramientas (macOS): unsupported sin leer nada", async () => {
