@@ -26,6 +26,7 @@ import {
   iconImageProblem,
   iconProblem,
   itemKind,
+  panelHashAction,
   parseKeys,
   sendsKeys,
   slugify,
@@ -1691,4 +1692,12 @@ window.addEventListener("beforeunload", (event) => {
   if (isDirty()) event.preventDefault();
 });
 
-void load().then(() => pollStatus());
+// La bandeja abre el panel con #emparejar: se limpia al tiro (recargar no
+// vuelve a emparejar) y, con los botones cargados, se abre el diálogo.
+const startAction = panelHashAction(location.hash);
+if (startAction) history.replaceState(null, "", location.pathname + location.search);
+
+void load().then(() => {
+  if (startAction === "emparejar") void pair();
+  pollStatus();
+});

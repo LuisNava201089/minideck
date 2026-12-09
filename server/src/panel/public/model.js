@@ -455,6 +455,15 @@ export function describeIconError(code) {
   return ICON_ERROR_TEXT[code] ?? describeError(code);
 }
 
+/**
+ * Qué hacer al abrir el panel según el fragmento de la URL (location.hash).
+ * La bandeja abre "<URL del panel>#emparejar" para "Emparejar iPad". Solo el
+ * fragmento exacto cuenta; cualquier otro, nada. El fragmento nunca llega al servidor.
+ */
+export function panelHashAction(hash) {
+  return hash === "#emparejar" ? "emparejar" : null;
+}
+
 /** Colores sugeridos (los del ejemplo y la app). */
 export const SWATCHES = [
   "#3B82F6", "#0EA5E9", "#10B981", "#22C55E", "#F59E0B", "#F97316",

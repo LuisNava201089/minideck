@@ -275,7 +275,7 @@ describe("modo --bandeja: flags y códigos", () => {
     });
     expect(started).toHaveLength(1);
     expect(started[0]).toMatchObject({ dir: data, pair: false, openPanel: false, autostart: false, runtimeFiles: true });
-    expect((started[0] as Record<string, unknown>).bandeja).toBe(true);
+    expect(started[0]!.bandeja).toBe(true);
     expect(started[0]!.stdin).toBe(stdin);
     expect(started[0]!.exit).toBe(exit);
   });
@@ -440,6 +440,90 @@ describe("modo --bandeja: mensajes", () => {
       await sleep(20);
       expect(count(allLogs(data), new RegExp(warning.replace(/[.;]/g, "\\$&"))), String(configPort)).toBe(expected);
     }
+  });
+});
+
+// Revisión adversarial: orden de eventos, cierres dobles, errores a mitad y entradas hostiles.
+describe("modo --bandeja: casos de borde", () => {
+  it("stdin falla (pipe roto): mismo cierre ordenado con 0, sin error sin atrapar", async () => {
+    const tray = bootTray();
+    await panelUp(tray);
+    tray.stdin.destroy(Object.assign(new Error("pipe roto de prueba"), { code: "EPIPE" }));
+    await settle(() => tray.exits.length > 0);
+    expect(tray.exits).toEqual([0]);
+    expect(tray.servers[0]!.listening).toBe(false);
+    // Un error que llega después de detenerse tampoco tumba el proceso.
+    expect(() => tray.stdin.emit("error", new Error("tarde"))).not.toThrow();
+  });
+
+  it("lo que la bandeja escriba por stdin se descarta y no detiene nada", async () => {
+    const tray = bootTray();
+    await panelUp(tray);
+    for (let i = 0; i < 200; i++) tray.stdin.write(`${"x".repeat(1000)}\n{"type":"stop"}\nsalir\n`);
+    await sleep(100);
+    expect(tray.exits).toEqual([]);
+    expect(tray.servers[0]!.listening).toBe(true);
+    expect(allLogs(tray.data)).not.toMatch(/cierre ordenado/);
+  });
+
+  it("/api/apagar primero y stdin después: un solo cierre", async () => {
+    const tray = bootTray();
+    const { port, token } = await panelUp(tray);
+    await raw(port, { method: "POST", path: `/${token}/api/apagar`, headers: sameOrigin(port), body: "{}" });
+    await settle(() => tray.exits.length > 0);
+    tray.stdin.end();
+    await sleep(100);
+    expect(tray.exits).toEqual([0]);
+    expect(count(allLogs(tray.data), /cierre ordenado/)).toBe(1);
+  });
+
+  it("otro MiniDeck corriendo y stdin cerrado mientras se comprobaba: solo 4 (nunca además 0)", async () => {
+    let answer!: (value: boolean) => void;
+    const tray = bootTray({ running: new Promise<boolean>((resolve) => (answer = resolve)) });
+    tray.stdin.end();
+    await sleep(50);
+    answer(true);
+    await tray.done;
+    await sleep(50);
+    expect(tray.exits).toEqual([4]);
+    expect(tray.started).toEqual([]);
+  });
+
+  it("la comprobación falla y stdin ya se cerró: sale con 0 sin arrancar", async () => {
+    let fail!: (err: Error) => void;
+    const tray = bootTray({ running: new Promise<boolean>((_resolve, reject) => (fail = reject)) });
+    tray.stdin.destroy();
+    await sleep(50);
+    fail(new Error("falla de prueba"));
+    await tray.done;
+    expect(tray.exits).toEqual([0]);
+    expect(tray.started).toEqual([]);
+  });
+
+  it("--data-dir sin ruta: error, sale con 1 y no crea nada", async () => {
+    const app = tempDir();
+    const exits: number[] = [];
+    const lines: string[] = [];
+    await main(["--bandeja", "--data-dir"], {
+      platform: fakeWindows(),
+      appDir: app,
+      print: (line) => lines.push(line),
+      printError: (line) => lines.push(line),
+      exit: (code) => void exits.push(code),
+      run: () => {
+        throw new Error("no debía arrancar");
+      },
+      stdin: new PassThrough(),
+      findRunning: async () => false,
+    });
+    expect(exits).toEqual([1]);
+    expect(lines.join("\n")).toContain("--data-dir");
+    expect(readdirSync(app)).toEqual([]);
+  });
+
+  it("--bandeja gana a --autostart si vienen los dos (nunca mensajes de npm)", () => {
+    expect(runModeOf(["--autostart", "--bandeja"])).toBe("bandeja");
+    expect(runModeOf(["--bandeja", "--pair", "--panel"])).toBe("bandeja");
   });
 });
 

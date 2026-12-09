@@ -1,6 +1,7 @@
 // Una sola instancia: antes de arrancar se mira si ya hay un MiniDeck (archivo
 // de PID fresco y vivo, o el puerto del deck ocupado). Si lo hay, npm start /
-// panel / pair lo dicen y salen con 0, sin el error crudo de npm.
+// panel / pair lo dicen y salen con 0, sin el error crudo de npm; --bandeja,
+// con EXIT_ALREADY_RUNNING.
 import { readFileSync } from "node:fs";
 import { connect } from "node:net";
 import { uptime } from "node:os";
@@ -9,7 +10,13 @@ import { CONFIG_FILE } from "./data-files.ts";
 import { DEFAULT_PORT, parseConfig } from "./config.ts";
 import { isFresh, readPidRecord } from "./runtime-files.ts";
 
-export type RunMode = "start" | "panel" | "pair" | "autostart";
+export type RunMode = "start" | "panel" | "pair" | "autostart" | "bandeja";
+
+/**
+ * --bandeja: ya hay otro MiniDeck. La bandeja no lo relanza y avisa. Los demás
+ * modos salen con 0 (el lanzador de la tarea toma 0 como "detenido").
+ */
+export const EXIT_ALREADY_RUNNING = 4;
 
 export interface ProbeDeps {
   now(): number;
@@ -81,6 +88,7 @@ export function probeLocalPort(port: number, timeoutMs = 1000): Promise<boolean>
 }
 
 export function runModeOf(argv: string[]): RunMode {
+  if (argv.includes("--bandeja")) return "bandeja";
   if (argv.includes("--autostart")) return "autostart";
   if (argv.includes("--pair")) return "pair";
   if (argv.includes("--panel")) return "panel";
@@ -103,5 +111,8 @@ export function runningMessage(mode: RunMode): string {
       );
     case "autostart":
       return `${RUNNING} Este arranque no hace nada.`;
+    case "bandeja":
+      // Puede ser el del repo, o algo que ocupa su puerto: sin comandos de npm.
+      return `${RUNNING} Este arranque no hace nada: deja un solo MiniDeck (el instalado o el del repo).`;
   }
 }

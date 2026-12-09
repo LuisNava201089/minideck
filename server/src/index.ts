@@ -16,9 +16,10 @@ import {
   usesObs,
 } from "./buttons.ts";
 import type { Action, Profile } from "./buttons.ts";
-import { CONFIG_FILE, MIGRATION_PENDING, loadOrCreateConfig } from "./config.ts";
+import { CONFIG_FILE, DEFAULT_PORT, MIGRATION_PENDING, loadOrCreateConfig } from "./config.ts";
 import { ICON_IMAGES_DIR, LOGS_DIR, PANEL_URL_FILE, PID_FILE, migrationPending } from "./data-files.ts";
-import { defaultProbeDeps, runModeOf, runningInstance, runningMessage } from "./instance.ts";
+import { EXIT_ALREADY_RUNNING, defaultProbeDeps, runModeOf, runningInstance, runningMessage } from "./instance.ts";
+import type { RunMode } from "./instance.ts";
 import { createFileLogger } from "./logger.ts";
 import type { FileLogger } from "./logger.ts";
 import { removePanelUrl, removePidFile, writePanelUrl, writePidFile } from "./runtime-files.ts";
@@ -81,7 +82,10 @@ export interface StartOptions {
   exit?: (code: number) => void;
   /** Modo emparejamiento (npm run pair): muestra un código de 6 dígitos. */
   pair?: boolean;
-  /** De dónde se lee Enter para generar otro código. Solo se usa si es TTY. */
+  /**
+   * De dónde se lee Enter para generar otro código (solo si es TTY). Con
+   * `bandeja`, su fin o cierre detiene MiniDeck (lo que llegue se descarta).
+   */
   stdin?: NodeJS.ReadableStream & { isTTY?: boolean };
   /** Opciones del emparejamiento (las pruebas cambian el reloj y el generador). */
   pairing?: ConstructorParameters<typeof PairingSession>[0];
@@ -107,6 +111,12 @@ export interface StartOptions {
    * empareja y se abre el panel con npm run abrir-panel.
    */
   autostart?: boolean;
+  /**
+   * Lanzado por la bandeja del instalador (--bandeja): sin consola, como
+   * autostart, pero los avisos apuntan al ícono de la bandeja (nunca a npm) y
+   * cerrar `stdin` es el mismo cierre ordenado que /api/apagar.
+   */
+  bandeja?: boolean;
   /**
    * Escribe el archivo de PID y el de la URL del panel en la carpeta de datos
    * (una sola instancia, abrir-panel, autostart:stop). Los borra al cerrar.
@@ -195,6 +205,41 @@ function pairEndMessage(why: PairEnd, canRenew: boolean, panel: boolean): string
 /** Puerto ocupado: lo más probable es que haya dos MiniDeck a la vez. */
 const ANOTHER_MINIDECK = "Puede haber otro MiniDeck abierto (el instalado o el del repo): deja uno solo.";
 
+/** --bandeja con un puerto que no es el de la regla de firewall que crea el instalador. */
+export const FIREWALL_PORT_NOTICE =
+  `La regla del firewall del instalador es para el puerto ${DEFAULT_PORT}; con otro puerto el iPad no conectará.`;
+
+/**
+ * Llama a `onClosed` una sola vez cuando `stream` termina, se cierra o falla
+ * (también si ya estaba así; siempre en otro tick). Lo que llegue se descarta.
+ * Devuelve cómo dejar de mirar. Un error nunca queda sin atrapar.
+ */
+export function watchClosed(stream: NodeJS.ReadableStream, onClosed: () => void): () => void {
+  let done = false;
+  const fire = (): void => {
+    if (done) return;
+    done = true;
+    stop();
+    onClosed();
+  };
+  const stop = (): void => {
+    done = true;
+    stream.off("end", fire);
+    stream.off("close", fire);
+    stream.off("error", fire);
+  };
+  // Queda siempre: un error de stdin después de dejar de mirar no tumba el proceso.
+  stream.on("error", () => {});
+  stream.on("end", fire);
+  stream.on("close", fire);
+  stream.on("error", fire);
+  const state = stream as { readableEnded?: boolean; destroyed?: boolean };
+  if (state.readableEnded === true || state.destroyed === true) process.nextTick(fire);
+  // Sin leer, "end" no llega nunca.
+  stream.resume();
+  return stop;
+}
+
 /** Cuánto hay para confirmar con un segundo Ctrl+C. */
 export const INTERRUPT_WINDOW_MS = 2000;
 
@@ -233,7 +278,14 @@ export function start(options: StartOptions): Server {
   const port = options.port ?? config.port;
 
   options.secret?.(config.token);
-  if (created && options.autostart) {
+  const tray = options.bandeja === true;
+  if (created && tray) {
+    // Sin consola y sin npm: se empareja desde el menú de la bandeja.
+    print(
+      `Primer arranque: se creó ${CONFIG_FILE} con un token nuevo. ` +
+        "Empareja el iPad desde el ícono de MiniDeck en la bandeja: Emparejar iPad.",
+    );
+  } else if (created && options.autostart) {
     // Sin consola a la vista (y el log nunca lleva el token): se empareja por código.
     print(
       `Primer arranque: se creó ${CONFIG_FILE} con un token nuevo. ` +
@@ -249,6 +301,7 @@ export function start(options: StartOptions): Server {
     print("");
     print("================================================================");
   }
+  if (tray && config.port !== DEFAULT_PORT) print(FIREWALL_PORT_NOTICE);
   if (loaded.created) {
     print(`Se creó ${BUTTONS_FILE} a partir del ejemplo. Edítalo y reinicia.`);
   }
@@ -283,7 +336,8 @@ export function start(options: StartOptions): Server {
     ...options.pairing,
     onEnd: (why) => {
       if (why !== "replaced") pairState.end = why;
-      const line = pairEndMessage(why, canRenew, config.panel);
+      // En la bandeja los códigos salen solo del panel: se apunta al panel, nunca a npm.
+      const line = pairEndMessage(why, canRenew, config.panel || tray);
       if (line !== null) print(line);
     },
   });
@@ -417,6 +471,9 @@ export function start(options: StartOptions): Server {
         `El puerto ${port} ya está en uso. Cierra el otro proceso o cambia "port" en ${CONFIG_FILE}.`,
       );
       printError(ANOTHER_MINIDECK);
+      if (tray) {
+        printError("Cuando el puerto quede libre, elige Reiniciar en el ícono de MiniDeck en la bandeja.");
+      }
       if (options.pair) {
         printError("Si es MiniDeck que ya está corriendo, ciérralo y vuelve a correr npm run pair.");
       }
@@ -483,20 +540,31 @@ export function start(options: StartOptions): Server {
   }
 
   /**
-   * Cierre ordenado pedido desde el panel: primero los procesos auxiliares
-   * (nvidia-smi, el PowerShell de red, el micrófono, ffmpeg), después run()
-   * cierra el servidor y sale con 0.
+   * Cierre ordenado pedido desde el panel (/api/apagar) o, en la bandeja,
+   * cerrando stdin: primero los procesos auxiliares (nvidia-smi, el PowerShell
+   * de red, el micrófono, ffmpeg), después run() cierra el servidor y sale con
+   * 0. Una sola vez aunque lleguen los dos pedidos.
    */
   const onShutdown = options.onShutdown;
+  let shuttingDown = false;
+  const orderlyShutdown = (why: string): void => {
+    if (shuttingDown || !onShutdown) return;
+    shuttingDown = true;
+    print(`[${new Date().toISOString()}] cierre ordenado pedido (${why})`);
+    metrics.stop();
+    screen?.stop();
+    mic.stop();
+    onShutdown();
+  };
   const shutdown = onShutdown
-    ? (): void => {
-        print(`[${new Date().toISOString()}] cierre ordenado pedido (npm run autostart:stop)`);
-        metrics.stop();
-        screen?.stop();
-        mic.stop();
-        onShutdown();
-      }
+    ? (): void => orderlyShutdown(tray ? "desde el panel" : "npm run autostart:stop")
     : undefined;
+  if (tray && stdin && onShutdown) {
+    // La bandeja es dueña de stdin: si lo cierra (o muere y el pipe se corta),
+    // se detiene. Antes de escuchar también: run() cierra sin dejar PID ni URL.
+    const unwatch = watchClosed(stdin, () => orderlyShutdown("la bandeja cerró stdin"));
+    server.on("close", unwatch);
+  }
 
   if (config.panel) {
     const store = new DeckStore({ dir: options.dir, inUse: () => profiles, hasIconImage });
@@ -584,10 +652,16 @@ export function start(options: StartOptions): Server {
             writePanelUrl(options.dir, url, options.platform, printError);
             writtenUrl = url;
           } catch (err) {
-            printError(`Aviso: no se pudo escribir ${PANEL_URL_FILE} (${errorCode(err) ?? "error"}): npm run abrir-panel no lo encontrará.`);
+            printError(
+              `Aviso: no se pudo escribir ${PANEL_URL_FILE} (${errorCode(err) ?? "error"}): ` +
+                (tray ? "el ícono de la bandeja no podrá abrir el panel." : "npm run abrir-panel no lo encontrará."),
+            );
           }
         }
-        if (options.autostart) {
+        if (tray) {
+          // Igual que autostart: la URL nunca se imprime (ni va al log).
+          print("Panel listo: ábrelo desde el ícono de MiniDeck en la bandeja.");
+        } else if (options.autostart) {
           // Sin consola a la vista: la URL nunca se imprime (ni va al log).
           print("Panel listo: ábrelo con npm run abrir-panel.");
         } else {
@@ -629,10 +703,11 @@ export function start(options: StartOptions): Server {
  * cierre de la consola (SIGHUP). Todas cierran el servidor antes de salir.
  */
 export function run(options: StartOptions): Server {
-  // Sale con 0: para el lanzador de la tarea es "detenido en orden", no una caída que relanzar.
+  const exit = options.exit ?? ((code: number) => process.exit(code));
+  // Sale con 0: para el lanzador de la tarea (y la bandeja) es "detenido en orden", no una caída que relanzar.
   const stop = (): void => {
     server.close();
-    process.exit(0);
+    exit(0);
   };
   const server = start({ ...options, onShutdown: options.onShutdown ?? stop });
   const print = options.print ?? ((line: string) => console.log(line));
@@ -646,6 +721,16 @@ export function run(options: StartOptions): Server {
 export const APP_DIR = resolve(import.meta.dirname, "..");
 
 const DATA_DIR_FLAG = "--data-dir";
+const TRAY_FLAG = "--bandeja";
+/** Cualquier modo: el deck escucha solo en 127.0.0.1 (prueba de humo del build, sin aviso de firewall). */
+const SOLO_LOCAL_FLAG = "--solo-local";
+
+export { EXIT_ALREADY_RUNNING };
+
+/** Sin consola a la vista: todo va al log y un error fatal sale con 1 (lo relanza el lanzador o la bandeja). */
+export function quietMode(mode: RunMode): boolean {
+  return mode === "autostart" || mode === "bandeja";
+}
 
 export interface Dirs {
   appDir: string;
@@ -797,20 +882,40 @@ export function main(argv: string[], deps: MainDeps): Promise<void> {
     }
     const mode = runModeOf(argv);
     const autostart = mode === "autostart";
+    const tray = mode === "bandeja";
+    // La bandeja siempre usa la carpeta de datos del instalador: sin ella no
+    // se toca nada (ni log, ni config, ni la carpeta del programa).
+    if (tray && dataDirArg(argv, platform, programDir) === null) {
+      printError(`${TRAY_FLAG} necesita ${DATA_DIR_FLAG} <carpeta de datos>.`);
+      exit(1);
+      return Promise.resolve();
+    }
     const { appDir, dataDir, installed } = resolveDirs(argv, platform, programDir, printError);
     const logger = deps.createLogger?.(dataDir);
     if (logger) {
-      // --autostart: no hay consola a la vista, todo va al log. Si no, la
-      // consola queda igual que siempre y el log recibe una copia redactada.
+      // --autostart y --bandeja: no hay consola a la vista, todo va al log. Si
+      // no, la consola queda igual que siempre y el log recibe una copia redactada.
+      const quiet = quietMode(mode);
       const toConsole = { print, printError };
-      print = autostart ? (line) => logger.write(line) : (line) => (toConsole.print(line), logger.write(line));
-      printError = autostart ? (line) => logger.write(line) : (line) => (toConsole.printError(line), logger.write(line));
+      print = quiet ? (line) => logger.write(line) : (line) => (toConsole.print(line), logger.write(line));
+      printError = quiet ? (line) => logger.write(line) : (line) => (toConsole.printError(line), logger.write(line));
     }
     if (!installed) {
       const notice = otherInstallNotice(platform);
       if (notice) printError(notice);
     }
+    // --bandeja: cerrar stdin = detener. Se mira desde ya: si se cierra mientras
+    // se comprueba si hay otro MiniDeck, no se arranca nada.
+    let stdinClosed = false;
+    const unwatch = tray && deps.stdin ? watchClosed(deps.stdin, () => (stdinClosed = true)) : () => {};
     const launch = (): void => {
+      // De aquí en adelante mira start() (con el cierre ordenado).
+      unwatch();
+      if (stdinClosed) {
+        print("La bandeja cerró stdin antes de arrancar: MiniDeck no arranca.");
+        exit(0);
+        return;
+      }
       try {
         deps.run({
           dir: dataDir,
@@ -818,10 +923,13 @@ export function main(argv: string[], deps: MainDeps): Promise<void> {
           platform,
           pair: mode === "pair",
           openPanel: mode === "panel",
-          // Sin consola no hay Enter que leer.
+          // Sin consola no hay Enter que leer. La bandeja, en cambio, detiene cerrándolo.
           stdin: autostart ? undefined : deps.stdin,
           autostart,
+          bandeja: tray,
+          exit,
           runtimeFiles: deps.findRunning !== undefined,
+          ...(argv.includes(SOLO_LOCAL_FLAG) ? { listenHost: "127.0.0.1" } : {}),
           ...(logger ? { print, printError, secret: (value: string) => logger.secret(value) } : {}),
         });
       } catch (err) {
@@ -836,10 +944,12 @@ export function main(argv: string[], deps: MainDeps): Promise<void> {
     return deps.findRunning(dataDir).then(
       (running) => {
         if (!running) return launch();
+        unwatch();
         // Con 0: no es un error (y npm no agrega su "Lifecycle script failed"),
         // y el lanzador de la tarea no lo toma como una caída que relanzar.
+        // La bandeja necesita distinguirlo de un cierre pedido: 4.
         print(runningMessage(mode));
-        exit(0);
+        exit(tray ? EXIT_ALREADY_RUNNING : 0);
       },
       // Si no se pudo mirar, se arranca: el puerto ocupado igual lo frena con su mensaje.
       () => launch(),
@@ -866,9 +976,9 @@ if (import.meta.main) {
     findRunning: async (dir) => (await runningInstance(dir, probe)) !== null,
     createLogger: (dir) => (fileLogger = createFileLogger({ dir: join(dir, LOGS_DIR) })),
   });
-  if (runModeOf(process.argv.slice(2)) === "autostart") {
+  if (quietMode(runModeOf(process.argv.slice(2)))) {
     // Sin consola a la vista: un error fatal queda en el log (sin rutas) y sale
-    // con 1, que el lanzador de la tarea toma como caída y relanza (ver MiniDeckOculto.cs).
+    // con 1, que el lanzador de la tarea (o la bandeja) toma como caída y relanza (ver MiniDeckOculto.cs).
     process.on("uncaughtException", (err) => {
       fileLogger?.write(`Error fatal: ${safeMessage(err)}`);
       process.exit(1);

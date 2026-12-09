@@ -328,6 +328,28 @@ Para probar sin cerrar la sesión, tras instalar: `schtasks /Run /TN MiniDeck`.
 - `minideck.pid.local.json`: el PID del servidor en marcha. Un PID de antes de reiniciar el PC se ignora.
 - `logs/minideck.log`: el log, con la fecha en cada línea. Rota a los 5 MB: `minideck.log`, `minideck.log.1` y `minideck.log.2`. Va en UTF-8 con BOM, así `Get-Content` de PowerShell 5.1 lo lee bien sin `-Encoding`. Con `npm start` la consola se ve igual que siempre y el log guarda una copia. **Nunca** lleva el token del iPad, el del panel, los códigos de emparejamiento ni la URL del panel: se quitan antes de escribir (los valores conocidos y todo lo que tenga su forma) y quedan como `[oculto]`. Por eso, en el primer arranque sin consola el token no se muestra en ningún lado: empareja el iPad con un código desde el panel.
 
+## Modo bandeja (instalador)
+
+Lo usa la bandeja del instalador de Windows (`MiniDeck.exe`); a mano no hace falta. La bandeja lanza:
+
+```
+runtime\node.exe app\src\index.ts --bandeja --data-dir "%APPDATA%\MiniDeck"
+```
+
+- **`--bandeja`**: como el arranque con Windows (sin consola, todo al log, nunca la URL del panel ni el token), pero los avisos apuntan al ícono de la bandeja en vez de a `npm run`. Exige `--data-dir`: sin él dice una línea y sale con 1 sin crear nada.
+- **Detener:** la bandeja **cierra stdin** de node (o muere y el pipe se corta). Es el mismo cierre ordenado que `/api/apagar` (métricas, espejo, micrófono, servidor) y pasa una sola vez aunque lleguen los dos. Lo que llegue por stdin se descarta; por eso stdin tiene que quedar abierto mientras MiniDeck corre (si se lanza con stdin vacío o `NUL`, se detiene al tiro).
+- **Emparejar:** la bandeja abre la URL del panel con `#emparejar` al final; el panel abre el diálogo **Emparejar iPad** y borra el fragmento (que nunca llega al servidor).
+- Si `port` en la config no es 47800, el log lo avisa: la regla de firewall del instalador es solo para ese puerto.
+- **`--solo-local`** (sirve en cualquier modo): el deck escucha solo en `127.0.0.1` en vez de en todas las interfaces. Es para la prueba de humo del build (así Windows no muestra el aviso de firewall); con él el iPad no puede conectar.
+
+| Código de salida | Significa | La bandeja |
+|---|---|---|
+| 0 | Detenido en orden (stdin cerrado o `/api/apagar`) | No lo relanza |
+| 4 | Ya hay otro MiniDeck corriendo (el instalado o el del repo) | No lo relanza; avisa |
+| 1 (o cualquier otro) | Error al arrancar o caída | Lo relanza según su política |
+
+Los demás modos (`npm start`, `pair`, `panel`, `--autostart`) siguen saliendo con 0 cuando ya hay otro MiniDeck.
+
 ## Cliente de prueba
 
 Con el servidor arrancado, en otra terminal:
