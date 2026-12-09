@@ -9,7 +9,7 @@ Solo estado, commit y veredicto: aquí no van reportes de los constructores (los
 | Fila | Qué | Estado | Último commit | Veredicto | Vueltas NO LISTO | CI fallidos | Detenido por |
 |---|---|---|---|---|---|---|---|
 | I0 | Plan, reconciliación del ADR y agentes | LISTO | (este commit) | — | 0 | 0 | — |
-| I1 | node: modo `--bandeja`, `--solo-local`, salida 4, `#emparejar` | EN REVISIÓN | `800f15b` | — | 0 | 0 | — |
+| I1 | node: modo `--bandeja`, `--solo-local`, salida 4, `#emparejar` | EN REVISIÓN | `800f15b` | suite OK (C5: 1382 pruebas, typecheck) | 0 | 0 | — |
 | I2 | Migración: `iconos/` y origen en uso (código 5) | DETENIDO | — | — | 0 | 0 | Dos pruebas existentes chocan con el plan (`datos-iconos.test.ts:87`, `iconos-panel.test.ts:395`): esperan que la migración NO copie `iconos/`. Falta decisión de Luis; sin commit |
 | I3 | `--borrar-datos` y retiro seguro de la tarea del repo | PENDIENTE | — | — | — | — | — |
 | V-S | Verificador del servidor (`8eb7bf6`..fin de I3) | PENDIENTE | — | — | 0 | — | — |
