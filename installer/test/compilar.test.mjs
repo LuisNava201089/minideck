@@ -8,12 +8,13 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const COMPILAR = resolve(import.meta.dirname, "..", "bandeja", "compilar.mjs");
 
 async function modulo() {
   assert.ok(existsSync(COMPILAR), "falta installer/bandeja/compilar.mjs");
-  const mod = await import(COMPILAR);
+  const mod = await import(pathToFileURL(COMPILAR).href);
   assert.equal(typeof mod.compilar, "function", "compilar.mjs no exporta compilar()");
   return mod;
 }

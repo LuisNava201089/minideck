@@ -30,6 +30,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, win32 } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const AQUI = import.meta.dirname;
 const RAIZ_REPO = resolve(AQUI, "..", "..");
@@ -66,8 +67,8 @@ async function instalacion() {
   assert.ok(existsSync(COMPILAR), "falta installer/bandeja/compilar.mjs");
   assert.ok(existsSync(CS), "falta installer/bandeja/MiniDeck.cs");
   if (instalacionLista) return instalacionLista;
-  const { compilar } = await import(COMPILAR);
-  const { generarIco } = await import(GENERAR_ICO);
+  const { compilar } = await import(pathToFileURL(COMPILAR).href);
+  const { generarIco } = await import(pathToFileURL(GENERAR_ICO).href);
   assert.equal(typeof compilar, "function", "compilar.mjs no exporta compilar()");
   const inst = join(raiz, "inst");
   mkdirSync(join(inst, "runtime"), { recursive: true });
@@ -342,7 +343,9 @@ describe("bandeja: arranque, Salir y Abrir panel", () => {
       JSON.stringify({ otra: URL_OK }),
       URL_JSON.slice(0, -1),
       "no es json",
-      "x".repeat(70000),
+      "x".repeat(30000),
+      `\uFEFF${URL_JSON}`,
+      "[".repeat(20000),
     ];
     for (const url of casos) {
       const { carpeta } = await correr("esperar-url,abrir,emparejar,salir", { url });
@@ -351,6 +354,22 @@ describe("bandeja: arranque, Salir y Abrir panel", () => {
       assert.equal(l.filter((x) => x === "rechazada").length, 2, `${caso}: ${l.join("\n")}`);
       assert.equal(l.some((x) => x.startsWith("abrir")), false, `${caso}: abrió algo`);
       assert.ok(l.includes("globo El panel no está listo; mira el log"), caso);
+    }
+  });
+
+  test("panel-url.local.json de más de 64 KB (aunque traiga una URL válida): rechazada", async () => {
+    const { exe } = await instalacion();
+    const c = carpetaNueva();
+    mkdirSync(join(c, "datos"), { recursive: true });
+    writeFileSync(join(c, "datos", "panel-url.local.json"), JSON.stringify({ url: URL_OK, relleno: "x".repeat(70000) }));
+    const b = lanzar(exe, ["--autoprueba", c, "abrir,salir"], { url: "" });
+    try {
+      assert.equal(await salida(b, 30000), 0);
+      const l = lineas(c);
+      assert.ok(l.includes("rechazada"), l.join("\n"));
+      assert.equal(l.some((x) => x.startsWith("abrir")), false);
+    } finally {
+      await limpiar([c], [b]);
     }
   });
 
@@ -679,9 +698,10 @@ describe("bandeja: revisión adversarial", () => {
   });
 
   test("Salir dos veces y Abrir panel a la vez: la bandeja sale una vez, limpia y con 0", async () => {
+    // node sordo: Salir tarda ~10 s, así las segundas instancias siempre encuentran la bandeja.
     const { exe } = await instalacion();
     const c = carpetaNueva();
-    const b = lanzar(exe, ["--autoprueba", c, "nada"]);
+    const b = lanzar(exe, ["--autoprueba", c, "nada"], { modo: "sordo" });
     const otros = [];
     try {
       await esperarQue(() => existsSync(join(c, "datos", "panel-url.local.json")), 15000, "funcionando");
@@ -694,6 +714,24 @@ describe("bandeja: revisión adversarial", () => {
       assert.equal(inicios(c).length, 1);
     } finally {
       await limpiar([c], [b, ...otros]);
+    }
+  });
+
+  test("Salir durante un Reiniciar lento: no lanza otro node y --salir sale 0 a tiempo", async () => {
+    // node sordo: Reiniciar tarda ~10 s en detenerlo. Salir llega en medio: no debe lanzar el segundo node.
+    const { exe } = await instalacion();
+    const c = carpetaNueva();
+    const b = lanzar(exe, ["--autoprueba", c, "esperar-url,reiniciar"], { modo: "sordo" });
+    try {
+      await esperarQue(() => existsSync(join(c, "datos", "panel-url.local.json")), 15000, "node escribe la URL");
+      await dormir(1000);
+      const { codigoCliente, codigoBandeja } = await salirDe(exe, b);
+      assert.equal(codigoCliente, 0, "--salir esperó más de 15 s");
+      assert.equal(codigoBandeja, 0);
+      assert.equal(inicios(c).length, 1, falso(c).join("\n"));
+      assert.equal(vivo(inicios(c)[0]), false);
+    } finally {
+      await limpiar([c], [b]);
     }
   });
 

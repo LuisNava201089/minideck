@@ -10,7 +10,15 @@ Nada construido entra al repo: `installer/Output/`, `installer/.cache/` y los
 - `icono/minideck.svg`: ícono propio de MiniDeck (un cuadrado con cuatro teclas,
   una de acento). Solo usa `<rect>` y `<circle>` con rellenos planos.
 - `icono/generar-ico.mjs`: genera el `.ico` desde el SVG, sin dependencias.
-- `test/`: pruebas de esta carpeta, con el runner de node.
+- `bandeja/MiniDeck.cs`: la bandeja `MiniDeck.exe` (C# 5): ícono con menú,
+  lanza y relanza node, `--salir`, `--firewall`, `--red` y `--autoprueba`
+  (solo para las pruebas). Los modos están en el comentario del principio.
+- `bandeja/compilar.mjs`: la compila con el `csc.exe` del .NET Framework 4.x
+  (`node installer/bandeja/compilar.mjs <MiniDeck.ico> <salida\MiniDeck.exe>`).
+- `test/`: pruebas de esta carpeta, con el runner de node. Las de la bandeja
+  arman una instalación de prueba en una carpeta temporal con un node falso
+  y solo corren `MiniDeck.exe` con `--autoprueba`, `--firewall plan|estado`
+  (fuera de `Programs\MiniDeck`, así nunca corre netsh) y `--red`.
 
 ## Pruebas
 
