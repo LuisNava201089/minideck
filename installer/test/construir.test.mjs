@@ -186,6 +186,21 @@ describe("revisarContenido (lista blanca y lista 'nunca entra' del punto 6)", ()
     });
   }
 
+  for (const [patron, rel] of [
+    [".env*", "app/src/.env/x.ts"],
+    ["*.local.*", "app/src/datos.local/x.ts"],
+    ["*.local.*", "app/node_modules/ws/copia.local.d/x.js"],
+  ]) {
+    test(`revisión adversarial: una CARPETA con nombre ${patron} también se rechaza (${rel})`, async () => {
+      const { revisarContenido } = await modulo();
+      const dist = distValido();
+      escribir(dist, rel);
+      const carpetaMala = rel.split("/").slice(0, -1).join("\\");
+      const problemas = revisarContenido(dist);
+      assert.ok(problemas.some((p) => /nunca entra/.test(p) && p.includes(carpetaMala)), JSON.stringify(problemas));
+    });
+  }
+
   test("rechaza una carpeta fuera de la lista blanca aunque esté vacía", async () => {
     const { revisarContenido } = await modulo();
     const dist = distValido();
@@ -317,6 +332,16 @@ describe("SHA256 del zip de node", () => {
       obtenerZipNode({ cacheDir: cache, nombre: "node.zip", esperado: sha(BUENO), url: URL_FALSA, descargar, log: () => {} }),
     );
     assert.deepEqual(existsSync(cache) ? readdirSync(cache) : [], []);
+  });
+
+  test("revisión adversarial: la descarga real solo acepta https://nodejs.org (se comprueba antes de conectar)", async () => {
+    const mod = await modulo();
+    assert.equal(typeof mod.descargarHttps, "function", "construir.mjs no exporta descargarHttps()");
+    const destino = join(carpeta(), "x.part");
+    for (const url of ["http://nodejs.org/dist/x.zip", "https://nodejs.org.invalid/x.zip", "https://ejemplo.invalid/x.zip"]) {
+      await assert.rejects(mod.descargarHttps(url, destino), /nodejs\.org/, url);
+    }
+    assert.equal(existsSync(destino), false);
   });
 
   test("un .part viejo de una corrida interrumpida no se usa como caché", async () => {
@@ -606,6 +631,18 @@ describe("prepararDist", () => {
     symlinkSync(ajena, join(repo, "dist"), "junction");
     assert.throws(() => prepararDist(repo), /enlace/);
     assert.equal(readFileSync(join(ajena, "MiniDeck", "importante.txt"), "utf8"), "no se borra");
+  });
+
+  test("revisión adversarial: un enlace DENTRO de dist\\MiniDeck (build a medias) se quita sin borrar lo de allá", async () => {
+    const { prepararDist } = await modulo();
+    const repo = carpeta("repo");
+    const ajena = carpeta("ajena");
+    escribir(ajena, "datos/importante.txt", "no se borra");
+    escribir(repo, "dist/MiniDeck/app/a medias.txt", "viejo");
+    symlinkSync(ajena, join(repo, "dist", "MiniDeck", "app", "enlace"), "junction");
+    const dist = prepararDist(repo);
+    assert.deepEqual(readdirSync(dist), []);
+    assert.equal(readFileSync(join(ajena, "datos", "importante.txt"), "utf8"), "no se borra");
   });
 
   test("si dist\\MiniDeck es un enlace a otra carpeta: falla y no borra nada de allá", async () => {

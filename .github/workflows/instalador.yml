@@ -1,0 +1,69 @@
+name: instalador
+
+# Ensaya el build del instalador de Windows (docs/plan-instalador.md, sesión I6):
+# las pruebas de installer/ y `node installer/construir.mjs --sin-iscc` (todo
+# menos ISCC). NUNCA sube artefactos ni publica archivos: el repo es público y
+# el instalador se construye en el PC (ADR-001, decisión 9). La única descarga
+# del build es el zip de node de nodejs.org, verificado contra el SHA256 de
+# installer/versiones.mjs.
+on:
+  push:
+    paths:
+      - "installer/**"
+      - "server/**"
+      - "icons/**"
+      - ".github/workflows/instalador.yml"
+  pull_request:
+    paths:
+      - "installer/**"
+      - "server/**"
+      - "icons/**"
+      - ".github/workflows/instalador.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  construir:
+    name: Pruebas de installer/ y build sin ISCC
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Node 26.14.0 (el mismo del runtime)
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26.14.0
+
+      - name: npm ci en server
+        working-directory: server
+        run: npm ci
+
+      - name: Pruebas de installer/
+        run: node --test installer/test/
+
+      - name: Build sin ISCC
+        run: node installer/construir.mjs --sin-iscc
+
+      - name: ¿El runner trae Inno Setup? (solo informa)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $candidatas = @(
+            $env:ISCC,
+            "$env:ProgramFiles\Inno Setup 7\ISCC.exe",
+            "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe"
+          ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+          if ($candidatas) {
+            $version = & $candidatas[0] --version
+            "Sí: el runner trae Inno Setup $version."
+          } else {
+            "No: el runner no trae Inno Setup 7 (el job de I7b lo instala con versión fija)."
+          }
+          foreach ($v6 in @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe")) {
+            if (Test-Path -LiteralPath $v6) { "Trae además Inno Setup 6 (el build no lo usa)." }
+          }
