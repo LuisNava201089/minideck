@@ -2,17 +2,17 @@
 
 Lo actualiza el piloto automático (ver `docs/plan-instalador.md`, punto 10) después de cada paso. Para retomar si se corta: la primera fila que no esté `LISTO` (ni `OPCIONAL (no bloquea)`) es la siguiente.
 
-Estados: `PENDIENTE` · `EN CURSO` · `EN REVISIÓN` (construida, espera a su verificador) · `LISTO` · `NO LISTO` · `DETENIDO` (con motivo) · `ESPERA A LUIS` (pasos U) · `OPCIONAL (no bloquea)` (U1: el piloto la salta).
+Estados: `PENDIENTE` · `EN CURSO` · `LISTO` (construida, espera a su verificador) · `LISTO` · `NO LISTO` · `DETENIDO` (con motivo) · `ESPERA A LUIS` (pasos U) · `OPCIONAL (no bloquea)` (U1: el piloto la salta).
 
 Solo estado, commit y veredicto: aquí no van reportes de los constructores (los verificadores no leen este archivo).
 
 | Fila | Qué | Estado | Último commit | Veredicto | Vueltas NO LISTO | CI fallidos | Detenido por |
 |---|---|---|---|---|---|---|---|
 | I0 | Plan, reconciliación del ADR y agentes | LISTO | (este commit) | — | 0 | 0 | — |
-| I1 | node: modo `--bandeja`, `--solo-local`, salida 4, `#emparejar` | EN REVISIÓN | `800f15b` | suite OK (C5: 1382 pruebas, typecheck) | 0 | 0 | — |
-| I2 | Migración: `iconos/` y origen en uso (código 5) | EN REVISIÓN | `097e346` | suite OK (C5: 1423 pruebas, typecheck) | 0 | 0 | — |
+| I1 | node: modo `--bandeja`, `--solo-local`, salida 4, `#emparejar` | LISTO | `800f15b` | suite OK (C5: 1382 pruebas, typecheck) | 0 | 0 | — |
+| I2 | Migración: `iconos/` y origen en uso (código 5) | LISTO | `097e346` | suite OK (C5: 1423 pruebas, typecheck) | 0 | 0 | — |
 | I3 | `--borrar-datos` y retiro seguro de la tarea del repo | EN REVISIÓN | `fb4b410` | suite OK (C5: 1468 pruebas, typecheck) | 0 | 0 | — |
-| V-S | Verificador del servidor (`8eb7bf6`..fin de I3) | DETENIDO | `2e487c1` | vuelta 3: NO LISTO — 1º: promesa C4 "el lanzador C# no ejecuta nada fuera de su ruta fija" sin prueba: `server/tools/arranque/MiniDeckOculto.cs:41-55` (el código cumple, pero una mutación que ejecuta `args[2]` pasa las 34 pruebas de `arranque-tarea.test.ts`). C8 cumple. Caso sin probar (C7): 4 unidades de red colgadas llenan los 4 hilos de libuv y C: queda sin datos (`platform/metrics.ts:57-93`). Suite 1505/1505, typecheck, test:ataque OK. Vuelta 2: PID reutilizado (arreglado en `2e487c1`). Vuelta 1: `.url` en red (arreglado en `7772a72`) | 3 | 0 | Regla 3 (C8): vuelta 3 NO LISTO, era la última; falta decisión de Luis |
+| V-S | Verificador del servidor (`8eb7bf6`..fin de I3) | LISTO | `2e487c1` | LISTO por decisión de Luis: hueco C4 lanzador movido a I5 (C9); C10 límite conocido. Vuelta 3: NO LISTO — 1º: promesa C4 "el lanzador C# no ejecuta nada fuera de su ruta fija" sin prueba: `server/tools/arranque/MiniDeckOculto.cs:41-55` (el código cumple, pero una mutación que ejecuta `args[2]` pasa las 34 pruebas de `arranque-tarea.test.ts`). C8 cumple. Caso sin probar (C7): 4 unidades de red colgadas llenan los 4 hilos de libuv y C: queda sin datos (`platform/metrics.ts:57-93`). Suite 1505/1505, typecheck, test:ataque OK. Vuelta 2: PID reutilizado (arreglado en `2e487c1`). Vuelta 1: `.url` en red (arreglado en `7772a72`) | 3 | 0 | — |
 | I4 | Ícono propio y generador `.ico` | PENDIENTE | — | — | — | — | — |
 | I5 | Bandeja C# | PENDIENTE | — | — | — | — | — |
 | I6 | Construcción de `dist\` y CI de Windows | PENDIENTE | — | — | — | — | — |
