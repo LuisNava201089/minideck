@@ -42,10 +42,19 @@ jobs:
         working-directory: server
         run: npm ci
 
+      # TEMP del runner es una ruta 8.3 (C:\Users\RUNNER~1\...) y la bandeja
+      # ve su carpeta con el nombre largo: las pruebas comparan rutas exactas.
+      # runner.temp (D:\a\_temp) no tiene nombres cortos.
       - name: Pruebas de installer/
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: node --test installer/test/
 
       - name: Build sin ISCC
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: node installer/construir.mjs --sin-iscc
 
       - name: ¿El runner trae Inno Setup? (solo informa)
