@@ -16,7 +16,7 @@ Solo estado, commit y veredicto: aquí no van reportes de los constructores (los
 | I4 | Ícono propio y generador `.ico` | EN CURSO | — | — | — | — | — |
 | I5 | Bandeja C# | PENDIENTE | — | — | — | — | — |
 | I6 | Construcción de `dist\` y CI de Windows | PENDIENTE | — | — | — | — | — |
-| U0 | Luis instala Inno Setup 7 (anota la versión aquí) | LISTO | — | Inno Setup 7.1.1; ISCC en `C:Program FilesInno Setup 7ISCC.exe` (ruta de C1; `construir.mjs` aún no existe, lo confirma I6) | — | — | — |
+| U0 | Luis instala Inno Setup 7 (anota la versión aquí) | LISTO | — | Inno Setup 7.1.1; ISCC en `C:\Program Files\Inno Setup 7\ISCC.exe` (ruta de C1; `construir.mjs` aún no existe, lo confirma I6) | — | — | — |
 | I7 | Instalador Inno y archivo de Sandbox | PENDIENTE | — | — | — | — | — |
 | I7b | Prueba de instalación en CI (job "instalar") | PENDIENTE | — | — | — | — | — |
 | V-I | Verificador del instalador (inicio de I4..fin de I7b) | PENDIENTE | — | — | 0 | — | — |
