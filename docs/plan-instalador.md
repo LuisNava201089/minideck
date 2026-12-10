@@ -638,6 +638,7 @@ REGLAS FIJAS (no se negocian):
 | 1 | En `server` del repo: `npm run autostart:stop` | `MiniDeck detenido.` (o "no está corriendo") |
 | 2 | `(Get-FileHash .\config.local.json).Hash` | Anotar el hash (no abrir el archivo) |
 | 3 | En la raíz del repo: `node installer\construir.mjs` | Termina con la ruta del instalador y su SHA256 |
+| 3b | Antes de instalar (decisión de Luis tras I7b): instalar a mano con la casilla DESMARCADA en una prueba no aplica: tú la marcas; pero comprueba que Siguiente funciona en la página de la casilla | En el paso 4, "Siguiente" avanza desde la página de la casilla (marcada o no) y, con la casilla marcada, aparece la página de la carpeta |
 | 4 | Ejecutar `installer\Output\MiniDeck-Setup.exe`; marcar "Ya usaba MiniDeck desde el repo" y elegir la carpeta `server` del repo; dejar las casillas marcadas | Sin SmartScreen (construido en el mismo PC). Un UAC del firewall: aceptarlo. Aviso "Tu red está como Pública" |
 | 5 | `(Get-FileHash "$env:APPDATA\MiniDeck\config.local.json").Hash` | **El mismo hash** del paso 2 |
 | 6 | `Get-ScheduledTask -TaskName MiniDeck` | Error "No MSFT_ScheduledTask objects found" (la tarea del repo se retiró) |
