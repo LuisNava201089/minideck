@@ -92,6 +92,11 @@ const
   CMD_QUITAR_BLOQUEO = 'netsh advfirewall firewall delete rule name="MiniDeck bloqueo red publica"';
 
 var
+  // Migración en dos páginas: la casilla (PaginaPregunta) y la carpeta
+  // (PaginaMigracion), que se salta sin la casilla. Inno valida el campo de un
+  // TInputDirWizardPage al pasarlo: si la casilla viviera ahí, el campo vacío
+  // abortaría /VERYSILENT.
+  PaginaPregunta: TWizardPage;
   PaginaMigracion: TInputDirWizardPage;
   CasillaMigrar: TNewCheckBox;
   // La migración falló o se canceló: no se abre MiniDeck (crearía un token nuevo).
@@ -196,9 +201,10 @@ end;
 
 // ---------------------------------------------------------------- página de migración
 
+// En /SILENT y /VERYSILENT la casilla vale desmarcada: no se migra.
 function MigrarMarcado: Boolean;
 begin
-  Result := (CasillaMigrar <> nil) and CasillaMigrar.Checked;
+  Result := (not WizardSilent) and (CasillaMigrar <> nil) and CasillaMigrar.Checked;
 end;
 
 function CarpetaRepo: String;
@@ -220,42 +226,50 @@ begin
     FileExists(AddBackslash(Dir) + 'src\index.ts');
 end;
 
-procedure AlCambiarCasilla(Sender: TObject);
-begin
-  PaginaMigracion.PromptLabels[0].Enabled := CasillaMigrar.Checked;
-  PaginaMigracion.Edits[0].Enabled := CasillaMigrar.Checked;
-  PaginaMigracion.Buttons[0].Enabled := CasillaMigrar.Checked;
-end;
-
 procedure InitializeWizard;
 var
-  Bajar: Integer;
+  Explicacion: TNewStaticText;
 begin
-  PaginaMigracion := CreateInputDirPage(wpSelectTasks,
+  // Página 1: la casilla, desmarcada.
+  PaginaPregunta := CreateCustomPage(wpSelectTasks,
     '¿Ya usabas MiniDeck desde el repo?',
+    'Así el iPad no se vuelve a emparejar.');
+
+  Explicacion := TNewStaticText.Create(PaginaPregunta);
+  Explicacion.Parent := PaginaPregunta.Surface;
+  Explicacion.Left := 0;
+  Explicacion.Top := 0;
+  Explicacion.Width := PaginaPregunta.SurfaceWidth;
+  Explicacion.WordWrap := True;
+  Explicacion.AutoSize := True;
+  Explicacion.Caption :=
+    'Si ya usabas MiniDeck con npm start, marca la casilla y, en la página siguiente, elige la carpeta server del repo. ' +
+    'MiniDeck copia tu configuración, tus botones, OBS y las imágenes; el repo queda igual. ' +
+    'Si no, deja la casilla sin marcar.';
+
+  CasillaMigrar := TNewCheckBox.Create(PaginaPregunta);
+  CasillaMigrar.Parent := PaginaPregunta.Surface;
+  CasillaMigrar.Caption := 'Ya usaba MiniDeck desde el repo';
+  CasillaMigrar.Left := 0;
+  CasillaMigrar.Top := Explicacion.Top + Explicacion.Height + ScaleY(12);
+  CasillaMigrar.Width := PaginaPregunta.SurfaceWidth;
+  CasillaMigrar.Height := ScaleY(17);
+  CasillaMigrar.Checked := False;
+
+  // Página 2: la carpeta, vacía. ShouldSkipPage la salta sin la casilla.
+  PaginaMigracion := CreateInputDirPage(PaginaPregunta.ID,
+    'Carpeta server del repo',
     'Así el iPad no se vuelve a emparejar.',
-    'Si ya usabas MiniDeck con npm start, marca la casilla y elige la carpeta server del repo ' +
-    '(la que tiene config.local.json). MiniDeck copia tu configuración, tus botones, OBS y las imágenes; ' +
-    'el repo queda igual. El MiniDeck del repo tiene que estar detenido.',
+    'Elige la carpeta server del repo (la que tiene config.local.json y src\index.ts). ' +
+    'El MiniDeck del repo tiene que estar detenido.',
     False, '');
   PaginaMigracion.Add('Carpeta server del repo:');
   PaginaMigracion.Values[0] := '';
+end;
 
-  CasillaMigrar := TNewCheckBox.Create(PaginaMigracion);
-  CasillaMigrar.Parent := PaginaMigracion.Surface;
-  CasillaMigrar.Caption := 'Ya usaba MiniDeck desde el repo';
-  CasillaMigrar.Left := 0;
-  CasillaMigrar.Top := PaginaMigracion.PromptLabels[0].Top;
-  CasillaMigrar.Width := PaginaMigracion.SurfaceWidth;
-  CasillaMigrar.Height := ScaleY(17);
-  CasillaMigrar.Checked := False;
-  CasillaMigrar.OnClick := @AlCambiarCasilla;
-
-  Bajar := CasillaMigrar.Height + ScaleY(12);
-  PaginaMigracion.PromptLabels[0].Top := PaginaMigracion.PromptLabels[0].Top + Bajar;
-  PaginaMigracion.Edits[0].Top := PaginaMigracion.Edits[0].Top + Bajar;
-  PaginaMigracion.Buttons[0].Top := PaginaMigracion.Buttons[0].Top + Bajar;
-  AlCambiarCasilla(nil);
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (PaginaMigracion <> nil) and (PageID = PaginaMigracion.ID) and not MigrarMarcado;
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;

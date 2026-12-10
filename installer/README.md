@@ -153,9 +153,12 @@ ningún lado. Qué hace al instalar (sin pedir admin, en
    casilla) y, con la casilla "Abrir MiniDeck al iniciar sesión", el valor
    `MiniDeck` de `HKCU\...\CurrentVersion\Run`. Al actualizar sin esa casilla,
    quita el valor que hubiera.
-3. **Migración** (página "¿Ya usabas MiniDeck desde el repo?", desmarcada por
-   defecto): si se marca y se elige la carpeta `server` del repo (tiene que
-   tener `config.local.json` y `src\index.ts`; no se leen), corre
+3. **Migración** (dos páginas: "¿Ya usabas MiniDeck desde el repo?", con la
+   casilla desmarcada por defecto, y después la de la carpeta, que solo
+   aparece con la casilla marcada; en `/SILENT` y `/VERYSILENT` la casilla
+   vale desmarcada y no se migra): si se marca y se elige la carpeta `server`
+   del repo (tiene que tener `config.local.json` y `src\index.ts`; no se
+   leen), corre
    `--migrate-from` con el node instalado **antes** de cualquier primer
    arranque. 0 o 3: sigue y retira la tarea **MiniDeck** del modo repo
    (`autostart.ts remove --solo-la-de-minideck`; avisa si no pudo o si la
