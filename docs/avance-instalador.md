@@ -17,9 +17,9 @@ Solo estado, commit y veredicto: aquí no van reportes de los constructores (los
 | I5 | Bandeja C# | EN REVISIÓN | `63f0cd1` | CI OK; installer/test 83/83 según constructor (no toca server/) | 0 | 0 | — |
 | I6 | Construcción de `dist\` y CI de Windows | EN REVISIÓN | `df844e3` | CI OK (instalador, binarios, gitleaks); 1 fallo de CI en `0b17dcc` (TEMP corto 8.3 en el runner), arreglado en `df844e3` (no toca server/) | 0 | 1 | — |
 | U0 | Luis instala Inno Setup 7 (anota la versión aquí) | LISTO | — | Inno Setup 7.1.1; ISCC en `C:\Program Files\Inno Setup 7\ISCC.exe` (ruta de C1; en I6 `construir.mjs` encontró Inno Setup 7.1.1) | — | — | — |
-| I7 | Instalador Inno y archivo de Sandbox | EN CURSO (vuelta de arreglo 1: página de migración en dos páginas) | `70d24e4` | CI OK (instalador, binarios, gitleaks); MiniDeck-Setup.exe 0.1.0 construido en el PC sin ejecutar, ISCC 7.1.1 (no toca server/) | 0 | 0 | — |
-| I7b | Prueba de instalación en CI (job "instalar") | ESPERA vuelta de I7 | `d85ee7c` | job "instalar" rojo: 14 PASA, 27 FALLA; `MiniDeck-Setup.exe /VERYSILENT` sale con 1 sin instalar: la página de migración de `MiniDeck.iss` (I7, `TInputDirWizardPage`) valida su campo vacío aunque la casilla esté desmarcada ("Debe introducir una ruta completa…"). Guarda, PASA/FALLA y token oculto funcionaron. gitleaks y binarios OK | 0 | 1 | — (Luis decidió el diseño; autorizó 1 vuelta de I7, máx. 2) |
-| V-I | Verificador del instalador (inicio de I4..fin de I7b) | PENDIENTE | — | — | 0 | — | — |
+| I7 | Instalador Inno y archivo de Sandbox | EN REVISIÓN | `e46acd7` | vuelta 1 (decisión de Luis): migración en dos páginas, la carpeta se salta sin la casilla; CI OK con job "instalar" 41 PASA, 0 FALLA. Antes: CI OK (instalador, binarios, gitleaks); MiniDeck-Setup.exe 0.1.0 construido en el PC sin ejecutar, ISCC 7.1.1 (no toca server/) | 0 | 0 | — |
+| I7b | Prueba de instalación en CI (job "instalar") | EN REVISIÓN | `d85ee7c` | job "instalar" verde en `e46acd7` (41 PASA, 0 FALLA; script sin cambios). Antes: job "instalar" rojo: 14 PASA, 27 FALLA; `MiniDeck-Setup.exe /VERYSILENT` sale con 1 sin instalar: la página de migración de `MiniDeck.iss` (I7, `TInputDirWizardPage`) valida su campo vacío aunque la casilla esté desmarcada ("Debe introducir una ruta completa…"). Guarda, PASA/FALLA y token oculto funcionaron. gitleaks y binarios OK | 0 | 1 | — |
+| V-I | Verificador del instalador (inicio de I4..fin de I7b) | EN CURSO | — | — | 0 | — | — |
 | U1 | Luis: prueba en Windows Sandbox (pasos que fallaron y respuesta del paso 4) | OPCIONAL (no bloquea) | — | — | — | — | — |
 | I8 | Documentación y cierre del ADR | PENDIENTE | — | — | — | — | — |
 | U2 | Luis: instalar en el PC real y probar (pasos que fallaron y respuesta del paso 9) | PENDIENTE | — | — | — | — | — |
@@ -29,4 +29,4 @@ Solo estado, commit y veredicto: aquí no van reportes de los constructores (los
 El piloto los completa al llegar a cada verificador.
 
 - V-S: `8eb7bf6` .. `2e487c1` (vuelta 1: `8eb7bf6` .. `fb4b410`; vuelta 2: .. `7772a72`)
-- V-I: `621ee89` .. `<último commit de I7b>`
+- V-I: `621ee89` .. `e46acd7` (último de I7b: `d85ee7c`; incluye la vuelta 1 de I7)
