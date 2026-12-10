@@ -159,13 +159,30 @@ interface StopWorld {
   noPid?: boolean;
   /** Lo que contesta schtasks /Query: si la tarea MiniDeck está instalada. Default true. */
   installed?: boolean;
+  /** Registro de PID de antes de C8: sin la hora de inicio del proceso. */
+  oldRecord?: boolean;
+  /**
+   * Hora de inicio que Windows da para el PID (consulta falsa). Default: la
+   * anotada (PID confirmado). null: no existe o es otro programa. "lanza": la consulta falla.
+   */
+  windowsStart?: number | null | "lanza";
 }
+
+/** Hora de inicio del proceso anotada en el registro (formato nuevo). */
+const PROCESS_START = NOW - HOUR - 1_500;
 
 function stopDeps(world: StopWorld) {
   const dir = tempDir();
   const events: string[] = [];
   let alive = true;
-  if (!world.noPid) writePidFile(dir, { pid: 4242, startedAt: world.startedAt ?? NOW - HOUR, autostart: world.autostart ?? true });
+  if (!world.noPid) {
+    writePidFile(dir, {
+      pid: 4242,
+      startedAt: world.startedAt ?? NOW - HOUR,
+      autostart: world.autostart ?? true,
+      ...(world.oldRecord ? {} : { processStart: PROCESS_START }),
+    });
+  }
   writePanelUrl(dir, URL_OK, createWindowsPlatform({ account: "x\\y", env: {}, runSync: () => ({ status: 0 }) }), () => {});
   const tools: AutostartTools = {
     install: () => ({ ok: true }),
@@ -191,6 +208,11 @@ function stopDeps(world: StopWorld) {
       now: () => NOW,
       uptimeMs: () => 5 * HOUR,
       isAlive: (pid) => pid === 4242 && alive,
+      nodeStartMs: (pid) => {
+        if (world.windowsStart === "lanza") throw new Error("consulta falsa que falla");
+        if (pid !== 4242 || !alive || world.isNode === false) return null;
+        return world.windowsStart === undefined ? PROCESS_START : world.windowsStart;
+      },
       probePort: async () => world.portBusy ?? false,
       selfPid: 1,
     },
@@ -298,5 +320,90 @@ describe("npm run autostart:stop", () => {
     expect(await cli("stop", deps)).toBe(1);
     expect(events).toEqual([]);
     expect(err.join("\n")).toMatch(/puerto/);
+  });
+});
+
+// C8 (plan, sección 11): el PID anotado solo se mata si está CONFIRMADO: es
+// node.exe y Windows da su hora de inicio a ±2000 ms de la anotada. Consulta
+// de procesos falsa (nodeStartMs del probe) y taskkill falso: nada real.
+const NOT_CONFIRMED = "No pude confirmar que el proceso sea MiniDeck: no lo detuve. Ciérralo desde el panel.";
+
+/** stopDeps con /api/apagar que no responde (false) y no cierra nada. */
+function stopDepsNoAnswer(world: Omit<StopWorld, "diesOn">) {
+  const setup = stopDeps({ ...world, diesOn: "taskkill" });
+  setup.deps.requestShutdown = async (url) => {
+    setup.events.push(`apagar ${url === URL_OK ? "url-ok" : url}`);
+    return false;
+  };
+  return setup;
+}
+
+describe("C8: detener con un PID reutilizado", () => {
+  it("PID reutilizado por otro node.exe que arrancó después y /api/apagar no responde: no se mata nada, mensaje y salida ≠ 0", async () => {
+    const { deps, events, err } = stopDepsNoAnswer({ windowsStart: PROCESS_START + 60_000 });
+    expect(await cli("stop", deps)).not.toBe(0);
+    expect(events.filter((event) => event.startsWith("taskkill"))).toEqual([]);
+    expect(events).not.toContain("schtasks /End");
+    expect(err).toContain(NOT_CONFIRMED);
+  });
+
+  it("PID de otro programa: no se mata nada y dice que no pudo confirmar", async () => {
+    const { deps, events, err } = stopDepsNoAnswer({ isNode: false });
+    expect(await cli("stop", deps)).not.toBe(0);
+    expect(events.filter((event) => event.startsWith("taskkill"))).toEqual([]);
+    expect(events).not.toContain("schtasks /End");
+    expect(err).toContain(NOT_CONFIRMED);
+  });
+
+  it("regresión: registro viejo sin hora y /api/apagar responde: se detiene sin taskkill", async () => {
+    const { deps, dir, events, out } = stopDeps({ diesOn: "apagar", oldRecord: true });
+    expect(await cli("stop", deps)).toBe(0);
+    expect(events).toEqual(["apagar url-ok"]);
+    expect(out.join("\n")).toMatch(/detenido/i);
+    expect(existsSync(join(dir, PID_FILE))).toBe(false);
+  });
+
+  it("registro viejo sin hora y /api/apagar no responde: no se mata, mensaje y salida ≠ 0", async () => {
+    const { deps, dir, events, err } = stopDepsNoAnswer({ oldRecord: true });
+    expect(await cli("stop", deps)).not.toBe(0);
+    expect(events.filter((event) => event.startsWith("taskkill"))).toEqual([]);
+    expect(events).not.toContain("schtasks /End");
+    expect(err).toContain(NOT_CONFIRMED);
+    // No se detuvo: el registro sigue ahí.
+    expect(existsSync(join(dir, PID_FILE))).toBe(true);
+  });
+
+  it("PID confirmado y /api/apagar no responde: consulta la hora de ESE PID y hace taskkill solo de él", async () => {
+    const { deps, events, out } = stopDepsNoAnswer({ autostart: false });
+    deps.probe = {
+      ...deps.probe,
+      nodeStartMs: (pid) => (events.push(`consulta ${pid}`), PROCESS_START + 1_200),
+    };
+    expect(await cli("stop", deps)).toBe(0);
+    expect(events).toEqual(["apagar url-ok", "tasklist 4242", "consulta 4242", "taskkill 4242"]);
+    expect(out.join("\n")).toMatch(/a la fuerza/i);
+  });
+
+  it("la consulta de procesos falla (lanza, o no sabe del PID): no confirmado, no se mata", async () => {
+    for (const windowsStart of ["lanza", null] as const) {
+      const { deps, events, err } = stopDepsNoAnswer({ windowsStart });
+      expect(await cli("stop", deps), String(windowsStart)).not.toBe(0);
+      expect(events.filter((event) => event.startsWith("taskkill")), String(windowsStart)).toEqual([]);
+      expect(err, String(windowsStart)).toContain(NOT_CONFIRMED);
+    }
+  });
+
+  it("tolerancia de 2000 ms: a ±2000 se confirma y se mata; a ±2001 no", async () => {
+    for (const delta of [2_000, -2_000]) {
+      const { deps, events } = stopDepsNoAnswer({ windowsStart: PROCESS_START + delta, autostart: false });
+      expect(await cli("stop", deps), String(delta)).toBe(0);
+      expect(events.at(-1), String(delta)).toBe("taskkill 4242");
+    }
+    for (const delta of [2_001, -2_001]) {
+      const { deps, events, err } = stopDepsNoAnswer({ windowsStart: PROCESS_START + delta, autostart: false });
+      expect(await cli("stop", deps), String(delta)).not.toBe(0);
+      expect(events.filter((event) => event.startsWith("taskkill")), String(delta)).toEqual([]);
+      expect(err, String(delta)).toContain(NOT_CONFIRMED);
+    }
   });
 });

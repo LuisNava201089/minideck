@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { CONFIG_FILE, PID_FILE } from "../src/data-files.ts";
 import { main } from "../src/index.ts";
 import type { StartOptions } from "../src/index.ts";
-import { configuredPort, probeLocalPort, runModeOf, runningInstance, runningMessage } from "../src/instance.ts";
+import { configuredPort, defaultProbeDeps, probeLocalPort, runModeOf, runningInstance, runningMessage } from "../src/instance.ts";
 import type { ProbeDeps } from "../src/instance.ts";
 import { isFresh, readPidRecord, removePidFile, writePidFile } from "../src/runtime-files.ts";
 import { createWindowsPlatform } from "../src/platform/windows.ts";
@@ -28,14 +28,20 @@ function tempDir(): string {
 
 const HOUR = 3_600_000;
 const NOW = 1_000 * HOUR;
+/** Hora de inicio del proceso anotada en el registro (formato nuevo, C8). */
+const PROCESS_START = NOW - HOUR - 700;
 
-/** Reloj fijo: el equipo arrancó hace 2 h. */
+/**
+ * Reloj fijo: el equipo arrancó hace 2 h. La consulta de procesos falsa dice
+ * que el PID es node.exe y arrancó a PROCESS_START (confirmado si el registro lo anota).
+ */
 function probe(overrides: Partial<ProbeDeps> = {}): ProbeDeps & { probed: number[] } {
   const probed: number[] = [];
   return {
     now: () => NOW,
     uptimeMs: () => 2 * HOUR,
     isAlive: () => true,
+    nodeStartMs: () => PROCESS_START,
     probePort: async (port) => (probed.push(port), false),
     selfPid: 1,
     ...overrides,
@@ -74,7 +80,7 @@ describe("archivo de PID", () => {
 describe("runningInstance", () => {
   it("PID fresco y vivo: 'pid', sin mirar el puerto", async () => {
     const dir = tempDir();
-    writePidFile(dir, { pid: 4242, startedAt: NOW - HOUR, autostart: true });
+    writePidFile(dir, { pid: 4242, startedAt: NOW - HOUR, autostart: true, processStart: PROCESS_START });
     const deps = probe();
     expect(await runningInstance(dir, deps)).toBe("pid");
     expect(deps.probed).toEqual([]);
@@ -229,8 +235,125 @@ describe("main con otra instancia viva", () => {
   it("el PID que escribe start() lo ve la siguiente comprobación", async () => {
     // Ida y vuelta real entre writePidFile y runningInstance.
     const dir = tempDir();
-    writePidFile(dir, { pid: 4242, startedAt: NOW - 60_000, autostart: false });
-    expect(JSON.parse(readFileSync(join(dir, PID_FILE), "utf8"))).toEqual({ pid: 4242, startedAt: NOW - 60_000, autostart: false });
+    writePidFile(dir, { pid: 4242, startedAt: NOW - 60_000, autostart: false, processStart: PROCESS_START });
+    expect(JSON.parse(readFileSync(join(dir, PID_FILE), "utf8"))).toEqual({
+      pid: 4242,
+      startedAt: NOW - 60_000,
+      autostart: false,
+      processStart: PROCESS_START,
+    });
     expect(await runningInstance(dir, probe())).toBe("pid");
+  });
+});
+
+// C8 (plan, sección 11): un PID solo cuenta como MiniDeck corriendo si está
+// CONFIRMADO (node.exe y hora de inicio a ±2000 ms de la anotada). Si no, decide
+// solo el puerto. Consulta de procesos falsa: nada real.
+describe("C8: PID no confirmado = no cuenta como corriendo; decide el puerto", () => {
+  function recordWithStart(dir: string, processStart?: number): void {
+    writePidFile(dir, { pid: 4242, startedAt: NOW - HOUR, autostart: false, ...(processStart === undefined ? {} : { processStart }) });
+  }
+
+  it("readPidRecord: formato nuevo con la hora de inicio; el viejo se sigue leyendo sin ella", () => {
+    const dir = tempDir();
+    recordWithStart(dir, PROCESS_START);
+    expect(readPidRecord(dir)).toEqual({ pid: 4242, startedAt: NOW - HOUR, autostart: false, processStart: PROCESS_START });
+    writeFileSync(join(dir, PID_FILE), JSON.stringify({ pid: 4242, startedAt: NOW - HOUR, autostart: false }));
+    const old = readPidRecord(dir);
+    expect(old).toEqual({ pid: 4242, startedAt: NOW - HOUR, autostart: false });
+    expect(old).not.toHaveProperty("processStart");
+    // Una hora rota no se inventa: queda como registro viejo (no confirmado).
+    for (const bad of ['"ayer"', "null", "1.5e400", "-1"]) {
+      writeFileSync(join(dir, PID_FILE), `{"pid":4242,"startedAt":${NOW - HOUR},"autostart":false,"processStart":${bad}}`);
+      expect(readPidRecord(dir), bad).toEqual({ pid: 4242, startedAt: NOW - HOUR, autostart: false });
+    }
+  });
+
+  it("PID reutilizado por otro node.exe que arrancó después, puerto libre: no corre", async () => {
+    const dir = tempDir();
+    recordWithStart(dir, PROCESS_START);
+    const deps = probe({ nodeStartMs: () => PROCESS_START + 60_000 });
+    expect(await runningInstance(dir, deps)).toBeNull();
+    expect(deps.probed).toEqual([47800]);
+  });
+
+  it("PID reutilizado y puerto ocupado: 'port' (decide el puerto, no el PID)", async () => {
+    const dir = tempDir();
+    recordWithStart(dir, PROCESS_START);
+    const deps = probe({ nodeStartMs: () => PROCESS_START + 60_000 });
+    deps.probePort = async (port) => (deps.probed.push(port), true);
+    expect(await runningInstance(dir, deps)).toBe("port");
+    expect(deps.probed).toEqual([47800]);
+  });
+
+  it("PID de otro programa (la consulta no lo da como node.exe): decide el puerto", async () => {
+    const dir = tempDir();
+    recordWithStart(dir, PROCESS_START);
+    const deps = probe({ nodeStartMs: () => null });
+    expect(await runningInstance(dir, deps)).toBeNull();
+    expect(deps.probed).toEqual([47800]);
+  });
+
+  it("registro viejo sin hora, PID vivo: no confirmado, decide el puerto", async () => {
+    const dir = tempDir();
+    recordWithStart(dir);
+    const deps = probe();
+    expect(await runningInstance(dir, deps)).toBeNull();
+    expect(deps.probed).toEqual([47800]);
+  });
+
+  it("la consulta de procesos falla (lanza) o no existe en el sistema: no confirmado", async () => {
+    const dir = tempDir();
+    recordWithStart(dir, PROCESS_START);
+    const throwing = probe({
+      nodeStartMs: () => {
+        throw new Error("consulta falsa que falla");
+      },
+    });
+    expect(await runningInstance(dir, throwing)).toBeNull();
+    expect(throwing.probed).toEqual([47800]);
+    const without = probe();
+    delete without.nodeStartMs;
+    expect(await runningInstance(dir, without)).toBeNull();
+    expect(without.probed).toEqual([47800]);
+  });
+
+  it("tolerancia: ±2000 ms confirma; ±2001 no", async () => {
+    const dir = tempDir();
+    recordWithStart(dir, PROCESS_START);
+    for (const delta of [2_000, -2_000, 0]) {
+      const deps = probe({ nodeStartMs: () => PROCESS_START + delta });
+      expect(await runningInstance(dir, deps), String(delta)).toBe("pid");
+    }
+    for (const delta of [2_001, -2_001]) {
+      const deps = probe({ nodeStartMs: () => PROCESS_START + delta });
+      expect(await runningInstance(dir, deps), String(delta)).toBeNull();
+      expect(deps.probed, String(delta)).toEqual([47800]);
+    }
+  });
+
+  it("la consulta se hace sobre el PID anotado", async () => {
+    const dir = tempDir();
+    recordWithStart(dir, PROCESS_START);
+    const asked: number[] = [];
+    const deps = probe({ nodeStartMs: (pid) => (asked.push(pid), PROCESS_START) });
+    expect(await runningInstance(dir, deps)).toBe("pid");
+    expect(asked).toEqual([4242]);
+  });
+
+  it("PID no confirmado con el puerto ocupado: 'port' y el registro no se borra", async () => {
+    const dir = tempDir();
+    recordWithStart(dir, PROCESS_START);
+    const deps = probe({ nodeStartMs: () => PROCESS_START + 60_000, probePort: async () => true });
+    expect(await runningInstance(dir, deps)).toBe("port");
+    expect(readPidRecord(dir)).not.toBeNull();
+  });
+
+  it("defaultProbeDeps usa la consulta de procesos del sistema (Platform.nodeProcessStart)", () => {
+    const asked: number[] = [];
+    const platform = { ...createWindowsPlatform({ env: {}, runSync: () => ({ status: 0 }) }), nodeProcessStart: (pid: number) => (asked.push(pid), 123) };
+    const deps = defaultProbeDeps(platform);
+    expect(deps.nodeStartMs?.(4242)).toBe(123);
+    expect(asked).toEqual([4242]);
   });
 });

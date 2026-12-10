@@ -132,6 +132,30 @@ describe("start() con runtimeFiles", () => {
     expect(existsSync(join(dir, PID_FILE))).toBe(false);
   });
 
+  it("C8: el registro del PID anota la hora de inicio del propio proceso (ms, ±2000 de la que da el sistema)", async () => {
+    const dir = tempDir();
+    const server: Server = start({
+      dir,
+      appDir: APP_DIR,
+      platform: fakeWindows().platform,
+      print: () => {},
+      printError: () => {},
+      runtimeFiles: true,
+      port: 0,
+      listenHost: "127.0.0.1",
+      panelPort: 0,
+      exit: () => {},
+    });
+    cleanups.push(() => new Promise<void>((resolve) => (server.listening ? server.close(() => resolve()) : resolve())));
+    await panelOf(server)!.ready;
+    await until(() => existsSync(join(dir, PID_FILE)));
+    const processStart = readPidRecord(dir)?.processStart;
+    expect(typeof processStart).toBe("number");
+    // La hora de arranque de ESTE proceso, no la de ahora (start() corre mucho después).
+    expect(Math.abs(processStart! - (Date.now() - process.uptime() * 1000))).toBeLessThanOrEqual(2_000);
+    expect(Number.isInteger(processStart)).toBe(true);
+  });
+
   it("cerrado antes de que el panel termine de arrancar: no queda ni PID ni URL", async () => {
     const dir = tempDir();
     const server: Server = start({

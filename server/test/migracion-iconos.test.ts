@@ -485,7 +485,7 @@ describe("migración de iconos/: E4 (destino sin config ni .migrando)", () => {
 });
 
 /** Probe falso: anota qué PID y qué puerto se miraron. Nunca toca procesos ni puertos reales. */
-function fakeProbe(options: { alive?: number[]; busyPorts?: number[] } = {}) {
+function fakeProbe(options: { alive?: number[]; busyPorts?: number[]; windowsStart?: number | null } = {}) {
   const pids: number[] = [];
   const ports: number[] = [];
   const probe: ProbeDeps = {
@@ -494,6 +494,11 @@ function fakeProbe(options: { alive?: number[]; busyPorts?: number[] } = {}) {
     isAlive: (pid) => {
       pids.push(pid);
       return (options.alive ?? []).includes(pid);
+    },
+    // Consulta de procesos falsa (C8): un PID vivo es node.exe y arrancó a FAKE_PROCESS_START, salvo que se diga otra cosa.
+    nodeStartMs: (pid) => {
+      if (!(options.alive ?? []).includes(pid)) return null;
+      return options.windowsStart === undefined ? FAKE_PROCESS_START : options.windowsStart;
     },
     probePort: async (port) => {
       ports.push(port);
@@ -505,9 +510,13 @@ function fakeProbe(options: { alive?: number[]; busyPorts?: number[] } = {}) {
 }
 
 const FAKE_PID = 424242;
+/** Hora de inicio del proceso anotada en el registro (formato nuevo, C8). */
+const FAKE_PROCESS_START = 1_700_000_000_000;
 
-function writePid(dir: string, startedAt = Date.now() - 60_000): void {
-  writeFileSync(join(dir, PID_FILE), JSON.stringify({ pid: FAKE_PID, startedAt, autostart: false }));
+/** processStart null: registro viejo, sin la hora de inicio del proceso. */
+function writePid(dir: string, startedAt = Date.now() - 60_000, processStart: number | null = FAKE_PROCESS_START): void {
+  const record = { pid: FAKE_PID, startedAt, autostart: false, ...(processStart === null ? {} : { processStart }) };
+  writeFileSync(join(dir, PID_FILE), JSON.stringify(record));
 }
 
 describe("origen en uso: código 5", () => {
@@ -606,6 +615,58 @@ describe("origen en uso: código 5", () => {
     expect(result.code).toBe(EXIT_MIGRATE_ERROR);
     expect(result.message).not.toContain(root);
     expect(existsSync(to)).toBe(false);
+  });
+});
+
+// C8 (plan, sección 11): un PID no confirmado (otro node.exe con otra hora,
+// otro programa, registro viejo sin hora) no cuenta como origen corriendo:
+// decide solo el puerto de SU config (ocupado = 5, libre = sigue).
+describe("C8: --migrate-from con un PID no confirmado", () => {
+  const variants = [
+    { name: "PID reutilizado por otro node.exe que arrancó después", processStart: FAKE_PROCESS_START, windowsStart: FAKE_PROCESS_START + 60_000 },
+    { name: "PID de otro programa", processStart: FAKE_PROCESS_START, windowsStart: null },
+    { name: "registro viejo sin hora", processStart: null, windowsStart: undefined },
+  ];
+
+  it("puerto libre: sigue y migra (0)", async () => {
+    for (const variant of variants) {
+      const root = tempDir();
+      const origin = makeOrigin(root, { port: 47921 });
+      writePid(origin.dir, undefined, variant.processStart);
+      const to = join(root, "datos");
+      const { probe, ports } = fakeProbe({ alive: [FAKE_PID], windowsStart: variant.windowsStart });
+      const result = await migrateIfStopped(
+        { from: origin.dir, to, platform: fakeWindows().platform, warn: () => {} },
+        (from) => sourceRunning(from, probe),
+      );
+      expect(result.code, variant.name).toBe(EXIT_MIGRATED);
+      expect(ports, variant.name).toEqual([47921]);
+      expectImages(to, origin.images);
+      expect(sha(tokenOf(to)), variant.name).toBe(sha(origin.token));
+    }
+  });
+
+  it("puerto de SU config ocupado: 5, decidido por el puerto, y no se crea nada", async () => {
+    for (const variant of variants) {
+      const root = tempDir();
+      const origin = makeOrigin(root, { port: 47922 });
+      writePid(origin.dir, undefined, variant.processStart);
+      ageAll(origin.dir);
+      const before = tree(origin.dir);
+      const to = join(root, "datos");
+      const { platform, runs } = fakeWindows();
+      const { probe, ports } = fakeProbe({ alive: [FAKE_PID], busyPorts: [47922], windowsStart: variant.windowsStart });
+      const result = await migrateIfStopped({ from: origin.dir, to, platform, warn: () => {} }, (from) =>
+        sourceRunning(from, probe),
+      );
+      expect(result.code, variant.name).toBe(EXIT_SOURCE_RUNNING);
+      expect(result.message, variant.name).toBe(RUNNING_TEXT);
+      expect(ports, variant.name).toEqual([47922]);
+      expect(existsSync(to), variant.name).toBe(false);
+      expect(runs, variant.name).toEqual([]);
+      // El registro del origen no se toca con el puerto ocupado.
+      expect(tree(origin.dir), variant.name).toEqual(before);
+    }
   });
 });
 

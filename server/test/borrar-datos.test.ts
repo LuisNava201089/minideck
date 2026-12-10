@@ -379,12 +379,14 @@ describe("--borrar-datos: cuándo no se borra nada", () => {
   it("corriendo según runningInstance (PID fresco y vivo, probe falso): 4 y nada borrado", async () => {
     const data = join(tempDir(), "MiniDeck");
     fillWithMiniDeckFiles(data);
-    writePidFile(data, { pid: 4242, startedAt: 1_000_000, autostart: false });
+    writePidFile(data, { pid: 4242, startedAt: 1_000_000, autostart: false, processStart: 999_800 });
     const before = tree(data);
     const probe = {
       now: () => 1_000_500,
       uptimeMs: () => 10_000,
       isAlive: (pid: number) => pid === 4242,
+      // Consulta de procesos falsa (C8): ese PID es node.exe y arrancó a la hora anotada.
+      nodeStartMs: (pid: number) => (pid === 4242 ? 999_800 : null),
       probePort: async () => false,
       selfPid: 1,
     };
