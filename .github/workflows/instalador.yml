@@ -5,7 +5,9 @@ name: instalador
 # menos ISCC). NUNCA sube artefactos ni publica archivos: el repo es público y
 # el instalador se construye en el PC (ADR-001, decisión 9). La única descarga
 # del build es el zip de node de nodejs.org, verificado contra el SHA256 de
-# installer/versiones.mjs.
+# installer/versiones.mjs. El job "instalar" (sesión I7b) baja además el
+# instalador oficial de Inno Setup de versión fija (SHA256 de versiones.mjs),
+# construye completo y prueba instalar, actualizar y desinstalar en el runner.
 on:
   push:
     paths:
@@ -76,3 +78,64 @@ jobs:
           foreach ($v6 in @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe")) {
             if (Test-Path -LiteralPath $v6) { "Trae además Inno Setup 6 (el build no lo usa)." }
           }
+
+  # Sesión I7b: instala, actualiza y desinstala MiniDeck-Setup.exe de verdad,
+  # SOLO en este runner desechable (installer/ci/prueba-instalacion.ps1 se
+  # niega a correr fuera de GitHub Actions). Datos ficticios, ningún secreto, y
+  # el instalador no sale del runner: sin artefactos ni caché.
+  instalar:
+    name: Instalar, actualizar y desinstalar (solo en el runner)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      # Iguales a installer/versiones.mjs (una prueba lo exige).
+      INNO_VERSION: "7.1.1"
+      INNO_SETUP_URL: "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe"
+      INNO_SETUP_SHA256: "8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Node 26.14.0 (el mismo del runtime)
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26.14.0
+
+      # Versión fija: el instalador oficial, verificado por SHA256 constante
+      # (y su firma Authenticode), instalado solo para este usuario en una
+      # carpeta del runner. ISCC /? dice "Inno Setup 7" pero no la versión
+      # completa: la exacta sale de ISCC --version.
+      - name: Inno Setup ${{ env.INNO_VERSION }} (versión fija, SHA256 verificado)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $env:RUNNER_TEMP "innosetup-$env:INNO_VERSION-x64.exe"
+          Invoke-WebRequest -Uri $env:INNO_SETUP_URL -OutFile $exe
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant()
+          if ($hash -cne $env:INNO_SETUP_SHA256) { throw "El SHA256 del instalador de Inno Setup no calza con installer/versiones.mjs (dio $hash)." }
+          $firma = Get-AuthenticodeSignature -LiteralPath $exe
+          if ($firma.Status -ne 'Valid' -or $firma.SignerCertificate.Subject -notmatch '^CN=Pyrsys B\.V\.,') { throw "La firma del instalador de Inno Setup no es válida ($($firma.Status))." }
+          $dir = Join-Path $env:RUNNER_TEMP 'inno-setup-7'
+          $p = Start-Process -FilePath $exe -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER', "/DIR=$dir") -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "El instalador de Inno Setup salió con $($p.ExitCode)." }
+          $iscc = Join-Path $dir 'ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc)) { throw "No quedó ISCC.exe en la carpeta de Inno Setup." }
+          $ayuda = (& $iscc '/?' 2>&1 | Out-String)
+          if ($ayuda -notmatch 'Inno Setup 7 Command-Line Compiler') { throw "ISCC /? no dice Inno Setup 7." }
+          $version = (& $iscc '--version' | Out-String).Trim()
+          if ($version -cne $env:INNO_VERSION) { throw "ISCC --version dijo '$version' y se esperaba $env:INNO_VERSION." }
+          "ISCC /? dice Inno Setup 7; ISCC --version: $version"
+          "ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          exit 0
+
+      - name: Build completo (con ISCC)
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: node installer/construir.mjs
+
+      - name: Instalar, actualizar y desinstalar
+        run: pwsh -File installer/ci/prueba-instalacion.ps1

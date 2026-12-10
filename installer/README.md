@@ -17,9 +17,12 @@ Nada construido entra al repo: `installer/Output/`, `installer/.cache/` y los
   (`node installer/bandeja/compilar.mjs <MiniDeck.ico> <salida\MiniDeck.exe>`).
 - `versiones.mjs`: herramientas fijadas: node `NODE_VERSION` con el SHA256 de
   su zip oficial (`NODE_ZIP_SHA256`, copiado una vez de `SHASUMS256.txt` de
-  nodejs.org) e `INNO_MAJOR` (Inno Setup 7).
+  nodejs.org), `INNO_MAJOR` (Inno Setup 7) y el Inno Setup que instala el CI
+  (`INNO_VERSION`, `INNO_SETUP_URL`, `INNO_SETUP_SHA256`).
 - `construir.mjs`: el build (ver "Construir", abajo).
 - `MiniDeck.iss`: el instalador (Inno Setup 7.1 o posterior). Ver "El instalador", abajo.
+- `ci/prueba-instalacion.ps1`: la prueba de instalación del job "instalar"
+  (solo corre en el runner de CI; ver abajo).
 - `sandbox/crear-wsb.mjs`: arma el archivo de Windows Sandbox para probar el
   instalador (ver "Probar en Windows Sandbox", abajo).
 - `test/`: pruebas de esta carpeta, con el runner de node. Las de la bandeja
@@ -95,6 +98,45 @@ del usuario; si se corta a medias, `dist\MiniDeck` no sirve: se vuelve a correr)
 
 El workflow `instalador.yml` (windows-latest) corre las pruebas y el build con
 `--sin-iscc`, e informa si el runner trae Inno Setup. Nunca sube artefactos.
+
+## Prueba de instalación en CI (job "instalar")
+
+El job "instalar" de `instalador.yml` (windows-latest, `contents: read`, sin
+artefactos ni caché: el instalador nunca sale del runner) instala, actualiza y
+desinstala `MiniDeck-Setup.exe` de verdad en el runner:
+
+1. Instala Inno Setup con versión fija: el instalador oficial que enlaza
+   jrsoftware.org (`INNO_VERSION`, `INNO_SETUP_URL` e `INNO_SETUP_SHA256` de
+   `versiones.mjs`, repetidas en el `env:` del job; una prueba exige que sean
+   iguales). Falla si el SHA256 o la firma no calzan, si `ISCC /?` no dice
+   "Inno Setup 7" o si `ISCC --version` no dice exactamente `INNO_VERSION`.
+2. `node installer/construir.mjs` completo (con ese ISCC, por la variable `ISCC`).
+3. `pwsh -File installer/ci/prueba-instalacion.ps1`, que:
+   - crea datos **ficticios** en `%APPDATA%\MiniDeck` (`config.local.json` con
+     un token aleatorio que nunca se imprime, `buttons.local.json` mínimo e
+     `iconos\<sha256>.png`), anota sus SHA256 y crea la regla vieja `MiniDeck`;
+   - instala con `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+     /TASKS="desktopicon,inicio,firewall"` y comprueba: archivos del programa,
+     valor `MiniDeck` de `Run`, accesos de Inicio y escritorio, entrada de
+     Aplicaciones, las reglas `MiniDeck iPad` y `MiniDeck bloqueo red publica`
+     con sus campos exactos (punto 4 del plan), que la regla vieja ya no está y
+     que los datos tienen los mismos SHA256;
+   - reinstala encima (actualizar) y repite los chequeos;
+   - desinstala con `unins000.exe /VERYSILENT /SUPPRESSMSGBOXES` (espera hasta
+     60 s a que se vaya la carpeta) y comprueba que no quedan programa, `Run`,
+     accesos, entrada de Aplicaciones ni reglas, y que los datos siguen iguales;
+   - imprime `PASA <chequeo>` o `FALLA <chequeo>: <motivo>` por cada uno; un
+     chequeo esperado que no corrió es FALLA; con alguna FALLA sale con 1 (job
+     rojo). Si se corta a mitad, igual desinstala. Comprueba también que los
+     logs de Inno no contienen el token (y solo entonces los vuelca, si falló).
+   - No arranca la bandeja ni node, no abre el puerto y no hace pedidos de red.
+
+**El script solo corre en el runner de CI.** Su primera instrucción sale con 1
+sin tocar nada si `GITHUB_ACTIONS` no es `true` o `RUNNER_OS` no es `Windows`,
+y la segunda se niega si ya hay datos de MiniDeck, un MiniDeck instalado o el
+valor `Run` (un runner nuevo no tiene nada de eso). No se corre en un PC: para
+ver el resultado, push a la rama y `gh run list` / `gh run view`. Las pruebas
+de `test/prueba-instalacion.test.mjs` lo leen como texto y nunca lo ejecutan.
 
 ## El instalador (`MiniDeck.iss`)
 

@@ -265,7 +265,9 @@ describe("prueba-instalacion.ps1: instalar, actualizar y desinstalar", () => {
     assert.ok(llamadas.length >= 2, "instala y desinstala con Invoke-Proceso");
     for (const l of llamadas) assert.match(l, /-Exe \$(Instalador|Desinstalador)\b/, `solo instalador o desinstalador: ${l}`);
     const texto = lineas.map((l) => l.texto).join("\n");
-    assert.doesNotMatch(texto, /MiniDeck\.exe'?\s*--|node\.exe'?\s+\S|&\s*\$?\(?Join-Path[^\n]*(MiniDeck|node)\.exe/i, "nunca corre MiniDeck.exe ni node.exe");
+    // Por línea: un "node.exe" al final de una línea no es una llamada.
+    assert.doesNotMatch(texto, /MiniDeck\.exe'?[ \t]*--|node\.exe'?[ \t]+[^ \t\n)]|&[ \t]*\$?\(?Join-Path[^\n]*(MiniDeck|node)\.exe/i, "nunca corre MiniDeck.exe ni node.exe");
+    assert.doesNotMatch(texto, /&[ \t]*\$(ExeInstalado|NodeInstalado)\b|Start-Process[^\n]*\$(ExeInstalado|NodeInstalado)\b/, "nunca corre el MiniDeck.exe ni el node.exe instalados");
     assert.doesNotMatch(texto, /Invoke-WebRequest|Invoke-RestMethod|Test-NetConnection|Net\.WebClient|TcpClient|HttpClient|curl/i, "sin pedidos de red");
   });
 
@@ -331,6 +333,39 @@ describe("prueba-instalacion.ps1: PASA o FALLA por chequeo", () => {
     assert.match(texto, /exit 0\s*$/);
   });
 
+  test("revisión adversarial: sin Write-Host (saltaría la regla de 'cualquier salida es FALLA')", () => {
+    const texto = lineasEjecutables(leerScript()).map((l) => l.texto).join("\n");
+    assert.doesNotMatch(texto, /Write-Host|Write-Information|\[Console\]::(Out\.)?Write/);
+  });
+
+  test("revisión adversarial: solo tres exit (las dos guardas y el final): ningún chequeo corta el resumen", () => {
+    const lineas = lineasEjecutables(leerScript());
+    const exits = lineas.filter((l) => /\bexit\b/.test(l.texto));
+    assert.deepEqual(
+      exits.map((l) => l.texto),
+      ["exit 1", "exit 1", "exit 1", "exit 0"],
+      "dos guardas, la salida con FALLA y la salida sin FALLA",
+    );
+    const ultimas = lineas.slice(-6).map((l) => l.texto).join("\n");
+    assert.match(ultimas, /if \(\$script:Fallas -gt 0\) \{[\s\S]*exit 1\s*\n\}\s*\nexit 0$/, "las dos últimas salidas son las del resumen");
+  });
+
+  test("revisión adversarial: un proceso que no termina se cierra por su PID, nunca por nombre", () => {
+    const texto = lineasEjecutables(leerScript()).map((l) => l.texto).join("\n");
+    assert.doesNotMatch(texto, /taskkill|Stop-Process\s+-Name|Get-Process/i);
+    for (const m of texto.matchAll(/Stop-Process[^\n]*/g)) assert.match(m[0], /Stop-Process -Id \$p\.Id\b/);
+    assert.match(texto, /\$p\.WaitForExit\(\$Segundos \* 1000\)/, "espera con plazo");
+  });
+
+  test("revisión adversarial: los logs se vuelcan solo con alguna FALLA y si el chequeo del token pasó, sin comandos '::' adentro", () => {
+    const texto = lineasEjecutables(leerScript()).map((l) => l.texto).join("\n");
+    const volcado = texto.indexOf("::group::");
+    const chequeo = texto.indexOf("Test-Chequeo 'logs de Inno sin el token'");
+    assert.ok(chequeo > 0 && volcado > chequeo, "el volcado va después del chequeo del token");
+    assert.match(texto, /if \(\$script:Fallas -gt 0 -and \$script:Resultados\.Contains\('logs de Inno sin el token'\) -and \$script:Resultados\['logs de Inno sin el token'\]\) \{/);
+    assert.match(texto, /::stop-commands::\$marca/);
+  });
+
   test("un chequeo pasa solo si su bloque no devuelve nada: cualquier salida o excepción es FALLA", () => {
     const ps = leerScript();
     assert.match(ps, /\$salida = @\(& \$Prueba\)/);
@@ -342,7 +377,8 @@ describe("prueba-instalacion.ps1: PASA o FALLA por chequeo", () => {
 describe("prueba-instalacion.ps1: el token ficticio nunca sale", () => {
   test("el token se genera con RandomNumberGenerator en el job", () => {
     const ps = leerScript();
-    assert.match(ps, /\[System\.Security\.Cryptography\.RandomNumberGenerator\]::Fill/);
+    // PowerShell no pasa un byte[] a Fill(Span<byte>): GetBytes(byte[]) del generador criptográfico.
+    assert.match(ps, /\[System\.Security\.Cryptography\.RandomNumberGenerator\]::Create\(\)\.GetBytes\(\$bytesToken\)/);
     assert.match(ps, /\$script:TokenFicticio = \[Convert\]::ToHexString\(\$bytesToken\)\.ToLowerInvariant\(\)/);
     assert.match(ps, /\$bytesToken = \[byte\[\]\]::new\(32\)/, "32 bytes aleatorios, como el token real");
   });
@@ -354,8 +390,15 @@ describe("prueba-instalacion.ps1: el token ficticio nunca sale", () => {
     for (const l of conToken) {
       assert.doesNotMatch(
         l.texto,
-        /Write-|Out-|echo|\[Console\]|Add-Content|Set-Content|\$env:|GITHUB_ENV|GITHUB_OUTPUT|GITHUB_STEP_SUMMARY|add-mask|"[^"]*\$(script:)?TokenFicticio/i,
+        /Write-|Out-|echo|\[Console\]|Add-Content|Set-Content|\$env:|GITHUB_ENV|GITHUB_OUTPUT|GITHUB_STEP_SUMMARY|add-mask/i,
         `línea ${l.n}: el token no puede ir a la salida, a un archivo de texto ni al entorno`,
+      );
+      // Ni dentro de una cadena con comillas dobles (se expandiría). Las de
+      // comillas simples son literales: se quitan antes de mirar.
+      assert.doesNotMatch(
+        l.texto.replace(/'[^']*'/g, "''"),
+        /"[^"]*\$(script:)?TokenFicticio/i,
+        `línea ${l.n}: el token no puede ir en una cadena con comillas dobles`,
       );
       // Nunca suelta (una expresión sola se imprime).
       assert.doesNotMatch(l.texto, /^\$(script:)?TokenFicticio\s*$/, `línea ${l.n}: el token suelto se imprimiría`);
