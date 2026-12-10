@@ -24,10 +24,10 @@ jobs:
       - name: Buscar binarios y restos de Stryker en git ls-files
         run: |
           # Sin distinguir mayúsculas (.EXE también cuenta) y sin comillas en nombres con tildes.
-          found="$(git -c core.quotepath=off ls-files | grep -iE '\.(exe|dll|node|zip|msi|msp)$|(^|/)\.stryker-tmp/' || true)"
+          found="$(git -c core.quotepath=off ls-files | grep -iE '\.(exe|dll|node|zip|msi|msp|ico)$|(^|/)\.stryker-tmp/' || true)"
           if [ -n "$found" ]; then
             echo "::error::Hay binarios, paquetes o restos de Stryker versionados. Quítalos con git rm --cached:"
             echo "$found"
             exit 1
           fi
-          echo "OK: ningún .exe/.dll/.node/.zip/.msi/.msp ni .stryker-tmp/ versionado."
+          echo "OK: ningún .exe/.dll/.node/.zip/.msi/.msp/.ico ni .stryker-tmp/ versionado."

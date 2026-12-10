@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+<!-- Ícono propio de MiniDeck: un deck de cuatro teclas, una de acento. -->
+<!-- Solo <rect> y <circle>: lo rasteriza installer/icono/generar-ico.mjs. -->
+<!-- Las teclas caen en múltiplos de 16 para que a 16 px queden nítidas. -->
+<rect x="8" y="8" width="240" height="240" rx="44" fill="#161A21" stroke="#252B35" stroke-width="8"/>
+<rect x="32" y="32" width="80" height="80" rx="14" fill="#4C8DFF"/>
+<rect x="144" y="32" width="80" height="80" rx="14" fill="#F1F3F6"/>
+<rect x="32" y="144" width="80" height="80" rx="14" fill="#F1F3F6"/>
+<rect x="144" y="144" width="80" height="80" rx="14" fill="#F1F3F6"/>
+</svg>

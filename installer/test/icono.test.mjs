@@ -216,6 +216,19 @@ describe("ícono de MiniDeck (.ico)", () => {
     assert.notEqual(main([], { error: (m) => errores.push(m) }), 0);
     assert.match(errores.join("\n"), /Uso: node installer\/icono\/generar-ico\.mjs <salida\.ico>/);
   });
+
+  test("adversarial: salida en una carpeta que no existe da código 1 y un mensaje, sin lanzar", () => {
+    const main = fn("main");
+    const dir = mkdtempSync(join(tmpdir(), "minideck-ico-"));
+    try {
+      const errores = [];
+      const salida = join(dir, "no-existe", "x.ico");
+      assert.equal(main([salida], { error: (m) => errores.push(m) }), 1);
+      assert.match(errores.join("\n"), /^generar-ico: /);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 // ---------- Subconjunto de SVG ----------
@@ -315,6 +328,36 @@ describe("lectura del SVG: solo el subconjunto permitido", () => {
   test("adversarial: <rect> sin cerrar con /> (con contenido adentro) da error", () => {
     const leer = fn("leerSvg");
     assert.throws(() => leer(svgCon('<rect width="10" height="10" fill="#FFFFFF"></rect>')), /<rect>/);
+  });
+
+  test("adversarial: nombres heredados de Object (constructor, toString, __proto__) no cuelan", () => {
+    const leer = fn("leerSvg");
+    for (const el of ["constructor", "toString", "hasOwnProperty", "valueOf"]) {
+      assert.throws(() => leer(svgCon(`<${el}/>`)), new RegExp(`<${el}>`), el);
+    }
+    for (const at of ["__proto__", "constructor", "toString", "hasOwnProperty"]) {
+      assert.throws(
+        () => leer(svgCon(`<rect width="10" height="10" fill="#FFFFFF" ${at}="1"/>`)),
+        new RegExp(`<rect>.*${at}`),
+        at,
+      );
+    }
+  });
+
+  test("adversarial: números enormes (Infinity por desborde) o fuera de ±10000 dan error", () => {
+    const leer = fn("leerSvg");
+    const enorme = `1${"0".repeat(400)}`;
+    assert.throws(() => leer(svgCon(`<rect width="${enorme}" height="10" fill="#FFFFFF"/>`)), /<rect>.*width/);
+    assert.throws(() => leer(svgCon('<rect x="-10001" width="10" height="10" fill="#FFFFFF"/>')), /<rect>.*\bx\b/);
+    assert.throws(() => leer(svgCon('<circle cx="1" cy="1" r="10001" fill="#FFFFFF"/>')), /<circle>.*\br\b/);
+    assert.equal(leer(svgCon('<rect x="-10000" width="10000" height="10" fill="#FFFFFF"/>')).length, 1);
+  });
+
+  test("adversarial: el mismo SVG con fin de línea CRLF (checkout en Windows) da los mismos bytes", () => {
+    const lf = leerSvg().replace(/\r\n/g, "\n");
+    const crlf = lf.replace(/\n/g, "\r\n");
+    assert.ok(crlf.includes("\r\n"));
+    assert.deepEqual(fn("generarIco")(crlf), fn("generarIco")(lf));
   });
 
   test("adversarial: SVG sin figuras o con más de 64 figuras da error", () => {

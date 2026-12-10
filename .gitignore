@@ -49,3 +49,7 @@ installer/Output/
 *.exe
 *.zip
 *.msi
+# El ícono se genera desde installer/icono/minideck.svg en cada build.
+*.ico
+# Caché del build (zip de node y otros descargados).
+installer/.cache/
