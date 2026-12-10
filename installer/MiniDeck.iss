@@ -17,9 +17,13 @@
 ; Orden al instalar: PrepareToInstall (--salir) -> archivos, accesos y clave Run
 ; -> ssPostInstall: migración (antes de cualquier primer arranque) -> firewall
 ; -> --red -> "Abrir MiniDeck" (solo si la migración no falló).
-; Orden al desinstalar: InitializeUninstall (--salir) -> AppMutex ->
-; usUninstall: ¿borrar datos? y reglas de firewall (con node y MiniDeck.exe
-; todavía en {app}) -> Inno borra {app}, accesos y el valor Run.
+; Orden al desinstalar: InitializeUninstall (--salir) -> usUninstall: ¿borrar
+; datos? y reglas de firewall (con node y MiniDeck.exe todavía en {app}) -> Inno
+; borra {app}, accesos y el valor Run.
+; Sin mutex de Inno (corrección C11 del plan): Inno lo mira al arrancar, antes de
+; PrepareToInstall, y con la bandeja abierta --salir no alcanzaba a correr. El
+; único cierre es --salir; si sale con 1, se pide cerrarlo desde la bandeja y se
+; aborta sin tocar nada.
 
 #if Ver < EncodeVer(7, 1, 0)
   #error Hace falta Inno Setup 7.1 o posterior (docs/plan-instalador.md, corrección C1).
@@ -42,7 +46,6 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 SetupIconFile=..\dist\MiniDeck\MiniDeck.ico
 UninstallDisplayIcon={app}\MiniDeck.ico
-AppMutex=Local\MiniDeck.Bandeja
 CloseApplications=no
 OutputDir=Output
 OutputBaseFilename=MiniDeck-Setup
@@ -90,6 +93,7 @@ const
   MSG_FIREWALL_QUITAR = 'No se quitaron las reglas de firewall de MiniDeck (se rechazó el permiso de administrador o falló). Para quitarlas después, abre el Símbolo del sistema como administrador y corre:';
   CMD_QUITAR_PERMITIR = 'netsh advfirewall firewall delete rule name="MiniDeck iPad"';
   CMD_QUITAR_BLOQUEO = 'netsh advfirewall firewall delete rule name="MiniDeck bloqueo red publica"';
+  MSG_ABIERTO_DESINSTALAR = 'MiniDeck sigue abierto y no se pudo cerrar solo. Ciérralo desde su ícono en la bandeja (clic derecho, Salir) y vuelve a desinstalar.';
 
 var
   // Migración en dos páginas: la casilla (PaginaPregunta) y la carpeta
@@ -430,7 +434,13 @@ begin
   if FileExists(ExeMiniDeck) then
   begin
     Log('Cerrando MiniDeck (--salir)');
-    Exec(ExeMiniDeck, '--salir', CarpetaPrograma, SW_HIDE, ewWaitUntilTerminated, Codigo);
+    if Exec(ExeMiniDeck, '--salir', CarpetaPrograma, SW_HIDE, ewWaitUntilTerminated, Codigo) and (Codigo = 1) then
+    begin
+      // Sigue abierto: no se desinstala nada (Inno aún no tocó ningún archivo).
+      Log(MSG_ABIERTO_DESINSTALAR);
+      SuppressibleMsgBox(MSG_ABIERTO_DESINSTALAR, mbError, MB_OK, IDOK);
+      Result := False;
+    end;
   end;
 end;
 
