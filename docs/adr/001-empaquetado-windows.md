@@ -212,4 +212,5 @@ Entre el ADR y hoy se construyeron S1–S3 y la sesión **S** (arranque simple c
 - Si `SILENT_BREAKAWAY_OK` en el Job de la bandeja, junto con el Job anidado de libuv, deja fuera de verdad a las apps que abre el deck (prueba manual en el PC, U2: OBS sigue abierto tras Salir).
 - Si `windows-latest` trae Inno Setup instalado (el CI de I6 solo informa si lo trae; desde I7b el job "instalar" instala Inno Setup 7 de versión fija y no depende de eso).
 - Si Windows Sandbox está activado en el PC de Luis (activarlo pide admin y reinicio: lo hace Luis, ver U1, que es opcional).
+- Límite conocido (C10 del plan, no se arregla ahora): con varias unidades de red colgadas se pueden llenar los 4 hilos de libuv (`statfs` + lecturas de `.url`), y eso traba también otras lecturas de disco y DNS. Se arregla en Métricas M1 con un tope global: máximo 2 operaciones de disco de red pendientes en total; el resto responde `null` o "La unidad no responde".
 - Si los verificadores A y B del plan original corrieron: no hay commits suyos en el historial. El verificador del servidor (V-S) cubre desde `8eb7bf6` para cerrar ese hueco.
