@@ -520,6 +520,32 @@ describe("bandeja: caídas y códigos de salida de node", () => {
   });
 });
 
+describe("bandeja: Job Object con KILL_ON_JOB_CLOSE (V-I vuelta 1)", () => {
+  test("regresión: matar la bandeja por su PID (TerminateProcess) mata al node hijo en menos de 5 s", async () => {
+    // node sordo: ignora el cierre de stdin, así que solo el Job puede matarlo.
+    // Al morir la bandeja se cierra el último handle del Job y, con
+    // KILL_ON_JOB_CLOSE, Windows termina a node. Sin la bandera, node seguiría.
+    const { exe } = await instalacion();
+    const c = carpetaNueva();
+    const b = lanzar(exe, ["--autoprueba", c, "nada"], { modo: "sordo" });
+    try {
+      await esperarQue(() => existsSync(join(c, "datos", "panel-url.local.json")), 15000, "node escribe la URL");
+      await esperarQue(() => lineas(c).includes("estado funcionando"), 5000, "funcionando");
+      const [pid] = inicios(c);
+      assert.ok(pid, "node no arrancó");
+      assert.equal(vivo(pid), true);
+      assert.equal(/Job/.test(leer(logDe(c))), false, `node quedó fuera del Job: ${leer(logDe(c))}`);
+      const t0 = Date.now();
+      process.kill(b.pid); // TerminateProcess del PID que creó esta prueba
+      assert.notEqual(await salida(b, 5000), "sigue viva", "la bandeja no murió");
+      await esperarQue(() => !vivo(pid), 5000 - (Date.now() - t0), "node muere con la bandeja");
+      assert.ok(Date.now() - t0 < 5000, `node murió a los ${Date.now() - t0} ms`);
+    } finally {
+      await limpiar([c], [b]);
+    }
+  });
+});
+
 describe("bandeja: una sola instancia y --salir", () => {
   test("segunda instancia: sale con 0 sin lanzar nada y la primera abre el panel", async () => {
     const { exe } = await instalacion();

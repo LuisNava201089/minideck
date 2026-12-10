@@ -9,10 +9,13 @@
 // ejecuta (FileName) y sus argumentos (Arguments) salen de rutas fijas
 // calculadas por el propio programa, y que ningún valor de args[] ni de
 // variables de entorno llega ahí salvo lo permitido y documentado:
-//   - MiniDeckOculto.cs: su interfaz documentada es exactamente
-//     "<ruta de node.exe> <ruta de src\index.ts>" (las escribe el XML de la
-//     tarea, con rutas fijas): args[0] puede llegar a FileName y args[1] a
-//     Arguments; el único flag es --autostart.
+//   - MiniDeckOculto.cs (C9 corregido tras V-I vuelta 1): recibe sus rutas de
+//     la tarea programada por argumentos, y eso es correcto (la superficie es
+//     el XML de la tarea, verificado en V-S); su código no se cambia. Su
+//     interfaz es exactamente "<ruta de node.exe> <ruta de src\index.ts>":
+//     args[0] llega a FileName y args[1] a Arguments (entre comillas); el único
+//     flag es --autostart. Con 3 o más argumentos no se ejecuta args[2] ni se
+//     agrega a Arguments, y UseShellExecute=false (ver violacionesOculto).
 //   - MiniDeck.cs: nada de args[] llega a FileName. A Arguments solo llega la
 //     carpeta de --autoprueba (args[1], como <carpeta>\datos de --data-dir);
 //     los flags de node son --bandeja y --data-dir. La URL del panel solo
@@ -382,6 +385,149 @@ describe("C9: MiniDeckOculto.cs (lanzador del modo repo)", () => {
     assert.ok(violacionesC9(a, PERMITIDO.oculto).some((e) => e.includes("GetEnvironmentVariable")));
     const b = mutar(leer(OCULTO), '"\\" --autostart";', '"\\" --autostart --inspect";');
     assert.ok(violacionesC9(b, PERMITIDO.oculto).includes("flag no documentado en Arguments: --inspect"));
+  });
+});
+
+// ---------- C9 corregido (V-I vuelta 1): MiniDeckOculto.cs, (a), (b) y (c) ----------
+
+const norm = (s) => s.replace(/\s+/g, " ").trim();
+
+/** La instrucción (hasta su ";") que contiene la posición `i`. */
+function instruccion(code, i) {
+  const ini = Math.max(code.lastIndexOf(";", i), code.lastIndexOf("{", i), code.lastIndexOf("}", i)) + 1;
+  const fin = code.indexOf(";", i);
+  return norm(code.slice(ini, fin < 0 ? code.length : fin + 1));
+}
+
+/** Las instrucciones que asignan (=, +=, -=) a `nombre`. */
+function asignacionesA(code, nombre) {
+  return [...code.matchAll(new RegExp(`\\b${nombre}\\s*(?:[+-]=|=(?!=))`, "g"))].map((m) => instruccion(code, m.index));
+}
+
+/**
+ * Las violaciones de C9 corregido en MiniDeckOculto.cs, como líneas legibles.
+ * Vacío = cumple:
+ *   (a) con 3 o más argumentos no se ejecuta args[2] ni se agrega a Arguments:
+ *       la primera instrucción de Main rechaza todo lo que no sean 2 argumentos
+ *       (BadArgs = 64) y de args solo se usan args.Length, args[0] y args[1];
+ *   (b) FileName = args[0] y Arguments = args[1] entre comillas + --autostart,
+ *       nada más (una sola asignación de cada uno, un solo Process.Start(info));
+ *   (c) UseShellExecute = false.
+ */
+export function violacionesOculto(src) {
+  const errores = [];
+  const code = limpiar(src, { literales: true });
+  const sinLit = limpiar(src, { literales: false });
+  const main = /\bstatic\s+int\s+Main\s*\(\s*string\s*\[\s*\]\s*args\s*\)\s*\{/.exec(code);
+  if (!main) return ["no se encontró static int Main(string[] args)"];
+  const cuerpoMain = balanceado(code, main.index + main[0].length, "{", "}");
+
+  // (a)
+  const primera = norm(cuerpoMain.slice(0, cuerpoMain.indexOf(";") + 1));
+  if (primera !== "if (args.Length != 2) return BadArgs;") {
+    errores.push(`(a) la primera instrucción de Main no rechaza todo lo que no sean 2 argumentos: ${primera}`);
+  }
+  if (!/\bconst\s+int\s+BadArgs\s*=\s*64\s*;/.test(code)) errores.push("(a) BadArgs no es 64");
+  const usos = [...sinLit.matchAll(/\bargs\b(\s*\.\s*Length\b|\s*\[[^\]]*\])?/g)].map((m) => norm(m[0]).replace(/\s/g, ""));
+  const esperados = ["args", "args.Length", "args[0]", "args[1]"]; // firma de Main, la comprobación, node y script
+  if (JSON.stringify(usos) !== JSON.stringify(esperados)) {
+    errores.push(`(a) args se usa fuera de args.Length, args[0] y args[1]: ${JSON.stringify(usos)}`);
+  }
+
+  // (b)
+  const exacto = (que, lista, esperado) => {
+    if (JSON.stringify(lista) !== JSON.stringify(esperado)) errores.push(`(b) ${que}: ${JSON.stringify(lista)}`);
+  };
+  exacto("node sale solo de args[0]", asignacionesA(code, "node"), ["string node = args[0];"]);
+  exacto("script sale solo de args[1]", asignacionesA(code, "script"), ["string script = args[1];"]);
+  exacto("FileName = node, una vez", asignacionesA(code, "FileName"), ["info.FileName = node;"]);
+  exacto("Arguments = args[1] entre comillas + --autostart, una vez", asignacionesA(code, "Arguments"), [
+    'info.Arguments = "\\"" + script + "\\" --autostart";',
+  ]);
+  if (!code.includes("if (script.IndexOf('\"') >= 0) return BadArgs;")) {
+    errores.push("(b) un script con comillas no se rechaza (rompería las comillas de Arguments)");
+  }
+  exacto(
+    "un solo Process.Start(info)",
+    [...code.matchAll(/\bProcess\s*\.\s*Start\s*\(/g)].map((m) => norm(balanceado(code, m.index + m[0].length, "(", ")"))),
+    ["info"],
+  );
+  exacto(
+    "un solo new ProcessStartInfo()",
+    [...code.matchAll(/\bnew\s+ProcessStartInfo\b/g)].map((m) => instruccion(code, m.index)),
+    ["ProcessStartInfo info = new ProcessStartInfo();"],
+  );
+  if (/\bStartInfo\b/.test(code)) errores.push("(b) usa Process.StartInfo");
+
+  // (c)
+  const shell = asignacionesA(code, "UseShellExecute");
+  if (JSON.stringify(shell) !== JSON.stringify(["info.UseShellExecute = false;"])) {
+    errores.push(`(c) UseShellExecute no es false (una vez): ${JSON.stringify(shell)}`);
+  }
+  return errores;
+}
+
+/** Inserta código justo después de una línea dada de MiniDeckOculto.cs. */
+function despuesDe(src, linea, codigo) {
+  return mutar(src, linea, `${linea}\n        ${codigo}`);
+}
+
+const RELAJADO = ["if (args.Length != 2) return BadArgs;", "if (args.Length < 2) return BadArgs;"];
+
+describe("C9 corregido: MiniDeckOculto.cs, (a) 3+ argumentos, (b) FileName/Arguments exactos, (c) UseShellExecute", () => {
+  test("regresión: (a), (b) y (c) se cumplen hoy (su código no se cambia)", () => {
+    assert.deepEqual(violacionesOculto(leer(OCULTO)), []);
+  });
+
+  test("regresión: (a) falla si acepta 3 o más argumentos (aunque no use args[2])", () => {
+    const e = violacionesOculto(mutar(leer(OCULTO), ...RELAJADO));
+    assert.ok(e.some((x) => x.startsWith("(a) la primera instrucción")), e.join("\n"));
+  });
+
+  test("regresión: (a) falla si ejecuta args[2] (FileName, Process.Start o un auxiliar)", () => {
+    const src = mutar(leer(OCULTO), ...RELAJADO);
+    const casos = [
+      mutar(src, "info.FileName = node;", "info.FileName = args.Length > 2 ? args[2] : node;"),
+      despuesDe(src, "info.CreateNoWindow = true;", "if (args.Length > 2) Process.Start(args[2]);"),
+      despuesDe(src, "info.CreateNoWindow = true;", "if (args.Length > 2) info.FileName = args[2];"),
+      mutar(src, "string node = args[0];", "string node = args.Length > 2 ? args[2] : args[0];"),
+    ];
+    for (const caso of casos) {
+      const e = violacionesOculto(caso);
+      assert.ok(e.some((x) => x.startsWith("(a) args se usa fuera")), e.join("\n"));
+      assert.ok(e.some((x) => x.startsWith("(b)")), e.join("\n"));
+    }
+  });
+
+  test("regresión: (a) falla si le pasa args[2..] a node (+=, string.Join o un for)", () => {
+    const src = mutar(leer(OCULTO), ...RELAJADO);
+    const casos = [
+      despuesDe(src, "info.CreateNoWindow = true;", 'if (args.Length > 2) info.Arguments += " " + args[2];'),
+      mutar(src, '"\\" --autostart";', '"\\" --autostart " + string.Join(" ", args, 2, args.Length - 2);'),
+      despuesDe(src, "info.CreateNoWindow = true;", 'for (int i = 2; i < args.Length; i++) info.Arguments += " \\"" + args[i] + "\\"";'),
+      despuesDe(src, "info.CreateNoWindow = true;", 'info.Arguments = info.Arguments + " " + string.Join(" ", args);'),
+    ];
+    for (const caso of casos) {
+      const e = violacionesOculto(caso);
+      assert.ok(e.some((x) => x.startsWith("(a) args se usa fuera")), e.join("\n"));
+      assert.ok(e.some((x) => x.startsWith("(b) Arguments")), e.join("\n"));
+    }
+  });
+
+  test("regresión: (b) falla si Arguments pierde las comillas, cambia el flag o acepta un script con comillas", () => {
+    const sinComillas = mutar(leer(OCULTO), 'info.Arguments = "\\"" + script + "\\" --autostart";', 'info.Arguments = script + " --autostart";');
+    assert.ok(violacionesOculto(sinComillas).some((x) => x.startsWith("(b) Arguments")));
+    const otroFlag = mutar(leer(OCULTO), '"\\" --autostart";', '"\\" --autostart --inspect";');
+    assert.ok(violacionesOculto(otroFlag).some((x) => x.startsWith("(b) Arguments")));
+    const sinChequeo = mutar(leer(OCULTO), "if (script.IndexOf('\"') >= 0) return BadArgs;", "");
+    assert.ok(violacionesOculto(sinChequeo).some((x) => x.startsWith("(b) un script con comillas")));
+  });
+
+  test("regresión: (c) falla con UseShellExecute = true o sin asignarlo", () => {
+    const verdadero = mutar(leer(OCULTO), "info.UseShellExecute = false;", "info.UseShellExecute = true;");
+    assert.ok(violacionesOculto(verdadero).some((x) => x.startsWith("(c)")));
+    const sinAsignar = mutar(leer(OCULTO), "info.UseShellExecute = false;", "");
+    assert.ok(violacionesOculto(sinAsignar).some((x) => x.startsWith("(c)")));
   });
 });
 

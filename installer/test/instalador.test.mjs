@@ -260,7 +260,7 @@ describe("MiniDeck.iss: preprocesador y [Setup] (Inno Setup 7)", () => {
       ArchitecturesAllowed: "x64compatible",
       ArchitecturesInstallIn64BitMode: "x64compatible",
       UninstallDisplayIcon: "{app}\\MiniDeck.ico",
-      AppMutex: "Local\\MiniDeck.Bandeja",
+      // AppMutex ya no va (C11): ver "C11: sin AppMutex" más abajo.
       CloseApplications: "no",
       OutputDir: "Output",
       OutputBaseFilename: "MiniDeck-Setup",
@@ -764,6 +764,67 @@ describe("MiniDeck.iss: página de migración en dos páginas (vuelta de arreglo
     const asignaciones = [...code.matchAll(/PaginaMigracion\.Values\[\d+\]\s*:=\s*([^;]+);/g)].map((x) => x[1].trim());
     assert.deepEqual(asignaciones, ["''"], "el campo solo se asigna vacío");
     assert.doesNotMatch(code, /PaginaMigracion\.Edits\[\d+\]\.Text\s*:=/);
+  });
+});
+
+// ---------- C11 (V-I vuelta 1): sin AppMutex; --salir es el único cierre ----------
+//
+// Inno comprueba AppMutex al arrancar, antes de PrepareToInstall: con la bandeja
+// abierta, el Setup se quedaba en "cierra MiniDeck" y --salir no alcanzaba a
+// correr. El único mecanismo es --salir, en PrepareToInstall y en
+// InitializeUninstall; si sale con 1, un mensaje pide cerrarlo desde la bandeja
+// y se aborta limpio.
+
+/** Una llamada a --salir que, si sale con 1, cambia el resultado (el cuerpo del if). */
+function salirConAborto(c, que) {
+  const m = /if\s+Exec\(ExeMiniDeck,\s*'--salir',\s*CarpetaPrograma,\s*SW_HIDE,\s*ewWaitUntilTerminated,\s*Codigo\)\s*and\s*\(Codigo\s*=\s*1\)\s*then\b/.exec(c);
+  assert.ok(m, `${que}: no corre --salir esperando su salida, o no mira la salida 1`);
+  return c.slice(m.index + m[0].length);
+}
+
+describe("MiniDeck.iss: C11, sin AppMutex y --salir como único cierre (V-I vuelta 1)", () => {
+  test("[Setup] no tiene AppMutex (ni en ninguna otra línea que no sea comentario)", () => {
+    const t = leerIss();
+    const s = setup(secciones(t));
+    assert.ok(!Object.keys(s).some((k) => k.toLowerCase() === "appmutex"), `[Setup] AppMutex=${s.AppMutex}`);
+    const sinComentarios = t
+      .split(/\r?\n/)
+      .filter((l) => !l.trim().startsWith(";"))
+      .join("\n");
+    assert.doesNotMatch(sinComentarios.replace(/\[Code\][\s\S]*$/i, ""), /AppMutex/i);
+    assert.doesNotMatch(codigo(secciones(t)), /AppMutex|CheckForMutexes|CreateMutex/i, "[Code] no reemplaza AppMutex por otro chequeo de mutex");
+    assert.equal(s.CloseApplications, "no", "ni el Restart Manager de Inno: solo --salir");
+  });
+
+  test("regresión: PrepareToInstall llama a --salir y, si sale con 1, devuelve el mensaje de la bandeja (aborta)", () => {
+    const code = codigo(secciones(leerIss()));
+    const c = cuerpo(code, "PrepareToInstall");
+    assert.match(c, /if\s+FileExists\(ExeMiniDeck\)\s+then/);
+    const tras = salirConAborto(c, "PrepareToInstall");
+    assert.match(tras, /^\s*Result\s*:=\s*'[^']*bandeja[^']*'\s*;/i, "con 1, el mensaje que pide cerrarlo desde la bandeja");
+  });
+
+  test("InitializeUninstall llama a --salir y, si sale con 1, muestra el mensaje de la bandeja y aborta (Result := False)", () => {
+    const code = codigo(secciones(leerIss()));
+    const c = cuerpo(code, "InitializeUninstall");
+    assert.match(c, /if\s+FileExists\(ExeMiniDeck\)\s+then/);
+    const tras = salirConAborto(c, "InitializeUninstall");
+    const bloque = /^\s*begin\b([\s\S]*?)\bend\s*;/.exec(tras);
+    assert.ok(bloque, "con 1, un bloque begin ... end");
+    assert.match(bloque[1], /SuppressibleMsgBox\(\s*MSG_\w+\s*,\s*mbError\s*,\s*MB_OK\s*,\s*IDOK\s*\)/, "avisa (respeta /SUPPRESSMSGBOXES)");
+    assert.match(bloque[1], /Result\s*:=\s*False\s*;/, "aborta la desinstalación");
+    const nombre = /SuppressibleMsgBox\(\s*(MSG_\w+)/.exec(bloque[1])[1];
+    assert.match(code, new RegExp(`\\b${nombre}\\s*=\\s*'[^']*bandeja[^']*'\\s*;`, "i"), `${nombre} pide cerrarlo desde la bandeja`);
+    // Con 0 (o si --salir no pudo correr) sigue: Result empieza en True.
+    assert.ok(posicion(c, "Result := True", "InitializeUninstall") < posicion(c, "'--salir'", "InitializeUninstall"));
+  });
+
+  test("regresión: --salir se corre solo en PrepareToInstall e InitializeUninstall", () => {
+    const code = codigo(secciones(leerIss()));
+    const con = [...llamadas(code, "Exec"), ...llamadas(code, "ExecAndCaptureOutput")].filter((ll) => argumentos(ll)[1] === "'--salir'");
+    assert.equal(con.length, 2, con.join("\n"));
+    assert.equal(llamadas(cuerpo(code, "PrepareToInstall"), "Exec").filter((ll) => argumentos(ll)[1] === "'--salir'").length, 1);
+    assert.equal(llamadas(cuerpo(code, "InitializeUninstall"), "Exec").filter((ll) => argumentos(ll)[1] === "'--salir'").length, 1);
   });
 });
 
