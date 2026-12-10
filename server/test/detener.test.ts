@@ -393,6 +393,19 @@ describe("C8: detener con un PID reutilizado", () => {
     }
   });
 
+  it("revisión adversarial: el registro pasa a otro PID mientras espera: no se mata ni el viejo ni el nuevo", async () => {
+    const { deps, dir, events, err } = stopDepsNoAnswer({ autostart: false });
+    let rewritten = false;
+    deps.sleep = async () => {
+      if (rewritten) return;
+      rewritten = true;
+      writePidFile(dir, { pid: 5555, startedAt: NOW - HOUR, autostart: false, processStart: PROCESS_START });
+    };
+    expect(await cli("stop", deps)).not.toBe(0);
+    expect(events.filter((event) => event.startsWith("taskkill"))).toEqual([]);
+    expect(err).toContain(NOT_CONFIRMED);
+  });
+
   it("tolerancia de 2000 ms: a ±2000 se confirma y se mata; a ±2001 no", async () => {
     for (const delta of [2_000, -2_000]) {
       const { deps, events } = stopDepsNoAnswer({ windowsStart: PROCESS_START + delta, autostart: false });

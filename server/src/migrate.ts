@@ -15,8 +15,9 @@
 //   1  error: no se copió nada utilizable; los mensajes nunca llevan rutas ni contenido
 //
 // Origen en uso (migrateIfStopped): ANTES de todo, también antes de E1 y E2,
-// si el origen tiene un PID vivo y fresco o el puerto de su config está
-// ocupado, sale con 5 sin crear la carpeta de datos ni .migrando.
+// si el origen tiene un PID CONFIRMADO (node.exe con la hora de inicio
+// anotada) o el puerto de su config está ocupado, sale con 5 sin crear la
+// carpeta de datos ni .migrando. Un PID no confirmado no cuenta: decide el puerto.
 //
 // Imágenes: de iconos/ del origen solo entradas tipo archivo cuyo nombre en
 // minúsculas es <sha256>.png y cuyo contenido da ese sha256, hasta el tope de
@@ -80,8 +81,9 @@ const SOURCE_RUNNING =
   "El MiniDeck del repo está corriendo: detenlo (npm run autostart:stop en su carpeta server) y vuelve a intentar.";
 
 /**
- * true si el MiniDeck del origen está corriendo: su archivo de PID es de este
- * arranque del equipo y el proceso vive, o el puerto de SU config está ocupado.
+ * true si el MiniDeck del origen está corriendo: su archivo de PID está
+ * confirmado (node.exe que arrancó a la hora anotada), o el puerto de SU
+ * config está ocupado.
  * Es la misma comprobación que hace cada arranque (runningInstance) con la
  * carpeta del origen, que en modo repo es su carpeta de datos. Solo lee.
  */

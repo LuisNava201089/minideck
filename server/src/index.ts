@@ -508,7 +508,13 @@ export function start(options: StartOptions): Server {
     // Recién escuchando: un arranque que falla nunca deja un PID que parezca vivo.
     if (options.runtimeFiles && !closed) {
       try {
-        writePidFile(options.dir, { pid: process.pid, startedAt: Date.now(), autostart: options.autostart === true });
+        writePidFile(options.dir, {
+          pid: process.pid,
+          startedAt: Date.now(),
+          autostart: options.autostart === true,
+          // La hora de inicio del proceso, no la de ahora: es la que da el sistema para este PID (C8).
+          processStart: Math.round(Date.now() - process.uptime() * 1000),
+        });
       } catch (err) {
         printError(`Aviso: no se pudo escribir ${PID_FILE} (${errorCode(err) ?? "error"}).`);
       }
@@ -1089,10 +1095,11 @@ export function main(argv: string[], deps: MainDeps): Promise<void> {
 
 // Solo cuando se ejecuta directo (npm start / npm run pair); al importarlo no arranca nada.
 if (import.meta.main) {
-  const probe = defaultProbeDeps();
+  const platform = currentPlatform();
+  const probe = defaultProbeDeps(platform);
   let fileLogger: FileLogger | undefined;
   void main(process.argv.slice(2), {
-    platform: currentPlatform(),
+    platform,
     appDir: APP_DIR,
     print: (line) => console.log(line),
     printError: (line) => console.error(line),

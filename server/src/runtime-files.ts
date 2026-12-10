@@ -14,6 +14,12 @@ export interface PidRecord {
   startedAt: number;
   /** true si lo levantó la tarea programada (--autostart). */
   autostart: boolean;
+  /**
+   * Hora de inicio del propio proceso (ms desde 1970), para confirmar que el
+   * PID sigue siendo este proceso y no otro que heredó el número (C8). Falta en
+   * los registros viejos: entonces el PID nunca se da por confirmado.
+   */
+  processStart?: number;
 }
 
 function readJson(file: string): unknown {
@@ -33,15 +39,21 @@ export function writePidFile(dir: string, record: PidRecord): void {
   writeFileSync(join(dir, PID_FILE), JSON.stringify(record));
 }
 
-/** El PID guardado, o null si falta o no tiene la forma exacta. */
+/**
+ * El PID guardado, o null si falta o no tiene la forma exacta. Lee también el
+ * formato viejo (sin processStart); una hora rota se descarta, como en el viejo.
+ */
 export function readPidRecord(dir: string): PidRecord | null {
   const value = readJson(join(dir, PID_FILE));
   if (!isRecord(value)) return null;
-  const { pid, startedAt, autostart } = value;
+  const { pid, startedAt, autostart, processStart } = value;
   if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return null;
   if (typeof startedAt !== "number" || !Number.isFinite(startedAt)) return null;
   if (typeof autostart !== "boolean") return null;
-  return { pid, startedAt, autostart };
+  if (typeof processStart !== "number" || !Number.isFinite(processStart) || processStart <= 0) {
+    return { pid, startedAt, autostart };
+  }
+  return { pid, startedAt, autostart, processStart };
 }
 
 /** Borra el archivo de PID si es de `pid` (o si está roto). */

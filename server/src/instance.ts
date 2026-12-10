@@ -1,5 +1,5 @@
 // Una sola instancia: antes de arrancar se mira si ya hay un MiniDeck (archivo
-// de PID fresco y vivo, o el puerto del deck ocupado). Si lo hay, npm start /
+// de PID CONFIRMADO, o el puerto del deck ocupado). Si lo hay, npm start /
 // panel / pair lo dicen y salen con 0, sin el error crudo de npm; --bandeja,
 // con EXIT_ALREADY_RUNNING.
 import { readFileSync } from "node:fs";
@@ -8,6 +8,7 @@ import { uptime } from "node:os";
 import { join } from "node:path";
 import { CONFIG_FILE } from "./data-files.ts";
 import { DEFAULT_PORT, parseConfig } from "./config.ts";
+import type { Platform } from "./platform/index.ts";
 import { isFresh, readPidRecord } from "./runtime-files.ts";
 
 export type RunMode = "start" | "panel" | "pair" | "autostart" | "bandeja";
@@ -24,6 +25,12 @@ export interface ProbeDeps {
   uptimeMs(): number;
   /** true si existe un proceso con ese PID. */
   isAlive(pid: number): boolean;
+  /**
+   * Hora de inicio (ms desde 1970) del proceso `pid` si es node.exe, según el
+   * sistema; null si no existe, es otro programa o la consulta falló. Ausente
+   * donde el sistema no la tiene: entonces ningún PID se da por confirmado.
+   */
+  nodeStartMs?(pid: number): number | null;
   /** true si algo acepta conexiones en 127.0.0.1:<port>. */
   probePort(port: number): Promise<boolean>;
   /** PID de este proceso: nunca cuenta como "otro". */
@@ -40,11 +47,13 @@ export function pidAlive(pid: number): boolean {
   }
 }
 
-export function defaultProbeDeps(): ProbeDeps {
+export function defaultProbeDeps(platform: Platform): ProbeDeps {
+  const nodeProcessStart = platform.nodeProcessStart?.bind(platform);
   return {
     now: () => Date.now(),
     uptimeMs: () => uptime() * 1000,
     isAlive: pidAlive,
+    ...(nodeProcessStart ? { nodeStartMs: nodeProcessStart } : {}),
     probePort: (port) => probeLocalPort(port),
     selfPid: process.pid,
   };
@@ -67,9 +76,37 @@ export function livePid(dir: string, deps: ProbeDeps): number | null {
   return deps.isAlive(record.pid) ? record.pid : null;
 }
 
-/** "pid" o "port" si ya hay un MiniDeck en `dir`; null si no. */
+/** Diferencia máxima entre la hora de inicio anotada y la que da el sistema (C8). */
+export const START_TOLERANCE_MS = 2000;
+
+/**
+ * El PID guardado si está CONFIRMADO como el MiniDeck que lo anotó: fresco,
+ * vivo, node.exe y con hora de inicio según el sistema a ±2000 ms de la
+ * anotada. Cualquier otro caso (otro programa, otro node.exe que heredó el
+ * número, registro viejo sin hora, consulta fallida o ausente): null.
+ */
+export function confirmedPid(dir: string, deps: ProbeDeps): number | null {
+  const record = readPidRecord(dir);
+  if (record === null || record.pid === (deps.selfPid ?? process.pid)) return null;
+  if (!isFresh(record, deps.now(), deps.uptimeMs())) return null;
+  if (record.processStart === undefined || deps.nodeStartMs === undefined) return null;
+  if (!deps.isAlive(record.pid)) return null;
+  let started: number | null;
+  try {
+    started = deps.nodeStartMs(record.pid);
+  } catch {
+    return null;
+  }
+  if (typeof started !== "number" || !Number.isFinite(started)) return null;
+  return Math.abs(started - record.processStart) <= START_TOLERANCE_MS ? record.pid : null;
+}
+
+/**
+ * "pid" o "port" si ya hay un MiniDeck en `dir`; null si no. Un PID que no está
+ * confirmado no cuenta: decide solo el puerto. Solo mira: no borra nada.
+ */
 export async function runningInstance(dir: string, deps: ProbeDeps): Promise<"pid" | "port" | null> {
-  if (livePid(dir, deps) !== null) return "pid";
+  if (confirmedPid(dir, deps) !== null) return "pid";
   return (await deps.probePort(configuredPort(dir))) ? "port" : null;
 }
 

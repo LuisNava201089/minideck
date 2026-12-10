@@ -123,6 +123,13 @@ export interface Platform {
   imageTools?: ImageTools;
   /** Arranque con la sesión (npm run autostart:*). Ausente si el sistema no lo tiene. */
   autostart?: AutostartTools;
+  /**
+   * Hora de inicio (ms desde 1970) del proceso `pid` si es node.exe; null si no
+   * existe, es otro programa o la consulta falló. Confirma que un PID anotado
+   * sigue siendo el MiniDeck que lo anotó (C8). Ausente si el sistema no la
+   * tiene: entonces ningún PID se da por confirmado.
+   */
+  nodeProcessStart?(pid: number): number | null;
 }
 
 /** `id` con los valores de process.platform. Lo desconocido se trata como Linux. */

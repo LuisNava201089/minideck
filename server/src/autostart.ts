@@ -7,12 +7,13 @@
 // - install / remove: la tarea programada (ver src/platform/windows-autostart.ts).
 //   remove --solo-la-de-minideck (el instalador): solo si la tarea corre el lanzador de MiniDeck.
 // - stop: cierre ordenado por el panel (POST /api/apagar); si no alcanza, a la
-//   fuerza sobre ESE PID confirmado como node.exe. Nunca por nombre de proceso.
+//   fuerza sobre ESE PID, solo si está CONFIRMADO (node.exe con la hora de
+//   inicio anotada, ±2000 ms). Nunca por nombre de proceso.
 // - abrir-panel: abre la URL guardada sin mostrarla.
 import { spawn } from "node:child_process";
 import { request } from "node:http";
 import { join, resolve } from "node:path";
-import { configuredPort, defaultProbeDeps, livePid } from "./instance.ts";
+import { confirmedPid, configuredPort, defaultProbeDeps, livePid } from "./instance.ts";
 import type { ProbeDeps } from "./instance.ts";
 import { currentPlatform } from "./platform/index.ts";
 import type { Platform } from "./platform/index.ts";
@@ -42,6 +43,8 @@ const USAGE = "Uso: npm run autostart:install | autostart:remove | autostart:sto
 const ONLY_WINDOWS = "El arranque con la sesión es solo Windows por ahora.";
 const START_TASK = "Arráncalo con: schtasks /Run /TN MiniDeck";
 const START_NPM = "Arráncalo con: npm start";
+/** El PID anotado no se pudo confirmar como este MiniDeck (C8): nunca se mata. */
+const NOT_CONFIRMED = "No pude confirmar que el proceso sea MiniDeck: no lo detuve. Ciérralo desde el panel.";
 
 /** Cómo arrancarlo de nuevo: la tarea si está instalada (mismo modo sin ventana), si no npm start. */
 function startHint(deps: CliDeps): string {
@@ -189,7 +192,8 @@ async function stop(deps: CliDeps): Promise<number> {
   if (url !== null) await deps.requestShutdown(url).catch(() => false);
   if (await waitGone(deps, pid)) return stopped(`MiniDeck detenido.${again}`);
 
-  // 2) A la fuerza, solo sobre ese PID y solo si de verdad es node.exe.
+  // 2) A la fuerza, solo sobre ese PID y solo si está confirmado: es node.exe y
+  //    arrancó a la hora anotada (Windows reutiliza los PID).
   const tools = deps.platform.autostart;
   if (!tools) {
     deps.printError("MiniDeck no se cerró a tiempo y en este sistema no se puede forzar: ciérralo a mano.");
@@ -197,6 +201,12 @@ async function stop(deps: CliDeps): Promise<number> {
   }
   if (!tools.isNodeProcess(pid)) {
     deps.printError("El proceso anotado ya no es node.exe (no es MiniDeck): no se toca.");
+    deps.printError(NOT_CONFIRMED);
+    return 1;
+  }
+  // Se relee el registro: tiene que seguir anotando ESE PID.
+  if (confirmedPid(dir, probe) !== pid) {
+    deps.printError(NOT_CONFIRMED);
     return 1;
   }
   // Primero la tarea: termina el lanzador, que si no relanzaría node al verlo morir.
@@ -292,7 +302,7 @@ if (import.meta.main) {
     platform,
     print: (line) => console.log(line),
     printError: (line) => console.error(line),
-    probe: defaultProbeDeps(),
+    probe: defaultProbeDeps(platform),
     requestShutdown: (url) => requestShutdown(url),
     open: openInBrowser(platform),
     sleep: (ms) => new Promise((done) => setTimeout(done, ms)),

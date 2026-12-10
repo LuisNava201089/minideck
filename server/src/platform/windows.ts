@@ -20,6 +20,7 @@ import type { OutputResult } from "./windows-autostart.ts";
 import { createFsDisks, windowsDriveRoots } from "./metrics.ts";
 import { createWindowsMic } from "./windows-mic.ts";
 import { createWindowsNet } from "./windows-net.ts";
+import { nodeProcessStart } from "./windows-process.ts";
 import { createWindowsScreen } from "./windows-screen.ts";
 
 export interface RunResult {
@@ -41,7 +42,7 @@ export interface WindowsDeps {
   account?: string;
   /** Variables de entorno para la carpeta de datos (APPDATA). Solo las pruebas las cambian. */
   env?: Env;
-  /** Como runSync, pero devuelve la salida (tasklist). Solo las pruebas lo cambian. */
+  /** Como runSync, pero devuelve la salida (tasklist, hora de inicio de un PID). Solo las pruebas lo cambian. */
   runOutput?: (command: string, args: string[]) => OutputResult;
 }
 
@@ -225,6 +226,11 @@ export function createWindowsPlatform(deps: WindowsDeps = {}): Platform {
       powershell: system32("WindowsPowerShell", "v1.0", "powershell.exe"),
       spawn: deps.spawnIcon,
     }),
+    nodeProcessStart: (pid) =>
+      nodeProcessStart(pid, {
+        powershell: system32("WindowsPowerShell", "v1.0", "powershell.exe"),
+        runOutput: deps.runOutput ?? defaultRunOutput,
+      }),
     autostart: createWindowsAutostart({
       runSync,
       runOutput: deps.runOutput ?? defaultRunOutput,

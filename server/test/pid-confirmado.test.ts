@@ -70,6 +70,17 @@ describe("C8: Platform.nodeProcessStart en Windows", () => {
     }
   });
 
+  it("revisión adversarial: si lanzar la consulta lanza, null y no se propaga", () => {
+    const platform = createWindowsPlatform({
+      env: {},
+      runSync: () => ({ status: 0 }),
+      runOutput: () => {
+        throw new Error("spawnSync falso que lanza");
+      },
+    });
+    expect(platform.nodeProcessStart?.(4242)).toBeNull();
+  });
+
   it("un PID que no es entero positivo ni se consulta", () => {
     const { platform, calls } = fakeQuery({ status: 0, stdout: `node.exe|${START}` });
     for (const pid of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 32]) {
