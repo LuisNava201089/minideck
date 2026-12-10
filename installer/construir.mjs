@@ -17,7 +17,8 @@
 //   8. Revisión de contenido: lista blanca + lista "nunca entra".
 //   9. Humo con runtime\node.exe: import('@jitsi/robotjs') y el servidor en
 //      --bandeja --solo-local con datos temporales y puertos altos.
-//  10. Sin --sin-iscc: compila installer\MiniDeck.iss si existe (I7).
+//  10. Sin --sin-iscc: compila installer\MiniDeck.iss si existe (I7), con
+//      /DAppVersion=<x.y.z> leída de server\package.json.
 //
 // Sin shell y con argumentos fijos. Los mensajes llevan rutas relativas al
 // repo, nunca rutas del usuario.
@@ -712,9 +713,28 @@ async function humoServidor(dist) {
 
 // ---------- Inno Setup ----------
 
+const VERSION_XYZ = /^\d{1,5}\.\d{1,5}\.\d{1,5}$/;
+
+/** La versión de server/package.json (texto del archivo). Solo x.y.z: nada más llega a la línea de ISCC. */
+export function versionApp(textoPackageJson) {
+  const version = JSON.parse(textoPackageJson)?.version;
+  if (typeof version !== "string" || !VERSION_XYZ.test(version)) {
+    throw new Error(`server/package.json tiene que tener "version" con la forma x.y.z (tiene ${JSON.stringify(version)}).`);
+  }
+  return version;
+}
+
+/** Los argumentos de ISCC: /DAppVersion=<x.y.z> y después el .iss (las opciones van antes del script). */
+export function argumentosIscc(iss, version) {
+  if (!VERSION_XYZ.test(String(version))) throw new Error("AppVersion tiene que ser x.y.z.");
+  return [`/DAppVersion=${version}`, iss];
+}
+
 function compilarInstalador(iscc, log) {
   rmSync(INSTALADOR, { force: true });
-  const r = spawnSync(iscc, [ISS], { cwd: REPO, encoding: "utf8", windowsHide: true, shell: false, timeout: 15 * 60_000 });
+  const version = versionApp(readFileSync(join(SERVER, "package.json"), "utf8"));
+  log(`AppVersion ${version} (server/package.json)`);
+  const r = spawnSync(iscc, argumentosIscc(ISS, version), { cwd: REPO, encoding: "utf8", windowsHide: true, shell: false, timeout: 15 * 60_000 });
   const salida = sinRutas(`${r.stdout ?? ""}${r.stderr ?? ""}`).trim();
   if (r.error || r.status !== 0) {
     throw new Error(`ISCC falló (${r.error?.code ?? `código ${r.status}`}).${salida ? `\n${salida}` : ""}`);

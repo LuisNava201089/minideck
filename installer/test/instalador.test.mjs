@@ -402,7 +402,7 @@ describe("MiniDeck.iss: [Code], qué se ejecuta y cómo", () => {
     assert.match(def, /ExpandConstant\('\{userappdata\}\\MiniDeck'\)/);
     const usos = code.split("\n").filter((l) => /\bCarpetaDatos\b/.test(l) && !/^\s*function\s+CarpetaDatos\b/i.test(l));
     assert.ok(usos.length >= 2, "se usa al migrar y al borrar datos");
-    for (const l of usos) assert.match(l, /'--data-dir '\s*\+\s*Comillas\(CarpetaDatos\)/, `uso de CarpetaDatos fuera de --data-dir: ${l.trim()}`);
+    for (const l of usos) assert.match(l, /' --data-dir '\s*\+\s*Comillas\(CarpetaDatos\)/, `uso de CarpetaDatos fuera de --data-dir: ${l.trim()}`);
   });
 
   test("ningún cmd ni shell: sin {cmd}, cmd.exe, powershell ni Exec('>')", () => {
@@ -623,6 +623,73 @@ describe("MiniDeck.iss: desinstalar", () => {
     assert.match(q, /'--firewall quitar'/);
     assert.match(code, /netsh advfirewall firewall delete rule name="MiniDeck iPad"/);
     assert.match(code, /netsh advfirewall firewall delete rule name="MiniDeck bloqueo red publica"/);
+  });
+});
+
+// ---------- Revisión adversarial (un caso por prueba) ----------
+
+describe("MiniDeck.iss: revisión adversarial", () => {
+  test("si node no se pudo ejecutar, su error de Windows (3, 5) no pasa por 'migrado' ni por 'repo corriendo'", () => {
+    const code = codigo(secciones(leerIss()));
+    for (const nombre of ["Migrar", "RetirarTareaRepo", "BorrarDatos"]) {
+      const c = cuerpo(code, nombre);
+      assert.match(c, /if\s+not\s+ExecAndCaptureOutput\([^;]*\)\s*then\s*Codigo\s*:=\s*-1\s*;/, `${nombre}: Exec fallido = -1`);
+      assert.match(c, /except\s*Codigo\s*:=\s*-1\s*;/, `${nombre}: excepción = -1`);
+    }
+  });
+
+  test("si MiniDeck.exe no se pudo ejecutar, su error de Windows (2) no pasa por 'falta alguna regla' al desinstalar", () => {
+    const code = codigo(secciones(leerIss()));
+    assert.match(cuerpo(code, "EstadoFirewall"), /if\s+not\s+Exec\([^;]*\)\s*then\s*Codigo\s*:=\s*-1\s*;/);
+  });
+
+  test("PrepareToInstall solo detiene la instalación si --salir corrió y salió con 1", () => {
+    const code = codigo(secciones(leerIss()));
+    assert.match(cuerpo(code, "PrepareToInstall"), /Exec\(ExeMiniDeck,\s*'--salir'[^;]*\)\s*and\s*\(Codigo\s*=\s*1\)/);
+  });
+
+  test("código 5 en silencioso con /SUPPRESSMSGBOXES: la respuesta por defecto es Cancelar (sin bucle infinito)", () => {
+    const code = codigo(secciones(leerIss()));
+    assert.match(cuerpo(code, "Migrar"), /SuppressibleMsgBox\(MSG_REPO_CORRIENDO,\s*mbError,\s*MB_RETRYCANCEL,\s*IDCANCEL\)\s*=\s*IDRETRY/);
+  });
+
+  test("la tarea MiniDeck que no es del repo (sale con 0 y 'no se tocó') se avisa igual: si no, los dos MiniDeck compiten", () => {
+    const code = codigo(secciones(leerIss()));
+    const r = cuerpo(code, "RetirarTareaRepo");
+    assert.match(r, /Pos\('no se tocó',\s*Detalle\)\s*>\s*0/);
+    const autostart = readFileSync(join(RAIZ, "server", "src", "autostart.ts"), "utf8");
+    assert.match(autostart, /"Hay una tarea MiniDeck que no creó MiniDeck: no se tocó\."/, "el texto que busca el .iss existe en autostart.ts");
+  });
+
+  test("carpeta del repo: raíz de unidad, ruta relativa o con comillas no se acepta; la migración usa la misma carpeta validada", () => {
+    const code = codigo(secciones(leerIss()));
+    const v = cuerpo(code, "CarpetaRepoValida");
+    assert.match(v, /Dir\s*:=\s*RemoveBackslash\(Trim\(Carpeta\)\)/);
+    assert.match(v, /Length\(Dir\)\s*>\s*3/, "C:\\ no es una carpeta server");
+    assert.match(v, /Copy\(Dir,\s*2,\s*2\)\s*=\s*':\\'/, "absoluta con unidad");
+    assert.match(v, /Copy\(Dir,\s*1,\s*2\)\s*=\s*'\\\\'/, "o UNC");
+    assert.match(v, /Pos\('"',\s*Dir\)\s*=\s*0/);
+    assert.match(cuerpo(code, "CarpetaRepo"), /RemoveBackslash\(Trim\(PaginaMigracion\.Values\[0\]\)\)/);
+    assert.match(cuerpo(code, "NextButtonClick"), /CarpetaRepoValida\(PaginaMigracion\.Values\[0\]\)/);
+  });
+
+  test("la casilla de migración empieza desmarcada (en silencioso no se migra nada sin pedirlo)", () => {
+    const code = codigo(secciones(leerIss()));
+    assert.match(cuerpo(code, "InitializeWizard"), /CasillaMigrar\.Checked\s*:=\s*False/);
+  });
+
+  test("al desinstalar, los datos se preguntan y borran ANTES de tocar el firewall (con node todavía en {app})", () => {
+    const code = codigo(secciones(leerIss()));
+    const c = cuerpo(code, "CurUninstallStepChanged");
+    assert.ok(posicion(c, "PreguntarBorrarDatos", "usUninstall") < posicion(c, "QuitarFirewall", "usUninstall"));
+  });
+
+  test("ssPostInstall no ejecuta nada antes de Migrar (ni firewall ni --red)", () => {
+    const code = codigo(secciones(leerIss()));
+    const c = cuerpo(code, "CurStepChanged");
+    const post = c.slice(posicion(c, "ssPostInstall", "CurStepChanged"));
+    const antes = post.slice(0, posicion(post, "Migrar", "ssPostInstall"));
+    assert.doesNotMatch(antes, /Exec|Firewall|AvisoRedPublica|RetirarTareaRepo/);
   });
 });
 

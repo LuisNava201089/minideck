@@ -19,12 +19,17 @@ Nada construido entra al repo: `installer/Output/`, `installer/.cache/` y los
   su zip oficial (`NODE_ZIP_SHA256`, copiado una vez de `SHASUMS256.txt` de
   nodejs.org) e `INNO_MAJOR` (Inno Setup 7).
 - `construir.mjs`: el build (ver "Construir", abajo).
+- `MiniDeck.iss`: el instalador (Inno Setup 7.1 o posterior). Ver "El instalador", abajo.
+- `sandbox/crear-wsb.mjs`: arma el archivo de Windows Sandbox para probar el
+  instalador (ver "Probar en Windows Sandbox", abajo).
 - `test/`: pruebas de esta carpeta, con el runner de node. Las de la bandeja
   arman una instalación de prueba en una carpeta temporal con un node falso
   y solo corren `MiniDeck.exe` con `--autoprueba`, `--firewall plan|estado`
   (fuera de `Programs\MiniDeck`, así nunca corre netsh) y `--red`. Las del
   build (`construir.test.mjs`) no bajan nada ni corren npm, node ni ISCC: usan
   descargas, búsquedas y consultas falsas, y zip y carpetas armados por la prueba.
+  Las del instalador (`instalador.test.mjs`) leen `MiniDeck.iss` como texto:
+  nunca lo compilan ni lo ejecutan.
 
 ## Construir
 
@@ -82,12 +87,77 @@ del usuario; si se corta a medias, `dist\MiniDeck` no sirve: se vuelve a correr)
    ni muestra el aviso del firewall). Espera `panel-url.local.json` (máx. 20 s),
    cierra stdin, exige salida 0 y borra la carpeta temporal. Solo cierra el
    proceso que creó. Después repite la revisión de contenido.
-10. **Instalador** (sin `--sin-iscc`): si existe `installer\MiniDeck.iss` (I7),
-    lo compila con ISCC e imprime la ruta relativa y el SHA256 del instalador;
-    si no, termina con "dist listo; falta MiniDeck.iss (I7)".
+10. **Instalador** (sin `--sin-iscc`): compila `installer\MiniDeck.iss` con
+    `ISCC /DAppVersion=<x.y.z> installer\MiniDeck.iss` (la versión sale de
+    `server\package.json` y tiene que ser `x.y.z`; sin `/DAppVersion` el `.iss`
+    no compila) e imprime la ruta relativa y el SHA256 de
+    `installer\Output\MiniDeck-Setup.exe`. El build **no** ejecuta el instalador.
 
 El workflow `instalador.yml` (windows-latest) corre las pruebas y el build con
 `--sin-iscc`, e informa si el runner trae Inno Setup. Nunca sube artefactos.
+
+## El instalador (`MiniDeck.iss`)
+
+Se construye con `node installer/construir.mjs` (hace falta Inno Setup 7.1 o
+posterior: ver U0 en `docs/plan-instalador.md`). Sale
+`installer\Output\MiniDeck-Setup.exe`, que nunca entra al repo ni se sube a
+ningún lado. Qué hace al instalar (sin pedir admin, en
+`%LOCALAPPDATA%\Programs\MiniDeck`):
+
+1. Si ya hay un MiniDeck instalado, lo cierra con `MiniDeck.exe --salir`. Si no
+   se cierra en 15 s, pide cerrarlo desde la bandeja. (Si la bandeja ya
+   estaba abierta al abrir el instalador, Inno lo pide antes, por `AppMutex`.)
+2. Copia `dist\MiniDeck`, crea los accesos de Inicio (y del escritorio, con su
+   casilla) y, con la casilla "Abrir MiniDeck al iniciar sesión", el valor
+   `MiniDeck` de `HKCU\...\CurrentVersion\Run`. Al actualizar sin esa casilla,
+   quita el valor que hubiera.
+3. **Migración** (página "¿Ya usabas MiniDeck desde el repo?", desmarcada por
+   defecto): si se marca y se elige la carpeta `server` del repo (tiene que
+   tener `config.local.json` y `src\index.ts`; no se leen), corre
+   `--migrate-from` con el node instalado **antes** de cualquier primer
+   arranque. 0 o 3: sigue y retira la tarea **MiniDeck** del modo repo
+   (`autostart.ts remove --solo-la-de-minideck`; avisa si no pudo o si la
+   tarea no era de MiniDeck). 5: "Detén el MiniDeck del repo…" con Reintentar
+   o Cancelar. Cualquier otro resultado (o Cancelar): no se migra, MiniDeck no
+   se abre al terminar y se quita el valor `Run`, para que nunca arranque sin
+   migrar y cree un emparejamiento nuevo. Para migrar después, se vuelve a
+   correr el instalador.
+4. **Firewall** (casilla "Abrir el puerto para el iPad en redes privadas"):
+   `MiniDeck.exe --firewall estado`; si las dos reglas no están, pide un UAC
+   y corre `MiniDeck.exe --firewall instalar`. Si se rechaza o falla, avisa con
+   el comando para hacerlo después y sigue. Después, si `MiniDeck.exe --red`
+   dice `publica`, avisa que el iPad no podrá conectar hasta marcar la red como
+   Privada.
+5. "Abrir MiniDeck" al terminar (marcada; no en `/SILENT` ni `/VERYSILENT`).
+
+Al desinstalar: `MiniDeck.exe --salir`; después pregunta "¿Borrar también tu
+configuración y el emparejamiento del iPad?" (**No** por defecto; en
+silencioso, No). Con Sí corre `--borrar-datos` con el node instalado (solo
+archivos de MiniDeck; lo ajeno queda) y muestra el resultado. Si las reglas de
+firewall siguen, pide un UAC para `--firewall quitar` (si se rechaza, avisa
+con los dos comandos de `netsh` para quitarlas a mano). Inno borra el programa,
+los accesos y el valor `Run`. La carpeta de datos (`%APPDATA%\MiniDeck`) nunca
+se borra desde el `.iss`.
+
+El log de cada instalación (`Setup Log <fecha> #<n>.txt` en `%TEMP%`) guarda lo
+que dijo cada paso, incluida la migración.
+
+## Probar en Windows Sandbox
+
+Hace falta Windows Sandbox activado (lo activa Luis: pide admin y reinicio;
+ver U1 en `docs/plan-instalador.md`, que es opcional).
+
+```
+node installer/construir.mjs
+node installer/sandbox/crear-wsb.mjs
+```
+
+`crear-wsb.mjs` escribe `installer\Output\MiniDeck.wsb` (ignorado por git:
+lleva la ruta del PC). Comparte `installer\Output` con el Sandbox en **solo
+lectura**, con red y sin `LogonCommand` (dentro no se ejecuta nada solo).
+Doble clic en el `.wsb` abre el Sandbox; ahí, `MiniDeck-Setup.exe` está en la
+carpeta compartida del escritorio y se instala a mano. Al cerrar el Sandbox
+se pierde todo lo que pasó adentro.
 
 ## Pruebas
 
