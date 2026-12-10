@@ -693,6 +693,80 @@ describe("MiniDeck.iss: revisión adversarial", () => {
   });
 });
 
+// ---------- Vuelta de arreglo de I7: la página de migración en dos páginas ----------
+//
+// Veredicto (job "instalar" de I7b, d85ee7c): con /VERYSILENT el instalador
+// abortaba ("Debe introducir una ruta completa con la letra de la unidad") porque
+// la casilla y la carpeta estaban en el mismo TInputDirWizardPage, e Inno valida
+// su campo vacío al pasar la página aunque la casilla esté desmarcada.
+
+/** La página de la casilla: la variable que recibe CreateCustomPage(wpSelectTasks, ...). */
+function paginaCasilla(code) {
+  const m = /(\w+)\s*:=\s*CreateCustomPage\(\s*wpSelectTasks\s*,/.exec(cuerpo(code, "InitializeWizard"));
+  assert.ok(m, "la casilla va en su propia página: CreateCustomPage(wpSelectTasks, ...) en InitializeWizard");
+  return m[1];
+}
+
+describe("MiniDeck.iss: página de migración en dos páginas (vuelta de arreglo de I7)", () => {
+  test("dos páginas: la casilla en una página propia y la carpeta (TInputDirWizardPage) en otra, justo después", () => {
+    const code = codigo(secciones(leerIss()));
+    const w = cuerpo(code, "InitializeWizard");
+    const p = paginaCasilla(code);
+    assert.notEqual(p, "PaginaMigracion", "la casilla no comparte página con la carpeta");
+    assert.match(w, new RegExp(`CasillaMigrar\\s*:=\\s*TNewCheckBox\\.Create\\(${p}\\)`));
+    assert.match(w, new RegExp(`CasillaMigrar\\.Parent\\s*:=\\s*${p}\\.Surface`), "la casilla está en la página 1");
+    assert.doesNotMatch(code, /CasillaMigrar\.Parent\s*:=\s*PaginaMigracion\b/, "la casilla no está en la página de carpeta");
+    assert.match(w, /CasillaMigrar\.Caption\s*:=\s*'Ya usaba MiniDeck desde el repo'/);
+    const dir = llamadas(w, "CreateInputDirPage");
+    assert.equal(dir.length, 1, "una sola página de carpeta");
+    assert.match(w, /PaginaMigracion\s*:=\s*CreateInputDirPage\(/);
+    assert.equal(argumentos(dir[0])[0], `${p}.ID`, "la página de carpeta va justo después de la de la casilla");
+  });
+
+  test("ShouldSkipPage salta la página de carpeta cuando la casilla está desmarcada", () => {
+    const code = codigo(secciones(leerIss()));
+    const s = cuerpo(code, "ShouldSkipPage");
+    assert.match(s, /PageID\s*=\s*PaginaMigracion\.ID\s*\)?\s*and\s*\(?\s*not\s+MigrarMarcado\b/);
+    assert.doesNotMatch(s, /\bor\b/i, "solo salta la página de carpeta, y solo sin casilla");
+    assert.doesNotMatch(s, new RegExp(`${paginaCasilla(code)}\\.ID`), "la página de la casilla nunca se salta");
+  });
+
+  test("la validación de la carpeta no corre con la casilla desmarcada (ni la nuestra ni la de Inno)", () => {
+    const code = codigo(secciones(leerIss()));
+    // La de Inno (ruta completa con letra de unidad) corre en cada TInputDirWizardPage que
+    // se muestra: solo no corre si ShouldSkipPage la salta.
+    assert.match(cuerpo(code, "ShouldSkipPage"), /PaginaMigracion\.ID/);
+    // La nuestra: solo en NextButtonClick, en la página de carpeta y con la casilla marcada.
+    const usos = llamadas(code, "CarpetaRepoValida").filter((l) => !/^CarpetaRepoValida\(const\b/.test(l));
+    assert.equal(usos.length, 1, "CarpetaRepoValida se llama en un solo lugar");
+    assert.match(cuerpo(code, "NextButtonClick"), /CurPageID\s*=\s*PaginaMigracion\.ID\s*\)\s*and\s*MigrarMarcado\s+then\s+if\s+not\s+CarpetaRepoValida\(/);
+  });
+
+  test("en silencioso (/SILENT, /VERYSILENT) la casilla vale desmarcada: nunca se migra ni se pide la carpeta", () => {
+    const code = codigo(secciones(leerIss()));
+    const m = cuerpo(code, "MigrarMarcado");
+    assert.match(m, /Result\s*:=\s*\(?\s*not\s+WizardSilent\s*\)?\s*and\b/, "MigrarMarcado es False con WizardSilent");
+    assert.match(m, /CasillaMigrar\.Checked/);
+    assert.doesNotMatch(code, /CasillaMigrar\.Checked\s*:=\s*True/, "nada la marca sola");
+    assert.doesNotMatch(code, /GetPreviousData|SetPreviousData|\{param:/i, "ni datos de una instalación anterior ni parámetros de línea de comandos");
+  });
+
+  test("ninguna ruta por defecto rellena el campo de carpeta", () => {
+    const code = codigo(secciones(leerIss()));
+    const w = cuerpo(code, "InitializeWizard");
+    const [dir] = llamadas(w, "CreateInputDirPage");
+    assert.ok(dir, "falta CreateInputDirPage");
+    const a = argumentos(dir);
+    assert.equal(a.length, 6);
+    assert.equal(a[0], `${paginaCasilla(code)}.ID`, "la página de carpeta va después de la casilla");
+    assert.equal(a[4], "False", "AppendDir = False");
+    assert.equal(a[5], "''", "sin carpeta nueva por defecto");
+    const asignaciones = [...code.matchAll(/PaginaMigracion\.Values\[\d+\]\s*:=\s*([^;]+);/g)].map((x) => x[1].trim());
+    assert.deepEqual(asignaciones, ["''"], "el campo solo se asigna vacío");
+    assert.doesNotMatch(code, /PaginaMigracion\.Edits\[\d+\]\.Text\s*:=/);
+  });
+});
+
 // ---------- crear-wsb.mjs ----------
 
 async function wsb() {
