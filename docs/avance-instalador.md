@@ -17,8 +17,8 @@ Solo estado, commit y veredicto: aquí no van reportes de los constructores (los
 | I5 | Bandeja C# | EN REVISIÓN | `63f0cd1` | CI OK; installer/test 83/83 según constructor (no toca server/) | 0 | 0 | — |
 | I6 | Construcción de `dist\` y CI de Windows | EN REVISIÓN | `df844e3` | CI OK (instalador, binarios, gitleaks); 1 fallo de CI en `0b17dcc` (TEMP corto 8.3 en el runner), arreglado en `df844e3` (no toca server/) | 0 | 1 | — |
 | U0 | Luis instala Inno Setup 7 (anota la versión aquí) | LISTO | — | Inno Setup 7.1.1; ISCC en `C:\Program Files\Inno Setup 7\ISCC.exe` (ruta de C1; en I6 `construir.mjs` encontró Inno Setup 7.1.1) | — | — | — |
-| I7 | Instalador Inno y archivo de Sandbox | EN CURSO | — | — | — | — | — |
-| I7b | Prueba de instalación en CI (job "instalar") | PENDIENTE | — | — | — | — | — |
+| I7 | Instalador Inno y archivo de Sandbox | EN REVISIÓN | `70d24e4` | CI OK (instalador, binarios, gitleaks); MiniDeck-Setup.exe 0.1.0 construido en el PC sin ejecutar, ISCC 7.1.1 (no toca server/) | 0 | 0 | — |
+| I7b | Prueba de instalación en CI (job "instalar") | EN CURSO | — | — | — | — | — |
 | V-I | Verificador del instalador (inicio de I4..fin de I7b) | PENDIENTE | — | — | 0 | — | — |
 | U1 | Luis: prueba en Windows Sandbox (pasos que fallaron y respuesta del paso 4) | OPCIONAL (no bloquea) | — | — | — | — | — |
 | I8 | Documentación y cierre del ADR | PENDIENTE | — | — | — | — | — |
