@@ -297,6 +297,8 @@ Si MiniDeck corre sin consola (arranque con Windows), se detiene con `npm run au
 
 ## Arrancar con Windows, sin ventana
 
+**Con el instalador no hace falta** (ver [Instalar MiniDeck en Windows](../installer/README.md#instalar-minideck-en-windows)): la bandeja arranca con la sesión y el instalador retira esta tarea al migrar desde el repo.
+
 Solo Windows, sin instalador ni bandeja y sin admin. Usa el repo tal cual, con la misma carpeta de datos que `npm start` (`server/`): mismo `config.local.json`, mismo token, el iPad sigue emparejado.
 
 | Comando (dentro de `server/`) | Qué hace |

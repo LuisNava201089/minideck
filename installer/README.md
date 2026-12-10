@@ -5,6 +5,162 @@ Todo lo que hace falta para construir el instalador de Windows de MiniDeck
 Nada construido entra al repo: `installer/Output/`, `installer/.cache/` y los
 `.ico` están en `.gitignore`, y el workflow `binarios.yml` lo vuelve a comprobar.
 
+## Instalar MiniDeck en Windows
+
+MiniDeck queda como una app normal: ícono en Inicio (y en el escritorio),
+ícono en la bandeja, arranque al iniciar sesión, sin consola y con su propio
+node. Se instala solo para tu usuario y no pide admin, salvo un UAC opcional
+para el firewall.
+
+| Qué | Dónde |
+|---|---|
+| Programa | `%LOCALAPPDATA%\Programs\MiniDeck\` |
+| Datos (token del iPad, botones, OBS, imágenes) | `%APPDATA%\MiniDeck\` |
+| Log | `%APPDATA%\MiniDeck\logs\minideck.log` |
+
+### Paso a paso
+
+1. **Herramientas para construir** (una vez): node 26.14.0 con su npm e
+   Inno Setup 7.1 o posterior (`winget install --id JRSoftware.InnoSetup -e`).
+2. **Si ya usabas MiniDeck desde el repo**, detenlo: en la carpeta `server`
+   del repo, `npm run autostart:stop`. El instalador nunca lo detiene por su
+   cuenta.
+3. **Construir**, en la raíz del repo: `node installer/construir.mjs`. Termina
+   con la ruta `installer\Output\MiniDeck-Setup.exe` y su SHA256 (ver
+   [Construir](#construir)).
+4. **Ejecutar** `installer\Output\MiniDeck-Setup.exe`. El asistente está en
+   español.
+5. **Migrar** (página "¿Ya usabas MiniDeck desde el repo?"): marca la casilla
+   y elige la carpeta `server` del repo. Copia el token, los botones, OBS y las
+   imágenes sin tocar el original: el iPad **no** se vuelve a emparejar.
+   Después retira la tarea programada **MiniDeck** del modo repo. Si es tu
+   primera vez con MiniDeck, déjala sin marcar.
+6. **Tareas** (las tres vienen marcadas): acceso en el escritorio, "Abrir
+   MiniDeck al iniciar sesión" y "Abrir el puerto para el iPad en redes
+   privadas". Esta última pide **un UAC** (ver [Firewall](#firewall)).
+7. Si tu red está como **Pública**, el instalador lo avisa (ver
+   [Red Pública](#red-pública-el-ipad-no-conecta)).
+8. Al terminar, con "Abrir MiniDeck" marcada, aparece el ícono en la bandeja
+   (sin ventana de consola). Clic derecho: **Abrir panel**, **Emparejar iPad**,
+   **Reiniciar**, **Detener** (o **Iniciar**), **Ver log** y **Salir**. Doble
+   clic abre el panel.
+9. **Sin migración**: menú de la bandeja → **Emparejar iPad** muestra un código
+   de 6 dígitos; en el iPad, **+** con la IP del PC, el puerto `47800` y el
+   código.
+
+**Actualizar**: construye otra vez y ejecuta el instalador nuevo encima. Cierra
+la bandeja solo (`MiniDeck.exe --salir`), no pide UAC si las reglas del
+firewall ya están, y los datos no se tocan.
+
+### ffmpeg (no se incluye)
+
+El espejo de pantalla necesita ffmpeg, que **no viene en el instalador** (los
+builds habituales para Windows son GPL). Sin ffmpeg, todo lo demás funciona y
+el iPad muestra "Falta ffmpeg en el equipo". Dos formas:
+
+- Instalarlo en el PATH: `winget install Gyan.FFmpeg`. La bandeja hereda el
+  PATH de cuando arrancó: después de instalarlo, cierra sesión y vuelve a
+  entrar (o **Salir** y abrir MiniDeck desde Inicio).
+- O apuntar a un `ffmpeg.exe` concreto en `%APPDATA%\MiniDeck\config.local.json`
+  (por ejemplo `"screen": { "ffmpegPath": "D:\\herramientas\\ffmpeg\\bin\\ffmpeg.exe" }`)
+  y luego bandeja → **Reiniciar**. No copies ni compartas ese archivo: lleva el
+  token del iPad.
+
+Requisitos del build de ffmpeg (filtro `ddagrab`, NVENC para H.264): ver
+[Espejo de pantalla](../server/README.md#espejo-de-pantalla).
+
+### Red Pública: el iPad no conecta
+
+La regla de firewall que crea el instalador permite el puerto **solo en redes
+privadas**, y otra regla bloquea a MiniDeck en redes públicas y de dominio. Si
+Windows tiene tu red marcada como **Pública**, el iPad no conecta y no hay otro
+síntoma. El instalador lo avisa, y la bandeja también (una vez por arranque).
+
+Si es la red de tu casa, márcala como Privada: **Configuración → Red e
+Internet → (tu red) → Tipo de perfil de red → Privada**. Compruébalo con
+`Get-NetConnectionProfile` (columna `NetworkCategory`: `Private`) o con
+`MiniDeck.exe --red` (dice `privada`, `publica`, `dominio` o `desconocida`).
+Nadie cambia el perfil por ti. En un café o un aeropuerto, déjala Pública: ahí
+"subred local" son todos los desconocidos de ese Wi-Fi.
+
+### SmartScreen
+
+- **Construido en el mismo PC** (lo normal): el instalador no tiene la marca de
+  descarga y SmartScreen no aparece.
+- **Copiado desde otra carpeta compartida, de un pendrive o descargado**: puede
+  aparecer "Windows protegió su PC". Si lo construiste tú, **Más información →
+  Ejecutar de todas formas**. El instalador y `MiniDeck.exe` no están firmados.
+  Si un antivirus marca `MiniDeck.exe` (se compila en el PC con el `csc.exe` de
+  Windows), es un falso positivo: repórtalo al antivirus; no lo desactives.
+
+### Logs
+
+- **MiniDeck**: `%APPDATA%\MiniDeck\logs\minideck.log` (bandeja → **Ver log**
+  lo abre en el Bloc de notas). Rota a los 5 MB (`minideck.log.1` y `.2`), va
+  en UTF-8 con BOM y **nunca** lleva el token del iPad, el del panel ni la URL
+  del panel: aparecen como `[oculto]`. Ahí también quedan los relanzamientos de
+  node que hace la bandeja.
+- **Instalación**: `Setup Log <fecha> #<n>.txt` en `%TEMP%` (cada paso, también
+  la migración).
+
+### Firewall
+
+Con la casilla "Abrir el puerto para el iPad en redes privadas", el instalador
+pide un UAC y corre `MiniDeck.exe --firewall instalar`, que:
+
+| Regla | Qué hace |
+|---|---|
+| `MiniDeck` (la vieja, del README del servidor) | Se **borra** |
+| `MiniDeck iPad` | Permite entrada TCP al puerto 47800, solo para `runtime\node.exe` de MiniDeck, solo desde la subred local y solo en perfil **Privado** |
+| `MiniDeck bloqueo red publica` | Bloquea toda entrada a ese mismo `node.exe` en perfiles **Público** y **Dominio** |
+
+No toca las reglas que Windows haya creado para otro node (el de desarrollo).
+Al actualizar no pide UAC si las dos reglas ya están. Si rechazaste el UAC, el
+instalador sigue y te da el comando para hacerlo después (Símbolo del sistema
+**como administrador**):
+
+```
+"%LOCALAPPDATA%\Programs\MiniDeck\MiniDeck.exe" --firewall instalar
+```
+
+Ver las reglas: `netsh advfirewall firewall show rule name="MiniDeck iPad" verbose`.
+**Quitarlas a mano** (Símbolo del sistema como administrador):
+
+```
+netsh advfirewall firewall delete rule name="MiniDeck iPad"
+netsh advfirewall firewall delete rule name="MiniDeck bloqueo red publica"
+```
+
+Las reglas son solo para el puerto 47800: si cambias `port` en la config, el
+log lo avisa y el iPad no conectará.
+
+### Licencias de terceros
+
+MiniDeck incluye node y las dependencias de producción del servidor. Sus
+licencias están en `%LOCALAPPDATA%\Programs\MiniDeck\LICENCIAS\`: `LEEME.txt`
+con la lista (paquete, versión, licencia y archivo), `node.txt`, `icons.txt`
+(el set de íconos) y un archivo por paquete. ffmpeg no se incluye.
+
+### Desinstalar
+
+**Configuración → Aplicaciones → MiniDeck → Desinstalar** (o Inicio →
+MiniDeck, clic derecho → Desinstalar).
+
+1. Cierra MiniDeck (`--salir`). Si no se cierra solo, pide cerrarlo desde la
+   bandeja (clic derecho, **Salir**) y no sigue.
+2. Pregunta "¿Borrar también tu configuración y el emparejamiento del iPad?".
+   **No** es lo recomendado y lo que pasa por defecto.
+3. Si las reglas del firewall siguen, pide un UAC para quitarlas (opcional; si
+   lo rechazas, te da los dos comandos de arriba).
+4. Borra el programa, los accesos de Inicio y escritorio, el valor `MiniDeck`
+   del arranque con la sesión y la entrada de Aplicaciones.
+
+**Qué se conserva**: con **No**, toda la carpeta `%APPDATA%\MiniDeck\` (token,
+botones, OBS, imágenes y logs); al reinstalar, el iPad sigue emparejado. Con
+**Sí**, se borran solo los archivos de MiniDeck de esa carpeta (lo ajeno queda)
+y la carpeta, si queda vacía. El repo y su `server/config.local.json` nunca se
+tocan.
+
 ## Contenido
 
 - `icono/minideck.svg`: ícono propio de MiniDeck (un cuadrado con cuatro teclas,
@@ -147,8 +303,8 @@ ningún lado. Qué hace al instalar (sin pedir admin, en
 `%LOCALAPPDATA%\Programs\MiniDeck`):
 
 1. Si ya hay un MiniDeck instalado, lo cierra con `MiniDeck.exe --salir`. Si no
-   se cierra en 15 s, pide cerrarlo desde la bandeja. (Si la bandeja ya
-   estaba abierta al abrir el instalador, Inno lo pide antes, por `AppMutex`.)
+   se cierra en 15 s, pide cerrarlo desde la bandeja y no sigue. Es el único
+   mecanismo: el `.iss` no usa `AppMutex` (corrección C11 del plan).
 2. Copia `dist\MiniDeck`, crea los accesos de Inicio (y del escritorio, con su
    casilla) y, con la casilla "Abrir MiniDeck al iniciar sesión", el valor
    `MiniDeck` de `HKCU\...\CurrentVersion\Run`. Al actualizar sin esa casilla,

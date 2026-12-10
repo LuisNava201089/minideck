@@ -32,6 +32,7 @@ Espejo de un monitor del PC, solo para ver. Usa la misma conexión que la Botone
 |---|---|
 | `ios/` | App iOS (Swift 5, UIKit programático, iOS 12.0+). El proyecto de Xcode se genera con [XcodeGen](https://github.com/yonaskolb/XcodeGen) desde `ios/project.yml`; el `.xcodeproj` no se commitea. |
 | `server/` | Servidor Node + TypeScript: autentica a la app por TCP en la LAN y ejecuta los botones. Ver [server/README.md](server/README.md). |
+| `installer/` | Instalador de Windows (bandeja, build e Inno Setup). Ver [installer/README.md](installer/README.md). |
 | `.github/workflows/ios.yml` | Compila la app en GitHub Actions y publica un `.ipa` sin firmar. Solo corre si cambia `ios/` o el propio workflow. |
 | `.github/workflows/gitleaks.yml` | Escanea el repo con gitleaks en todos los push y pull requests. |
 
@@ -46,6 +47,17 @@ En paralelo corre las pruebas unitarias (`ios/MiniDeckTests`: framing, máquina 
 Aparte, el workflow **gitleaks** escanea todo el historial con [gitleaks](https://github.com/gitleaks/gitleaks) en cada push y pull request, y falla si detecta secretos.
 
 Un run verde solo prueba que compila y pasa esas verificaciones. Que abra bien en iOS 12 se confirma instalándola en el iPad.
+
+## Instalar en Windows
+
+El servidor se puede instalar como app normal (ícono en la bandeja, arranque con la sesión, sin consola y con su propio node). Detalle en [installer/README.md](installer/README.md).
+
+- **Construir** (en el mismo PC, así SmartScreen no aparece): node 26.14.0 e Inno Setup 7.1 o posterior; en la raíz del repo, `node installer/construir.mjs`. Sale `installer\Output\MiniDeck-Setup.exe` (nunca se versiona).
+- **Instalar**: ejecutarlo. Va a `%LOCALAPPDATA%\Programs\MiniDeck` sin admin; solo la casilla del firewall pide un UAC.
+- **Migrar desde el repo**: detén antes el MiniDeck del repo (`npm run autostart:stop` en `server/`), marca "Ya usaba MiniDeck desde el repo" y elige la carpeta `server`. El token se copia tal cual: el iPad no se vuelve a emparejar. El instalador retira la tarea programada del modo repo.
+- **Red Privada**: el puerto solo se abre en redes privadas. Si Windows tiene tu red como Pública, el iPad no conecta: márcala como Privada en Configuración → Red e Internet → (tu red) → Tipo de perfil de red.
+- **ffmpeg** no se incluye (`winget install Gyan.FFmpeg` o `screen.ffmpegPath`).
+- **Desinstalar**: Configuración → Aplicaciones → MiniDeck. Por defecto **conserva** `%APPDATA%\MiniDeck` (token, botones, OBS, imágenes y logs), así que reinstalar no obliga a emparejar; solo si respondes Sí a "¿Borrar también tu configuración…?" se borran esos datos.
 
 ## Instalar en el iPad desde Windows
 

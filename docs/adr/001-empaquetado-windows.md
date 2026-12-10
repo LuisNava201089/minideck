@@ -1,6 +1,6 @@
 # ADR-001: Empaquetado Windows de MiniDeck
 
-Estado: aceptado (plan). S1–S3 están construidas; el resto se reordenó en la sección [Reconciliación 2026-12](#reconciliación-2026-12), que manda sobre lo de arriba donde lo contradiga.
+Estado: aceptado; I1–I7 construidas; falta U2. S1–S3 están construidas; el resto se reordenó en la sección [Reconciliación 2026-12](#reconciliación-2026-12), que manda sobre lo de arriba donde lo contradiga.
 
 ## Contexto
 
@@ -146,7 +146,7 @@ Una tarea por sesión, en este orden. El verificador independiente revisa solo e
 
 ## Reconciliación 2026-12
 
-Estado: aceptado (plan I0, 2026-12-08). **Manda sobre lo de arriba donde lo contradiga.** Las sesiones S4–S8 de la tabla anterior quedan reemplazadas por las sesiones I1–I7 de `docs/plan-instalador.md`.
+Estado: aceptado; I1–I7 construidas; falta U2 (plan I0, 2026-12-08). **Manda sobre lo de arriba donde lo contradiga.** Las sesiones S4–S8 de la tabla anterior quedan reemplazadas por las sesiones I1–I7 de `docs/plan-instalador.md`.
 
 Entre el ADR y hoy se construyeron S1–S3 y la sesión **S** (arranque simple con Windows, commits `0928bbb` y `0556665`), que resolvió por su cuenta cosas que el ADR había decidido distinto. Esta sección dice, para cada diferencia, qué queda y por qué.
 
@@ -207,6 +207,8 @@ Entre el ADR y hoy se construyeron S1–S3 y la sesión **S** (arranque simple c
 **11. Migración desde el modo repo** (detalle en `docs/plan-instalador.md`, punto 3): página opcional del instalador; exige que el MiniDeck del repo esté detenido (puerto 47800 libre); corre `--migrate-from` (ahora con `iconos/`); después, si existe la tarea **MiniDeck** y su acción apunta a `%LOCALAPPDATA%\MiniDeck\arranque\MiniDeckOculto.exe`, la borra (`schtasks /Delete`, sin admin) junto con ese lanzador. Si la tarea apunta a otra cosa, no se toca y se avisa.
 
 ### Lo que sigue siendo NO SÉ
+
+**Resultado de U1 (I8, 2026-12-10): U1 (Windows Sandbox) no se corrió;** es opcional (C2 del plan). Los NO SÉ que iba a responder (el aviso "¿Permitir acceso?" del paso 4 y los pasos 3 a 9: bandeja sin consola, Abrir panel, Emparejar, segunda apertura, Ver log, Detener/Iniciar/Reiniciar) se responden en **U2** (pasos 8 a 14), en el PC. Instalar, actualizar y desinstalar (archivos del programa, clave Run, accesos, las dos reglas de firewall con sus campos, regla vieja borrada y datos intactos por SHA256) quedaron probados por el job "instalar" del CI (I7b), en `windows-latest` con datos ficticios. Lo que ese job no cubre: la bandeja y node no arrancan ahí, el runner corre como administrador (no prueba el UAC ni "0 UAC al actualizar") y no hay iPad.
 
 - Si la regla de bloqueo suprime el aviso de firewall de Windows en red pública (U2, paso 9; U1 en Sandbox pasó a opcional).
 - Si `SILENT_BREAKAWAY_OK` en el Job de la bandeja, junto con el Job anidado de libuv, deja fuera de verdad a las apps que abre el deck (prueba manual en el PC, U2: OBS sigue abierto tras Salir).
